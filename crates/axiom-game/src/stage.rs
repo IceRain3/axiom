@@ -745,7 +745,11 @@ impl Stage {
         let nodes: BTreeSet<u32> = objects.iter().map(|&at| self.objects[at].node).collect();
         let among = |node: u32| nodes.contains(&node);
         if !self.animators.is_empty() {
-            self.animators.restart_where(among);
+            if fresh {
+                self.animators.restart_where(among);
+            } else {
+                self.animators.resume_where(among);
+            }
             self.refresh_animated();
         }
         if let Some(navigation) = &mut self.navigation {

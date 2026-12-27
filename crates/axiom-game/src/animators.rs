@@ -507,10 +507,7 @@ struct Animator {
 
 impl Animator {
     fn restart(&mut self) {
-        let first = self.settings.clip.min(self.clips.len().saturating_sub(1));
-        let plays = self.settings.play_on_start && !self.clips.is_empty();
         self.speed = self.settings.speed;
-        self.base.begin(plays.then_some(first), &self.settings);
         // Layers scripts made or changed are those of the start again.
         let same = self.layers.len() == self.settings.layers.len()
             && self
@@ -522,6 +519,20 @@ impl Animator {
             let layers = self.settings.layers.iter().cloned();
             self.layers = layers.map(|layer| Layer::new(layer, &self.rig)).collect();
         }
+        self.begin();
+    }
+
+    fn resume(&mut self) {
+        let speed = self.speed;
+        self.begin();
+        self.set_speed(speed);
+    }
+
+    /// The clips of the start play from theirs.
+    fn begin(&mut self) {
+        let first = self.settings.clip.min(self.clips.len().saturating_sub(1));
+        let plays = self.settings.play_on_start && !self.clips.is_empty();
+        self.base.begin(plays.then_some(first), &self.settings);
         for layer in &mut self.layers {
             layer.restart(&self.settings);
         }
@@ -860,6 +871,16 @@ impl SceneAnimators {
         for animator in &mut self.animators {
             if filter(animator.root) {
                 animator.restart();
+            }
+        }
+    }
+
+    /// Begin again after the objects were switched off, with the layers and
+    /// the speed scripts gave them: their `start` does not run again.
+    pub fn resume_where(&mut self, filter: impl Fn(u32) -> bool) {
+        for animator in &mut self.animators {
+            if filter(animator.root) {
+                animator.resume();
             }
         }
     }
@@ -1545,7 +1566,16 @@ mod tests {
         }
         let error = animators.set_layer(1, "More", |_| Ok(())).unwrap_err().0;
         assert!(error.contains("32") && error.contains("33"), "{error}");
-        // Layers made by scripts are gone with a restart.
+        // Switched off and on again the layers made by scripts are there,
+        // silent; a restart takes them away.
+        animators.set_speed(1, 2.0).unwrap();
+        animators.apply(&on("L0", "Wave", 0.0));
+        animators.resume_where(|_| true);
+        assert_eq!(animators.layer_status(1, "L0").unwrap().clip, None);
+        stands(&animators, 0.5, 0.2);
+        assert!(animators.apply(&on("L0", "Wave", 0.0)));
+        stands(&animators, -1.0, 1.0);
+        assert_eq!(animators.speed(1), Some(2.0));
         animators.restart();
         assert_eq!(animators.layer_status(1, "L0"), None);
         let twice = AnimatorSettings {

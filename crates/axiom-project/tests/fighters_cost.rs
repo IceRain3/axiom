@@ -436,6 +436,45 @@ fn clips_are_added_while_the_game_runs() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
+/// One that is switched off and on again, like after a death, has the layers
+/// a script made for it.
+#[test]
+fn layers_outlive_being_switched_off() {
+    let folder = std::env::temp_dir().join(format!("axiom-revived-{}", std::process::id()));
+    let root = folder.join("assets");
+    std::fs::create_dir_all(&root).unwrap();
+    files(&root);
+    let script = r#"fn update(ctx) {
+        let bot = 1;
+        if ctx.frame == 1 {
+            bot.set_animation_layer("Upper", #{ bones: ["B8"], weight: 0.5 });
+            bot.play_animation("Run", 0.0, #{ layer: "Upper", looping: true });
+        }
+        if ctx.frame == 5 { bot.active = false; }
+        if ctx.frame == 10 {
+            bot.active = true;
+            let upper = bot.animation_layer("Upper");
+            let plays = bot.play_animation("Run", 0.0, #{ layer: "Upper" });
+            print(`${upper.weight} ${upper.clip == ()} ${plays} ${bot.animation_layer("Upper").clip}`);
+        }
+    }"#;
+    let input = ProjectSettings::default().compile_input().unwrap();
+    let project = project(&root, 1, script, true);
+    let mut runtime = project.start_project_game(&root, &input).unwrap();
+    for _ in 0..12 {
+        runtime.advance(axiom_game::FIXED_DT).unwrap();
+    }
+    let told: Vec<String> = runtime
+        .game()
+        .drain_script_logs()
+        .into_iter()
+        .map(|line| line.text)
+        .collect();
+    assert_eq!(told, ["0.5 true true Run"]);
+    runtime.shutdown().unwrap();
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
 /// Many fighters created in one tick, also in the very first one.
 #[test]
 #[ignore = "a measurement"]
