@@ -4,6 +4,7 @@
 //! one is there its part has the object's own look.
 use crate::dynamic_mesh::{Change, MeshRef, MeshVertex, MeshWatch};
 use crate::jobs::Job;
+use crate::skinning::{BoneTree, ReadSkin, SkinFiles, SkinNode, SkinnedMesh};
 use axiom_assets::surfaces::{is_material_file, MaterialFile, MaterialLibrary, ResolvedSurface};
 use axiom_assets::{Asset, MaterialSettings};
 use axiom_core::{Error, Result};
@@ -32,9 +33,33 @@ enum Material {
 }
 
 enum Model {
-    Loading(Job<Arc<Asset>>),
-    Ready(Look),
+    Loading(Job<ReadModel>),
+    Ready(Look, ReadModel),
     Broken,
+}
+
+/// A model, and its bones read already.
+type ReadModel = (Arc<Asset>, Option<ReadSkin>);
+
+/// Who wears a model or material that a script gave it.
+pub struct Wearer<'a> {
+    pub node: u32,
+    pub model: Option<&'a str>,
+    pub material: Option<&'a str>,
+    /// Bones a vertex hangs on at most.
+    pub bones: usize,
+    pub game: &'a crate::Game,
+}
+
+/// A model with bones on an object that has it from a script: the object's
+/// own copy of the mesh, hung on the bones it finds in the scene.
+struct Worn {
+    model: String,
+    /// None: the bones are not there, and it was told.
+    skin: Option<(SkinnedMesh, u32)>,
+    /// The tick the vertices are of, where the processor works them out.
+    stamp: Option<(u64, u64)>,
+    used: bool,
 }
 
 struct Drawn {
@@ -53,6 +78,11 @@ pub struct MeshPainter {
     models: HashMap<String, Model>,
     /// Uploaded meshes in the material of another, by both handles.
     dressed: HashMap<(u32, u32), u32>,
+    /// By the object that wears it.
+    worn: HashMap<u32, Worn>,
+    skins: SkinFiles,
+    /// The hierarchy, while objects of one frame look for their bones.
+    tree: Option<BoneTree>,
     errors: Vec<String>,
     /// What the last mesh is drawn with.
     looks: Vec<Look>,
@@ -148,14 +178,23 @@ impl MeshPainter {
         renderer: &mut Renderer3d,
         root: &Path,
         library: &Arc<MaterialLibrary>,
-        (model, material): (Option<&str>, Option<&str>),
+        wearer: &Wearer<'_>,
         own: Look,
     ) -> Result<Look> {
+        let model = wearer
+            .model
+            .and_then(|path| Some((path, self.model(renderer, root, path)?)));
         let shown = match model {
-            Some(path) => self.model(renderer, root, path).unwrap_or(own),
+            Some((path, look)) => {
+                let hung = self.hang(renderer, root, path, wearer)?;
+                (hung.unwrap_or(look.0), look.1)
+            }
+            // Its own until the files are read.
             None => own,
         };
-        let Some(look) = material.and_then(|name| self.material(renderer, root, library, name))
+        let Some(look) = wearer
+            .material
+            .and_then(|name| self.material(renderer, root, library, name))
         else {
             return Ok(shown);
         };
@@ -172,9 +211,92 @@ impl MeshPainter {
         Ok((handle, look.1))
     }
 
+    /// Whether an object is drawn with a model a script gave it, not with
+    /// its own mesh.
+    pub fn wears(&self, model: &str) -> bool {
+        matches!(self.models.get(model), Some(Model::Ready(..)))
+    }
+
+    /// The copy of a model with bones that moves with those of an object;
+    /// None for one without, or when they are not there.
+    fn hang(
+        &mut self,
+        renderer: &mut Renderer3d,
+        root: &Path,
+        path: &str,
+        wearer: &Wearer<'_>,
+    ) -> Result<Option<u32>> {
+        let Some(Model::Ready(look, (asset, _))) = self.models.get(path) else {
+            return Ok(None);
+        };
+        if asset.material.skin.is_none() {
+            return Ok(None);
+        }
+        let (look, asset, node, game) = (*look, asset.clone(), wearer.node, wearer.game);
+        if self.worn.get(&node).is_none_or(|worn| worn.model != path) {
+            self.take_off(renderer, node)?;
+            let tree = self.tree.get_or_insert_with(|| {
+                let nodes = game.hierarchy();
+                let nodes: Vec<_> = nodes
+                    .map(|(id, parent, name)| SkinNode { id, parent, name })
+                    .collect();
+                BoneTree::new(&nodes)
+            });
+            let bound = SkinnedMesh::bind_in(root, tree, node, &asset, &mut self.skins);
+            let skin = match bound {
+                Ok(Some(mesh)) => {
+                    let handle = if renderer.can_skin() {
+                        renderer.create_dressed_mesh(look.0, look.0)?
+                    } else {
+                        // The processor writes vertices of its own.
+                        let handle = renderer.upload_asset_maps(&asset, [None, None])?;
+                        let settings = MaterialSettings::from_manifest(&asset.material);
+                        renderer.set_material(handle, settings)?;
+                        handle
+                    };
+                    Some((mesh, handle))
+                }
+                Ok(None) => None,
+                Err(error) => {
+                    self.errors.push(format!("the model {path}: {error}"));
+                    None
+                }
+            };
+            let worn = Worn {
+                model: path.to_owned(),
+                skin,
+                stamp: None,
+                used: true,
+            };
+            self.worn.insert(node, worn);
+        }
+        let worn = self.worn.get_mut(&node).expect("it was put on");
+        worn.used = true;
+        let Some((mesh, handle)) = &mut worn.skin else {
+            return Ok(None);
+        };
+        mesh.set_max_influences(wearer.bones);
+        let stamp = Some((game.reset_epoch(), game.world().tick()));
+        // Bones are on their way between two ticks where the card moves them.
+        if renderer.can_skin() || worn.stamp != stamp {
+            mesh.show(renderer, *handle, |id| game.node_world(id))?;
+            worn.stamp = stamp;
+        }
+        Ok(Some(*handle))
+    }
+
+    /// An object wears its model no more.
+    fn take_off(&mut self, renderer: &mut Renderer3d, node: u32) -> Result<()> {
+        let Some((_, handle)) = self.worn.remove(&node).and_then(|worn| worn.skin) else {
+            return Ok(());
+        };
+        self.forget(renderer, handle)?;
+        renderer.remove_copy(handle)
+    }
+
     fn model(&mut self, renderer: &mut Renderer3d, root: &Path, path: &str) -> Option<Look> {
         let job = match self.models.get(path) {
-            Some(Model::Ready(look)) => return Some(*look),
+            Some(Model::Ready(look, _)) => return Some(*look),
             Some(Model::Broken) => return None,
             Some(Model::Loading(job)) => job,
             None => {
@@ -183,24 +305,26 @@ impl MeshPainter {
                     // A simple shape goes by its name: "Sphere".
                     let mut shapes = axiom_assets::builtin::Primitive::ALL.into_iter();
                     if let Some(shape) = shapes.find(|shape| shape.name() == name) {
-                        return shape.asset().map(Arc::new);
+                        return shape.asset().map(|asset| (Arc::new(asset), None));
                     }
                     let mut store = axiom_assets::AssetStore::default();
                     let id = store.load(&root, Path::new(&name))?;
-                    store.get(id)
+                    let asset = store.get(id)?;
+                    let skin = SkinnedMesh::read(&root, &asset)?;
+                    Ok((asset, skin))
                 });
                 self.models.insert(path.to_owned(), Model::Loading(job));
                 return None;
             }
         };
-        let ready = job.take()?.and_then(|asset| {
+        let ready = job.take()?.and_then(|(asset, skin)| {
             let settings = MaterialSettings::from_manifest(&asset.material);
             let handle = renderer.upload_asset_maps(&asset, [None, None])?;
             renderer.set_material(handle, settings)?;
-            Ok((handle, settings.tint))
+            Ok(((handle, settings.tint), (asset, skin)))
         });
         let (model, look) = match ready {
-            Ok(look) => (Model::Ready(look), Some(look)),
+            Ok((look, asset)) => (Model::Ready(look, asset), Some(look)),
             Err(error) => {
                 self.errors.push(format!("the model {path}: {error}"));
                 (Model::Broken, None)
@@ -385,6 +509,17 @@ impl MeshPainter {
                 drawn.unload(renderer)?;
             }
         }
+        // Those that were not drawn in the last frame.
+        self.tree = None;
+        let mut off = Vec::new();
+        for (node, worn) in &mut self.worn {
+            if !std::mem::replace(&mut worn.used, false) {
+                off.push(*node);
+            }
+        }
+        for node in off {
+            self.take_off(renderer, node)?;
+        }
         Ok(std::mem::take(&mut self.errors))
     }
 
@@ -393,11 +528,15 @@ impl MeshPainter {
         for (_, drawn) in self.meshes.drain() {
             drawn.unload(renderer)?;
         }
+        let worn: Vec<u32> = self.worn.keys().copied().collect();
+        for node in worn {
+            self.take_off(renderer, node)?;
+        }
         for (_, handle) in self.dressed.drain() {
             renderer.remove_mesh_part(handle)?;
         }
         for (_, model) in self.models.drain() {
-            if let Model::Ready((handle, _)) = model {
+            if let Model::Ready((handle, _), _) = model {
                 renderer.unload_asset(handle)?;
             }
         }
@@ -685,6 +824,7 @@ mod tests {
         assert_eq!(left, right);
         // An asset given by a script, in a material given by a script.
         let mut look = (0, [1.0; 4]);
+        let game = figures(1);
         for wanted in [
             (Some("Sphere"), Some("Red.amat")),
             (Some("None.json"), None),
@@ -692,7 +832,16 @@ mod tests {
             loop {
                 let own = (0, [1.0; 4]);
                 look = painter
-                    .worn(&mut renderer, &root, &library, wanted, own)
+                    .worn(
+                        &mut renderer,
+                        &root,
+                        &library,
+                        &Wearer {
+                            material: wanted.1,
+                            ..wearer(&game, 4, wanted.0)
+                        },
+                        own,
+                    )
                     .unwrap();
                 if !painter.loading() {
                     break;
@@ -795,5 +944,236 @@ mod tests {
             });
             println!("{name}: checked {checked:?}, on the card {sent:?}, submitted {all:?} (median, 99%)");
         }
+    }
+
+    /// A bar from the hips up over the arm, made with its origin `aside`, of
+    /// so many rings.
+    fn bar(root: &Path, name: &str, rings: usize, width: f32, aside: f32) {
+        use std::fmt::Write;
+        let (mut text, mut influences) = (String::new(), Vec::new());
+        for ring in 0..=rings {
+            let y = ring as f32 / rings as f32 * 2.0;
+            for x in [-width, width] {
+                writeln!(text, "v {} {y} 0\nvn 0 0 1\nvt 0 0", x + aside).unwrap();
+            }
+        }
+        for ring in 0..rings {
+            let at = ring * 2 + 1;
+            for [a, b, c] in [[at, at + 1, at + 3], [at, at + 3, at + 2]] {
+                writeln!(text, "f {a}/{a}/{a} {b}/{b}/{b} {c}/{c}/{c}").unwrap();
+            }
+        }
+        std::fs::write(root.join(format!("{name}.obj")), &text).unwrap();
+        let mesh = axiom_assets::decode_mesh(text.as_bytes()).unwrap();
+        for vertex in &mesh.vertices {
+            let arm = u16::from(vertex.position[1] > 1.0);
+            influences.push(
+                serde_json::json!({"joints": [arm, 0, 0, 0], "weights": [1.0, 0.0, 0.0, 0.0]}),
+            );
+        }
+        let bind = |y: f32| glam::Mat4::from_translation(glam::Vec3::new(-aside, -y, 0.0));
+        let skin = serde_json::json!({
+            "version": 1, "joints": ["Hips", "Hips/Arm"],
+            "inverse_binds": [bind(0.0).to_cols_array(), bind(1.0).to_cols_array()],
+            "influences": influences,
+        });
+        std::fs::write(root.join(format!("{name}.askin")), skin.to_string()).unwrap();
+        let manifest = serde_json::json!({
+            "mesh": format!("{name}.obj"), "texture": "white.ppm",
+            "tint": [1, 1, 1, 1], "skin": format!("{name}.askin"),
+        });
+        std::fs::write(root.join(format!("{name}.json")), manifest.to_string()).unwrap();
+    }
+
+    fn bars(root: &Path) {
+        std::fs::create_dir_all(root).unwrap();
+        std::fs::write(root.join("white.ppm"), "P3 1 1 255 255 255 255").unwrap();
+        bar(root, "thin", 4, 0.2, 0.0);
+        bar(root, "wide", 9, 0.5, 3.0);
+        let lost = std::fs::read_to_string(root.join("thin.askin")).unwrap();
+        std::fs::write(
+            root.join("lost.askin"),
+            lost.replace("Hips/Arm", "Hips/Tail"),
+        )
+        .unwrap();
+        let manifest = std::fs::read_to_string(root.join("thin.json")).unwrap();
+        let manifest = manifest.replace("thin.askin", "lost.askin");
+        std::fs::write(root.join("lost.json"), manifest).unwrap();
+    }
+
+    /// `count` figures whose arm a clip bends without end.
+    fn figures(count: u32) -> crate::Game {
+        use axiom_animation::model::{Channel, ModelClip, Property};
+        let mut nodes = Vec::new();
+        for figure in 0..count {
+            let first = figure * 4 + 1;
+            for (at, name, parent, y) in [
+                (0, "Figure", None, 0.0),
+                (1, "Hips", Some(first), 0.0),
+                (2, "Arm", Some(first + 1), 1.0),
+                (3, "Body", Some(first), 0.0),
+            ] {
+                nodes.push(axiom_scene::Node {
+                    id: first + at,
+                    name: name.into(),
+                    parent,
+                    transform: axiom_scene::Transform {
+                        translation: [0.0, y, 0.0],
+                        ..Default::default()
+                    },
+                    asset: (at == 3).then(|| "thin.json".to_owned()),
+                });
+            }
+        }
+        let scene = axiom_scene::Scene::new(axiom_scene::Document { version: 1, nodes }).unwrap();
+        let turn = |angle| glam::Quat::from_rotation_z(angle).to_array();
+        let clip = Arc::new(ModelClip {
+            version: 1,
+            name: "Bend".into(),
+            duration: 1.0,
+            channels: vec![Channel {
+                path: "Hips/Arm".into(),
+                property: Property::Rotation,
+                interpolation: Default::default(),
+                times: vec![0.0, 1.0],
+                values: vec![turn(0.0), turn(1.5)],
+            }],
+            skeleton: Vec::new(),
+        });
+        let settings = crate::animators::AnimatorSettings {
+            clips: vec!["Bend.aanim".into()],
+            ..Default::default()
+        };
+        let animators = (0..count)
+            .map(|at| (at * 4 + 1, settings.clone()))
+            .collect();
+        crate::script_tests::game_with(&scene, vec![], &[], |setup| {
+            setup.set_animators(
+                &animators,
+                &[("Bend.aanim".to_owned(), clip.clone())].into(),
+            )
+        })
+    }
+
+    fn wearer<'a>(game: &'a crate::Game, node: u32, model: Option<&'a str>) -> Wearer<'a> {
+        Wearer {
+            node,
+            model,
+            material: None,
+            bones: 4,
+            game,
+        }
+    }
+
+    /// A figure gets another body from a script in the middle of a clip, and
+    /// its own again: each moves with the bones it was made for.
+    #[test]
+    fn a_model_from_a_script_moves_with_the_bones() {
+        let Ok(context) = pollster::block_on(GpuContext::headless()) else {
+            eprintln!("no GPU adapter; skipped");
+            return;
+        };
+        let root = std::env::temp_dir().join(format!("axiom-worn-{}", std::process::id()));
+        bars(&root);
+        let mut renderer = offscreen(&context);
+        let mut painter = MeshPainter::default();
+        let library = Arc::new(MaterialLibrary::default());
+        let mut game = figures(1);
+        let camera = Camera3d {
+            eye: [0.0, 1.0, 5.0],
+            target: [0.0, 1.0, 0.0],
+            ..Default::default()
+        };
+        let draw = |renderer: &mut Renderer3d, handle: u32| {
+            let instance = Instance3d {
+                model: glam::Mat4::IDENTITY.to_cols_array_2d(),
+                color: [1.0; 4],
+                values: [0.0; 4],
+            };
+            let mut target = None;
+            renderer
+                .render_to(&mut target, [64, 64], &[(handle, &[instance])], &camera)
+                .unwrap();
+            context.read_pixels(target.unwrap().texture())
+        };
+        // How it has to look: worked out by the processor.
+        let wanted = |renderer: &mut Renderer3d, game: &crate::Game, name: &str| {
+            let mut store = axiom_assets::AssetStore::default();
+            let id = store
+                .load(&root, Path::new(&format!("{name}.json")))
+                .unwrap();
+            let asset = store.get(id).unwrap();
+            let nodes: Vec<_> = game
+                .hierarchy()
+                .map(|(id, parent, name)| SkinNode { id, parent, name })
+                .collect();
+            let mut files = SkinFiles::default();
+            let mut mesh = SkinnedMesh::bind(&root, &nodes, 4, &asset, &mut files)
+                .unwrap()
+                .unwrap();
+            mesh.deform(|id| game.node_world(id));
+            let handle = renderer.upload_asset(&asset).unwrap();
+            renderer
+                .update_mesh_vertices(handle, mesh.vertices())
+                .unwrap();
+            draw(renderer, handle)
+        };
+        let mut store = axiom_assets::AssetStore::default();
+        let id = store.load(&root, Path::new("thin.json")).unwrap();
+        let first = store.get(id).unwrap();
+        let own = (renderer.upload_asset(&first).unwrap(), [1.0; 4]);
+        let mut seen = Vec::new();
+        for (at, name) in ["wide", "thin", "wide"].into_iter().enumerate() {
+            crate::script_tests::steps(&mut game, 12);
+            let path = format!("{name}.json");
+            let clip = |game: &crate::Game| game.animator_status(1).unwrap().time;
+            let time = clip(&game);
+            // Until the file is read the object has its own mesh.
+            let since = Instant::now();
+            let handle = loop {
+                painter.finish(&mut renderer).unwrap();
+                let wearer = wearer(&game, 4, Some(&path));
+                let (handle, _) = painter
+                    .worn(&mut renderer, &root, &library, &wearer, own)
+                    .unwrap();
+                if handle != own.0 {
+                    break handle;
+                }
+                assert!(at < 2 && since.elapsed() < Duration::from_secs(20));
+                std::thread::sleep(Duration::from_millis(1));
+            };
+            let picture = draw(&mut renderer, handle);
+            let wanted = wanted(&mut renderer, &game, name);
+            let apart = picture
+                .iter()
+                .zip(&wanted)
+                .filter(|(a, b)| a.abs_diff(**b) > 3);
+            assert!(apart.count() < 40, "{name}");
+            assert!(!seen.contains(&picture), "{name} moves");
+            seen.push(picture);
+            assert_eq!(clip(&game), time, "the clip goes on");
+        }
+        // Its own again, and nothing of the others is left behind.
+        painter.finish(&mut renderer).unwrap();
+        assert_eq!(painter.worn.len(), 1);
+        painter.finish(&mut renderer).unwrap();
+        assert!(painter.worn.is_empty());
+        // No such bone: told once, with the file and the bone.
+        let mut told = Vec::new();
+        for _ in 0..400 {
+            told.extend(painter.finish(&mut renderer).unwrap());
+            let wearer = wearer(&game, 4, Some("lost.json"));
+            painter
+                .worn(&mut renderer, &root, &library, &wearer, own)
+                .unwrap();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(
+            told[0].contains("lost.askin") && told[0].contains("Hips/Tail"),
+            "{told:?}"
+        );
+        painter.unload(&mut renderer).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

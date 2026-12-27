@@ -41,6 +41,19 @@ fn update(ctx) {
 
 An Animator has up to 32 layers. Layers made by a script are gone when the game restarts.
 
+## Another model on the same skeleton
+
+`model` puts clothes, armour or another character with the same bones on an object. The new model finds the bones by their names and moves instead of the old one; the clip goes on:
+
+```rust
+fn wear(ctx, file) {
+    let body = ctx.child("Body");             // the object with the model
+    if body != -1 { body.model = file; }      // "Hero/armor.json"; () brings its own back
+}
+```
+
+The file is read in the background; until then the old model is seen. When the object has no such bones, the console names the file and the first bone that is missing, and the model stands in the pose it was made in.
+
 ## Clips while the game runs
 
 The clips of all weapons need not be in one Animator. Add those you need when a weapon is taken:

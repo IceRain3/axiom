@@ -1895,6 +1895,11 @@ impl DesktopGame {
                     .ok()
             });
             for (key, mesh) in &mut self.skins {
+                // Nobody sees it under a model a script gave the object.
+                let given = game.look(mesh.node).and_then(|look| look.model.as_deref());
+                if given.is_some_and(|model| self.meshes.wears(model)) {
+                    continue;
+                }
                 let settings = self.settings.meshes.skin(mesh.node);
                 if let (false, Some(view), Some(world)) = (
                     settings.update_when_offscreen,
@@ -2023,10 +2028,16 @@ impl DesktopGame {
             let mut own = (batch.handle, batch.settings.tint);
             let changed = object.model.is_some() || object.material.is_some();
             if changed {
-                let wanted = (object.model, object.material);
+                let wearer = crate::mesh_painter::Wearer {
+                    node: object.node,
+                    model: object.model,
+                    material: object.material,
+                    bones: self.settings.meshes.skin(object.node).quality.bones(),
+                    game,
+                };
                 own = self
                     .meshes
-                    .worn(renderer, &self.root, &self.library, wanted, own)?;
+                    .worn(renderer, &self.root, &self.library, &wearer, own)?;
             }
             let Some(mesh) = object.mesh else {
                 if changed && own.0 != batch.handle {

@@ -1782,11 +1782,23 @@ impl Viewport {
                 axiom_render::scene3d::shadow_alpha(draw.cast, draw.receive, draw.shadows_only);
             let model = object.matrix.to_cols_array_2d();
             if object.model.is_some() || object.material.is_some() {
+                let wearer = axiom_game::mesh_painter::Wearer {
+                    node: object.node,
+                    model: object.model,
+                    material: object.material,
+                    bones: session
+                        .shown_project()
+                        .meshes
+                        .skin(object.node)
+                        .quality
+                        .bones(),
+                    game: preview.runtime.game(),
+                };
                 (handle, tint) = self.runtime_meshes.worn(
                     &mut self.renderer,
                     session.root(),
                     &self.library,
-                    (object.model, object.material),
+                    &wearer,
                     (handle, tint),
                 )?;
             }

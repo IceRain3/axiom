@@ -295,6 +295,19 @@ impl Renderer3d {
         Ok(())
     }
 
+    /// Let go of a mesh, whether it shares what it has or not.
+    pub fn remove_copy(&mut self, handle: u32) -> Result<()> {
+        let shares = self
+            .meshes
+            .get(handle)
+            .is_some_and(|mesh| mesh.like.is_some());
+        if shares {
+            self.remove_mesh_part(handle)
+        } else {
+            self.unload_asset(handle)
+        }
+    }
+
     /// Runtime meshes, their parts and the bytes of their buffers.
     pub fn geometry_usage(&self) -> (usize, usize, u64) {
         let entries = &self.geometries.entries;

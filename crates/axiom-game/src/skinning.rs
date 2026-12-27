@@ -6,7 +6,7 @@ use axiom_assets::cache::{FileCache, SharedFiles};
 use axiom_assets::Asset;
 use axiom_core::{Error, Result};
 use glam::Mat4;
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, LazyLock};
 
@@ -19,6 +19,12 @@ pub struct SkinNode<'a> {
     pub id: u32,
     pub parent: Option<u32>,
     pub name: &'a str,
+}
+
+/// See [`SkinnedMesh::read`].
+pub struct ReadSkin {
+    _skin: Arc<ModelSkin>,
+    _unposed: Deformer,
 }
 
 pub struct SkinnedMesh {
@@ -43,12 +49,27 @@ impl SkinnedMesh {
         asset: &Arc<Asset>,
         files: &mut SkinFiles,
     ) -> Result<Option<Self>> {
+        if asset.material.skin.is_none() {
+            return Ok(None);
+        }
+        Self::bind_in(root, &BoneTree::new(nodes), node, asset, files)
+    }
+
+    /// [`Self::bind`] for one of many objects of the same hierarchy.
+    pub fn bind_in(
+        root: &Path,
+        tree: &BoneTree,
+        node: u32,
+        asset: &Arc<Asset>,
+        files: &mut SkinFiles,
+    ) -> Result<Option<Self>> {
         let Some(path) = &asset.material.skin else {
             return Ok(None);
         };
         let skin = Self::file(root, path, files)?;
-        let joints = resolve_joints(nodes, node, &skin.joints)
-            .ok_or_else(|| Error(format!("{path}: the model's bones were not found")))?;
+        let joints = tree
+            .joints(node, &skin.joints)
+            .map_err(|bone| Error(format!("{path}: the object has no bone {bone}")))?;
         let deformer = Deformer::shared(&skin, asset)
             .map_err(|error| Error(format!("{path}: {}", error.0)))?;
         Ok(Some(Self {
@@ -59,6 +80,21 @@ impl SkinnedMesh {
             deformer,
             #[cfg(feature = "render")]
             bound: None,
+        }))
+    }
+
+    /// Read what [`Self::bind`] needs of an asset, off the frame: it is there
+    /// at once while this is kept.
+    pub fn read(root: &Path, asset: &Arc<Asset>) -> Result<Option<ReadSkin>> {
+        let Some(path) = &asset.material.skin else {
+            return Ok(None);
+        };
+        let skin = Self::file(root, path, &mut SkinFiles::default())?;
+        let unposed = Deformer::shared(&skin, asset)
+            .map_err(|error| Error(format!("{path}: {}", error.0)))?;
+        Ok(Some(ReadSkin {
+            _skin: skin,
+            _unposed: unposed,
         }))
     }
 
@@ -193,45 +229,61 @@ impl SkinnedMesh {
     }
 }
 
-/// Joint node ids for `paths`, from the nearest ancestor of `node` (or
-/// `node` itself) under which every path resolves.
+/// The objects of a scene by their parents and names, to find bones in.
+pub struct BoneTree {
+    children: HashMap<u32, Vec<(String, u32)>>,
+    parents: HashMap<u32, Option<u32>>,
+}
+
+impl BoneTree {
+    pub fn new(nodes: &[SkinNode<'_>]) -> Self {
+        let mut children: HashMap<u32, Vec<(String, u32)>> = HashMap::new();
+        let mut parents = HashMap::new();
+        for node in nodes {
+            parents.insert(node.id, node.parent);
+            if let Some(parent) = node.parent {
+                let named = (node.name.to_owned(), node.id);
+                children.entry(parent).or_default().push(named);
+            }
+        }
+        Self { children, parents }
+    }
+
+    fn find(&self, start: u32, path: &str) -> Option<u32> {
+        let mut parts = path.split('/').filter(|part| !part.is_empty());
+        parts.try_fold(start, |current, part| {
+            let mut children = self.children.get(&current)?.iter();
+            children.find(|(name, _)| name == part).map(|(_, id)| *id)
+        })
+    }
+
+    /// Joint node ids for `paths`, from the nearest ancestor of `node` (or
+    /// `node` itself) under which every path resolves. Else the first bone
+    /// that is missing where most of them are.
+    pub fn joints(&self, node: u32, paths: &[String]) -> std::result::Result<Vec<u32>, String> {
+        let mut start = Some(node);
+        let mut best: Option<(usize, &String)> = None;
+        for _ in 0..=256 {
+            let Some(root) = start else {
+                break;
+            };
+            let found: Vec<Option<u32>> = paths.iter().map(|path| self.find(root, path)).collect();
+            let Some(missing) = found.iter().position(Option::is_none) else {
+                return Ok(found.into_iter().flatten().collect());
+            };
+            let there = found.iter().flatten().count();
+            if best.is_none_or(|(most, _)| there > most) {
+                best = Some((there, &paths[missing]));
+            }
+            start = self.parents.get(&root).copied().flatten();
+        }
+        Err(best.map(|(_, path)| path.clone()).unwrap_or_default())
+    }
+}
+
+/// [`BoneTree::joints`] for one mesh.
 pub fn resolve_joints(nodes: &[SkinNode<'_>], node: u32, paths: &[String]) -> Option<Vec<u32>> {
-    let mut children: BTreeMap<u32, Vec<&SkinNode<'_>>> = BTreeMap::new();
-    let mut parents = BTreeMap::new();
-    for candidate in nodes {
-        parents.insert(candidate.id, candidate.parent);
-        if let Some(parent) = candidate.parent {
-            children.entry(parent).or_default().push(candidate);
-        }
-    }
-    let find = |start: u32, path: &str| -> Option<u32> {
-        let mut current = start;
-        for part in path.split('/').filter(|part| !part.is_empty()) {
-            current = children
-                .get(&current)?
-                .iter()
-                .find(|child| child.name == part)?
-                .id;
-        }
-        Some(current)
-    };
-    let mut start = Some(node);
-    let mut depth = 0;
-    while let Some(root) = start {
-        if let Some(joints) = paths
-            .iter()
-            .map(|path| find(root, path))
-            .collect::<Option<Vec<_>>>()
-        {
-            return Some(joints);
-        }
-        depth += 1;
-        if depth > 256 {
-            break;
-        }
-        start = parents.get(&root).copied().flatten();
-    }
-    None
+    BoneTree::new(nodes).joints(node, paths).ok()
 }
 
 #[cfg(test)]
