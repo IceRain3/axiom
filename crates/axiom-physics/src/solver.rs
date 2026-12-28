@@ -1,6 +1,7 @@
 //! Pairs from the index of bodies and sequential contact impulses.
 use crate::geometry;
 use crate::index::{BodyIndex, Bounds};
+use crate::joint3d::Lock;
 use crate::joints::Constraint;
 use crate::memory::{self, Held, Memory, AWAKE};
 use crate::parts::{self, Links};
@@ -197,6 +198,17 @@ pub(crate) fn step_full(
             pairs.solved[apart.pair] = true;
         }
     }
+    // Joints of bodies that touch nothing: so that they are kept after the
+    // bodies have moved.
+    let mut reached = vec![false; if joints.is_empty() { 0 } else { bodies.len() }];
+    if !joints.is_empty() {
+        for &(a, b) in &touched {
+            (reached[a], reached[b]) = (true, true);
+        }
+        let mut locks = Lock::all(joints, bodies, &mut reached);
+        Lock::solve(&mut locks, bodies, dt);
+        Lock::tell(&locks, joints, dt);
+    }
     let mut near = Vec::new();
     for &at in &dynamic {
         let mut body = bodies[at];
@@ -285,6 +297,14 @@ pub(crate) fn step_full(
         now.fill(false);
     }
 
+    if !joints.is_empty() {
+        for &(a, b) in &touched {
+            (reached[a], reached[b]) = (true, true);
+        }
+        let mut locks = Lock::all(joints, bodies, &mut reached);
+        Lock::solve(&mut locks, bodies, 0.0);
+        Lock::tell(&locks, joints, dt);
+    }
     for &at in &dynamic {
         let body = &mut bodies[at];
         keep_in_bounds(body);
