@@ -361,3 +361,37 @@ fn heap_cost() {
         println!("{count}: falling {falling:.2} ms, lying {:.2} ms", cost(60));
     }
 }
+
+/// Physics does not move such a body: a speed stopped the game with an error
+/// about its parameters.
+#[test]
+fn a_speed_of_a_kinematic_body_is_passed_over_with_a_warning() {
+    let mut lift = sized(1, true, [0.5; 3]);
+    lift.physics.kinematic = true;
+    let code = r#"
+fn update(ctx) {
+    ctx.velocity = vec3(0, 1, 0);
+    ctx.vy = 2.0;
+    ctx.angular_velocity = vec3(0, 90, 0);
+    ctx.state.ran = (ctx.state.ran ?? 0) + 1;
+    if ctx.state.ran == 30 { ctx.kinematic = false; }
+}
+"#;
+    let mut game = game(
+        &[(1, "Lift", None, [0.0, 2.0, 0.0])],
+        vec![lift],
+        &[script(1, "Lift", code)],
+    );
+    steps(&mut game, 20);
+    assert_eq!(at(&game, 1).y, 2.0);
+    let logs = game.drain_script_logs();
+    let told: Vec<_> = logs
+        .iter()
+        .filter(|log| log.text.contains("Lift"))
+        .collect();
+    assert_eq!(told.len(), 1, "{logs:?}");
+    assert!(told[0].text.starts_with("velocity does nothing"));
+    // Let go, it takes the speed.
+    steps(&mut game, 60);
+    assert!(at(&game, 1).y > 2.5, "{}", at(&game, 1));
+}

@@ -88,7 +88,7 @@
 | Поле | | Что это |
 | --- | --- | --- |
 | `ctx.has_body`, `ctx.dynamic` | Ч | есть ли коллайдер; есть ли «Физическое тело» |
-| `ctx.vx`, `ctx.vy`, `ctx.vz`, `ctx.velocity` | ЧМ | скорость, м/с |
+| `ctx.vx`, `ctx.vy`, `ctx.vz`, `ctx.velocity` | ЧМ | скорость, м/с. Кинематическое тело она не двигает: Консоль предупредит один раз |
 | `ctx.angular_velocity` | ЧМ | вращение, градусов в секунду |
 | `ctx.kinematic`, `ctx.trigger`, `ctx.freeze_rotation` | ЧМ | двигает скрипт, а не физика («Кинематик»); триггер; не вращается |
 | `ctx.mass`, `ctx.gravity_scale`, `ctx.damping`, `ctx.angular_damping` | ЧМ | масса, гравитация, торможение |

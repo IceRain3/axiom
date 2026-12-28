@@ -88,7 +88,7 @@ Read only: `ctx.video_time`, `ctx.video_length`, `ctx.video_playing`, `ctx.timel
 | Property | | What it is |
 | --- | --- | --- |
 | `ctx.has_body`, `ctx.dynamic` | R | whether it has a collider; a Rigidbody |
-| `ctx.vx`, `ctx.vy`, `ctx.vz`, `ctx.velocity` | RW | velocity, m/s |
+| `ctx.vx`, `ctx.vy`, `ctx.vz`, `ctx.velocity` | RW | velocity, m/s. It does not move a kinematic body: the Console says so once |
 | `ctx.angular_velocity` | RW | spin, degrees a second |
 | `ctx.kinematic`, `ctx.trigger`, `ctx.freeze_rotation` | RW | moved by the script, not by physics (“Kinematic”); a trigger; does not turn |
 | `ctx.mass`, `ctx.gravity_scale`, `ctx.damping`, `ctx.angular_damping` | RW | mass, gravity, drag |

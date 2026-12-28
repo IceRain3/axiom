@@ -123,6 +123,8 @@ pub(crate) struct Host {
     pub memory: crate::buffers::Memory,
     /// The tick it was told that a mesh found no room.
     pub refused_at: Option<u64>,
+    /// Objects a script was told of that no speed moves them.
+    pub speeds_refused: std::collections::BTreeSet<u32>,
     /// The game's modules by the path scripts name, and what runs in the
     /// background.
     #[cfg(feature = "modules")]
@@ -981,6 +983,9 @@ impl Host {
                     return Ok(true);
                 }
                 self.need_body(index, "velocity")?;
+                if self.moved_by_script(index, key, speed != 0.0) {
+                    return Ok(true);
+                }
                 told(
                     self.stage
                         .edit_body(index, |body| body.velocity[axis] = speed),
@@ -989,6 +994,9 @@ impl Host {
             "velocity" => {
                 let speed = want_vector(key, value)?;
                 self.need_body(index, key)?;
+                if self.moved_by_script(index, key, speed != Vec3::ZERO) {
+                    return Ok(true);
+                }
                 told(
                     self.stage
                         .edit_body(index, |body| body.velocity = speed.to_array()),
@@ -1019,6 +1027,9 @@ impl Host {
             "angular_velocity" => {
                 let speed = want_vector(key, value)?;
                 self.need_body(index, key)?;
+                if self.moved_by_script(index, key, speed != Vec3::ZERO) {
+                    return Ok(true);
+                }
                 self.stage.objects[index].rotates = true;
                 let frozen = std::mem::take(&mut self.stage.objects[index].frozen);
                 told(self.stage.edit_body(index, |body| {
@@ -1311,6 +1322,23 @@ impl Host {
             _ => return Ok(false),
         }
         Ok(true)
+    }
+
+    /// Whether a speed (`given`: any but none) is of no use to a body that
+    /// physics does not move; told once for each object.
+    fn moved_by_script(&mut self, index: usize, key: &str, given: bool) -> bool {
+        let body = self.stage.body(index);
+        let still = body.is_some_and(|body| body.inverse_mass == 0.0);
+        let node = self.node(index);
+        if still && given && self.speeds_refused.insert(node) {
+            let name = self.stage.objects[index].name.clone();
+            let text = format!(
+                "{key} does nothing: object {name} is kinematic or has no Rigidbody, so physics does not move it. Move it with position, or set kinematic = false"
+            );
+            self.log
+                .push_as(crate::behaviors::LogKind::Warning, None, &text);
+        }
+        still
     }
 
     fn need_body(&self, index: usize, key: &str) -> Outcome<()> {

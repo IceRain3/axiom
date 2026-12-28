@@ -408,5 +408,6 @@
  "Инспектор · {}": "Инспектор · {t}",
  "Компонент/{}": "{t}",
  "Порог bloom": "Порог свечения",
- "Сила bloom": "Сила свечения"
+ "Сила bloom": "Сила свечения",
+  "{} does nothing: object {} is kinematic or has no Rigidbody, so physics does not move it. Move it with position, or set kinematic = false": "{} ничего не делает: объект {} кинематический или без «Физического тела», физика его не двигает. Двигайте его через position или поставьте kinematic = false"
 }
