@@ -1227,6 +1227,13 @@ struct Push {
     across: [Across; 2],
 }
 
+impl Push {
+    /// Along the normal and both ways across.
+    fn all(&self) -> Vec3 {
+        Vec3::new(self.normal, self.across[0].push, self.across[1].push)
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 struct Across {
     effective: f32,
@@ -1522,9 +1529,15 @@ fn stands(first: usize, second: usize, normal: Vec3) -> Option<(usize, usize)> {
 /// its weight and what lies on it down to what it lies on. The passes find
 /// the exact pushes; without this the lower boxes of a stack would hear of
 /// the upper ones too slowly.
-fn share_weight(bodies: &mut [Body3d], piles: &[Touching], pushes: &mut [Push], dt: f32) {
+fn share_weight(
+    bodies: &mut [Body3d],
+    piles: &[Touching],
+    pushes: &mut [Push],
+    dt: f32,
+    wanted: impl Fn(usize) -> bool,
+) {
     let mut supports = vec![0u32; bodies.len()];
-    for touching in piles {
+    for (_, touching) in piles.iter().enumerate().filter(|(at, _)| wanted(*at)) {
         if let Some((upper, _)) = stands(touching.first, touching.second, touching.normal) {
             supports[upper] += 1;
         }
@@ -1543,7 +1556,7 @@ fn share_weight(bodies: &mut [Body3d], piles: &[Touching], pushes: &mut [Push], 
             }
         })
         .collect();
-    for touching in piles.iter().rev() {
+    for (_, touching) in piles.iter().enumerate().rev().filter(|(at, _)| wanted(*at)) {
         let (first, second) = (touching.first, touching.second);
         let Some((upper, lower)) = stands(first, second, touching.normal) else {
             continue;
@@ -1573,10 +1586,19 @@ const SLEEP_SPEED: f32 = 0.1;
 /// Most passes over the contacts of a heap in a step. A large one gets
 /// fewer: it comes to the right pushes over some steps, as it begins with
 /// those of the last one.
-/// The same for a heap with joints.
-const JOINED_PASSES: usize = 40;
 const SETTLE_PASSES: usize = 40;
 const FEWEST_PASSES: usize = 6;
+/// The same for a heap with joints.
+const JOINED_PASSES: usize = 40;
+/// A small heap in which nobody is faster than this gets many more: what the
+/// passes leave wrong would sway a stack whose boxes lie aside of each other,
+/// and once it is right the heap sleeps and costs nothing.
+const CALM_SPEED: f32 = 0.8;
+/// How many contacts such a heap has at most, its passes, and how many
+/// contacts times passes there are for all of them in a step.
+const CALM_CONTACTS: usize = 64;
+const CALM_PASSES: usize = 240;
+const CALM_BUDGET: usize = 20_000;
 
 fn passes(contacts: u32) -> usize {
     (4000 / contacts.max(1) as usize).clamp(FEWEST_PASSES, SETTLE_PASSES)
@@ -1591,6 +1613,10 @@ struct Heaps {
     done: Vec<bool>,
     /// How many passes each may take.
     most: Vec<usize>,
+    /// Which have few contacts, and no joints.
+    small: Vec<bool>,
+    /// Whose bodies are slow already: they may take more, to lie still soon.
+    calm: Vec<bool>,
     /// Which have joints: these are right once and for all in each pass.
     joined: Vec<bool>,
 }
@@ -1653,16 +1679,52 @@ impl Heaps {
             changed: vec![0.0; count as usize],
             done: vec![false; count as usize],
             most,
+            small: vec![false; count as usize],
+            calm: vec![false; count as usize],
             joined,
         };
         (heaps, heap_of)
+    }
+
+    /// Give small heaps that are nearly still more passes, as many as there
+    /// is time for.
+    fn take_time(&mut self, piles: &[Touching], bodies: &[Body3d]) {
+        let mut contacts = vec![0usize; self.done.len()];
+        self.calm.fill(true);
+        for (touching, heap) in piles.iter().zip(&self.of) {
+            let heap = *heap as usize;
+            contacts[heap] += 1;
+            let slow = |at: usize| {
+                let body = &bodies[at];
+                let turning = body.angular.map_or([0.0; 3], |angular| angular.velocity);
+                Vec3::from_array(body.velocity).length_squared() < CALM_SPEED * CALM_SPEED
+                    && Vec3::from_array(turning).length_squared() < CALM_SPEED * CALM_SPEED
+            };
+            self.calm[heap] &= slow(touching.first) && slow(touching.second);
+        }
+        let mut left = CALM_BUDGET;
+        for (heap, calm) in self.calm.iter_mut().enumerate() {
+            self.small[heap] = !self.joined[heap] && contacts[heap] <= CALM_CONTACTS;
+            *calm &= self.small[heap];
+            let wanted = contacts[heap] * CALM_PASSES;
+            if *calm && wanted <= left {
+                left -= wanted;
+                self.most[heap] = CALM_PASSES;
+            }
+        }
     }
 
     /// Mark what changed little in this pass, or had enough of them;
     /// whether that is all.
     fn settled(&mut self, pass: usize) -> bool {
         for (at, done) in self.done.iter_mut().enumerate() {
-            let least = if self.joined[at] { 1e-3 } else { 1e-4 };
+            let least = if self.joined[at] {
+                1e-3
+            } else if self.calm[at] {
+                2e-4
+            } else {
+                1e-4
+            };
             *done |= self.changed[at] < least || pass + 1 >= self.most[at];
         }
         self.done.iter().all(|done| *done)
@@ -1880,7 +1942,7 @@ fn settle(
         touching.from = from;
     }
     if known.is_empty() {
-        share_weight(bodies, &piles, &mut pushes, dt);
+        share_weight(bodies, &piles, &mut pushes, dt, |_| true);
     }
     // Joints of bodies that touch something are part of the pile: solved
     // after it, they would push the bodies back into each other.
@@ -1900,6 +1962,20 @@ fn settle(
         .filter(|group| mine[group[0]])
         .map(|group| Chain::new(group, joints, bodies))
         .collect();
+    let ends: Vec<_> = reached.iter().map(|at| joints[*at].ends()).collect();
+    let (mut heaps, heap_of) = Heaps::new(&piles, bodies, &ends);
+    heaps.take_time(&piles, bodies);
+    // Those there is no time for begin from the weights, not from what was
+    // not right in the last step either: errors would add up to a sway.
+    let calm = heaps.calm.iter().zip(&heaps.most);
+    let fresh: Vec<bool> = calm
+        .map(|(calm, most)| *calm && *most < CALM_PASSES)
+        .collect();
+    if !known.is_empty() && fresh.contains(&true) {
+        share_weight(bodies, &piles, &mut pushes, dt, |at| {
+            fresh[heaps.of[at] as usize]
+        });
+    }
     let mut motions = vec![Motion::default(); bodies.len()];
     for touching in &piles {
         for at in [touching.first, touching.second] {
@@ -1910,7 +1986,10 @@ fn settle(
     for at in held.chain(chains.iter().flat_map(Chain::bodies)) {
         motions[at] = Motion::of(&bodies[at]);
     }
-    for touching in &piles {
+    for (at, touching) in piles.iter().enumerate() {
+        if fresh[heaps.of[at] as usize] {
+            continue;
+        }
         let pair = (ids[touching.colliders.0], ids[touching.colliders.1]);
         let from = known.partition_point(|held| held.pair < pair);
         let to = known[from..].partition_point(|held| held.pair == pair) + from;
@@ -1921,8 +2000,6 @@ fn settle(
             (motions[touching.first], motions[touching.second]) = (a, b);
         }
     }
-    let ends: Vec<_> = reached.iter().map(|at| joints[*at].ends()).collect();
-    let (mut heaps, heap_of) = Heaps::new(&piles, bodies, &ends);
     for hold in holds.iter_mut().filter(|_| !limits.is_empty()) {
         for at in hold.bodies() {
             motions[at].give(&mut bodies[at]);
@@ -1939,7 +2016,8 @@ fn settle(
         own
     });
     let chain_bodies: Vec<Vec<usize>> = chain_bodies.collect();
-    for pass in 0..SETTLE_PASSES {
+    let mut leaps = Leaps::new(pushes.len(), heaps.done.len());
+    for pass in 0usize.. {
         heaps.changed.fill(0.0);
         for step in 0..piles.len() {
             let at = if pass % 2 == 0 {
@@ -1954,7 +2032,20 @@ fn settle(
             let touching = &piles[at];
             let (mut a, mut b) = (motions[touching.first], motions[touching.second]);
             let points = &mut pushes[touching.from..touching.from + touching.count];
+            let own = touching.from..touching.from + touching.count;
+            let small = heaps.small[heap];
+            if small {
+                let last = leaps.last[own.clone()].iter_mut();
+                last.zip(points.iter())
+                    .for_each(|(last, push)| *last = push.all());
+            }
             let changed = touching.pass(points, &mut a, &mut b);
+            if small {
+                for (last, push) in leaps.last[own].iter_mut().zip(points.iter()) {
+                    *last = push.all() - *last;
+                    leaps.now[heap] += last.length_squared();
+                }
+            }
             heaps.changed[heap] = heaps.changed[heap].max(changed);
             (motions[touching.first], motions[touching.second]) = (a, b);
         }
@@ -1988,6 +2079,7 @@ fn settle(
         if heaps.settled(pass) {
             break;
         }
+        leaps.leap(&heaps, &piles, &mut pushes, &mut motions);
     }
     // Joined bodies that touch nothing themselves.
     for &at in chain_bodies.iter().flatten() {
@@ -2037,6 +2129,87 @@ fn settle(
     });
     let apart = apart.collect();
     (held, apart)
+}
+
+/// Makes the passes agree sooner: after each, the pushes go on a little the
+/// way they went (nonsmooth nonlinear conjugate gradients). High stacks need
+/// a small part of the passes then. Not worth it for
+/// large heaps.
+struct Leaps {
+    /// What the last pass changed at every point, and the way they go on.
+    last: Vec<Vec3>,
+    way: Vec<Vec3>,
+    /// The sum of the squares of the changes of each heap, and that before.
+    now: Vec<f32>,
+    before: Vec<f32>,
+}
+
+impl Leaps {
+    fn new(points: usize, heaps: usize) -> Self {
+        Self {
+            last: vec![Vec3::ZERO; points],
+            way: vec![Vec3::ZERO; points],
+            now: vec![0.0; heaps],
+            before: vec![0.0; heaps],
+        }
+    }
+
+    fn leap(
+        &mut self,
+        heaps: &Heaps,
+        piles: &[Touching],
+        pushes: &mut [Push],
+        motions: &mut [Motion],
+    ) {
+        let shares = self.now.iter().zip(&self.before).enumerate();
+        let shares: Vec<f32> = shares
+            .map(|(heap, (now, before))| {
+                let share = now / before;
+                let on = heaps.small[heap] && !heaps.done[heap] && share < 1.0;
+                if on {
+                    share
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        for (at, touching) in piles.iter().enumerate() {
+            let heap = heaps.of[at] as usize;
+            if heaps.done[heap] || !heaps.small[heap] {
+                continue;
+            }
+            let share = shares[heap];
+            let (mut a, mut b) = (motions[touching.first], motions[touching.second]);
+            for point in touching.from..touching.from + touching.count {
+                let way = &mut self.way[point];
+                if share > 0.0 {
+                    let more = *way * share;
+                    let push = &mut pushes[point];
+                    push.normal += more.x;
+                    push.across[0].push += more.y;
+                    push.across[1].push += more.z;
+                    touching.give(
+                        touching.normal,
+                        more.x,
+                        (push.turn_a, push.turn_b),
+                        &mut a,
+                        &mut b,
+                    );
+                    for (along, (across, more)) in touching
+                        .ways
+                        .iter()
+                        .zip(push.across.iter().zip([more.y, more.z]))
+                    {
+                        touching.give(*along, more, (across.turn_a, across.turn_b), &mut a, &mut b);
+                    }
+                }
+                *way = *way * share + self.last[point];
+            }
+            (motions[touching.first], motions[touching.second]) = (a, b);
+        }
+        std::mem::swap(&mut self.now, &mut self.before);
+        self.now.fill(0.0);
+    }
 }
 
 /// Two boxes in contact while their positions are corrected: they only move
