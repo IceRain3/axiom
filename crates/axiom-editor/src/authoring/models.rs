@@ -720,6 +720,19 @@ mod tests {
             .objects
             .iter()
             .all(|object| object.collider.is_none()));
+        // The Mesh Filter offers the mesh by the model and the object.
+        let id = session.project().scene.nodes[1].id;
+        let context = crate::project_commands::mesh_component(&session, id, "mesh_filter");
+        let meshes = context.unwrap()["meshes"].as_array().unwrap().clone();
+        let own = meshes
+            .iter()
+            .find(|mesh| mesh["path"] == "Models/tri/material-0.json")
+            .unwrap();
+        let label = own["label"].as_str().unwrap();
+        assert!(
+            label.starts_with("tri / ") && !label.contains("material"),
+            "{label}"
+        );
         // It is renamed and deleted with its model.
         files::rename(&mut session, model, "hi.fbx").unwrap();
         assert!(!beside(model).exists() && beside("Models/hi.fbx").is_file());

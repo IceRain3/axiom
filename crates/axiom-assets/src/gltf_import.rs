@@ -1,7 +1,7 @@
 //! Bounded host-side static glTF/GLB conversion to native Axiom scene bundles.
 use crate::{
-    decode_mesh, decode_texture, import, Asset, Manifest, Mesh, NormalMap, PbrMaterial, Texture,
-    Vertex, MAX_INDICES, MAX_VERTICES,
+    decode_mesh, decode_texture, import, Asset, Blend, Manifest, Mesh, NormalMap, PbrMaterial,
+    Sides, Texture, Vertex, MAX_INDICES, MAX_VERTICES,
 };
 use axiom_core::{Error, Result};
 use axiom_scene::{Document, Node, Scene, Transform, MAX_NODES};
@@ -108,6 +108,21 @@ pub(crate) fn percent_decode(uri: &str) -> Result<String> {
         }
     }
     String::from_utf8(out).map_err(|_| error("glTF URI is not UTF-8"))
+}
+
+/// Read a `.gltf` or `.glb`. What a parser says of a file that was cut off or
+/// is none at all helps nobody.
+fn open(bytes: &[u8]) -> Result<gltf::Gltf> {
+    gltf::Gltf::from_slice(bytes).map_err(|problem| {
+        let broken = matches!(
+            problem,
+            gltf::Error::Binary(_) | gltf::Error::Deserialize(_) | gltf::Error::Io(_)
+        );
+        error(match broken {
+            true => format!("the file is damaged or cut off ({problem})"),
+            false => problem.to_string(),
+        })
+    })
 }
 
 fn load_buffers(
@@ -217,8 +232,7 @@ impl GltfSource {
             .parent()
             .ok_or_else(|| error("missing source directory"))?
             .to_path_buf();
-        let mut gltf = gltf::Gltf::from_slice(&import::read(&path, MAX_INPUT)?)
-            .map_err(|error| Error(error.to_string()))?;
+        let mut gltf = open(&import::read(&path, MAX_INPUT)?)?;
         if gltf.extensions_required().next().is_some() {
             return Err(error("required glTF extensions are not supported"));
         }
@@ -389,6 +403,7 @@ impl GltfSource {
                 skin: None,
                 sides: Default::default(),
                 blend: Default::default(),
+                cutoff: crate::CUTOFF,
                 values: Default::default(),
             },
         };
@@ -618,14 +633,21 @@ impl Builder<'_> {
                 .insert("Tangents use Axiom derivative frames instead of source tangents.".into());
         }
         let material = primitive.material();
-        if material.alpha_mode() != gltf::material::AlphaMode::Opaque {
-            self.warnings
-                .insert("Transparent and alpha-cutout materials are imported as opaque.".into());
-        }
-        if material.double_sided() {
-            self.warnings
-                .insert("Double-sided materials render with back-face culling.".into());
-        }
+        let sides = match material.double_sided() {
+            true => Sides::Both,
+            false => Sides::Front,
+        };
+        let blend = match material.alpha_mode() {
+            gltf::material::AlphaMode::Opaque => Blend::Opaque,
+            gltf::material::AlphaMode::Mask => Blend::Cutout,
+            gltf::material::AlphaMode::Blend => Blend::Alpha,
+        };
+        let cutoff = material.alpha_cutoff().unwrap_or(crate::CUTOFF);
+        let cutoff = if cutoff.is_finite() {
+            cutoff.clamp(0.0, 1.0)
+        } else {
+            crate::CUTOFF
+        };
         let pbr = material.pbr_metallic_roughness();
         if pbr.metallic_roughness_texture().is_some()
             || material.occlusion_texture().is_some()
@@ -864,8 +886,9 @@ impl Builder<'_> {
             pbr: Some(pbr_values),
             normal_map,
             skin: skin_file,
-            sides: Default::default(),
-            blend: Default::default(),
+            sides,
+            blend,
+            cutoff,
             values: Default::default(),
         };
         let path = format!("material-{index}.json");
@@ -1284,8 +1307,7 @@ pub fn convert(source: &Path) -> Result<Package> {
     let root = source
         .parent()
         .ok_or_else(|| error("missing source directory"))?;
-    let mut gltf = gltf::Gltf::from_slice(&import::read(&source, MAX_INPUT)?)
-        .map_err(|e| error(e.to_string()))?;
+    let mut gltf = open(&import::read(&source, MAX_INPUT)?)?;
     let required: Vec<&str> = gltf.extensions_required().collect();
     if !required.is_empty() {
         return Err(error(format!(
@@ -1459,15 +1481,43 @@ mod tests {
         required["extensionsUsed"] = serde_json::json!(["KHR_draco_mesh_compression"]);
         fs::write(&path, serde_json::to_vec(&required).unwrap()).unwrap();
         let draco = convert(&path);
+        // A file that broke off, a GLB without its end, and no model at all.
+        let whole = serde_json::to_vec(&doc).unwrap();
+        fs::write(&path, &whole[..whole.len() / 2]).unwrap();
+        let mut broken = vec![convert(&path)];
+        let glb = target.join("Broken.glb");
+        for bytes in [
+            &b"glTF\x02\0\0\0\xff\0\0\0\x40\0\0\0JSON{"[..],
+            b"glTF",
+            b"hello",
+        ] {
+            fs::write(&glb, bytes).unwrap();
+            broken.push(convert(&glb));
+        }
+        // Leaves: seen from both sides, with holes; the cutoff is its own.
+        doc["materials"][1]["alphaMode"] = serde_json::json!("MASK");
+        doc["materials"][1]["alphaCutoff"] = serde_json::json!(0.3);
+        doc["materials"][1]["doubleSided"] = serde_json::json!(true);
+        fs::write(&path, serde_json::to_vec(&doc).unwrap()).unwrap();
+        let leaves = convert(&path).unwrap();
         fs::remove_dir_all(&target).unwrap();
+        for broken in broken {
+            let error = broken.map(|_| ()).unwrap_err();
+            assert!(error.0.contains("damaged or cut off"), "{error}");
+        }
+        let material = |package: &Package, at: usize| -> Manifest {
+            let name = format!("material-{at}.json");
+            serde_json::from_slice(&package.files[&name]).unwrap()
+        };
+        let looks = [0, 1].map(|at| {
+            let material = material(&leaves, at);
+            (material.blend, material.sides, material.cutoff)
+        });
+        assert_eq!(looks[0], (Blend::Alpha, Sides::Front, 0.5));
+        assert_eq!(looks[1], (Blend::Cutout, Sides::Both, 0.3));
         let package = result.unwrap();
         let warnings = package.report.warnings.join("\n");
-        for needle in [
-            "Malformed animation",
-            "opaque",
-            "normals were computed",
-            "baked",
-        ] {
+        for needle in ["Malformed animation", "normals were computed", "baked"] {
             assert!(warnings.contains(needle), "{needle}: {warnings}");
         }
         let skinned = convert(Path::new(concat!(

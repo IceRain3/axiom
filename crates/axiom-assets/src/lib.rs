@@ -222,6 +222,9 @@ pub struct Manifest {
     pub sides: Sides,
     #[serde(default, skip_serializing_if = "Blend::is_opaque")]
     pub blend: Blend,
+    /// See [`Blend::Cutout`].
+    #[serde(default = "cutoff", skip_serializing_if = "is_cutoff")]
+    pub cutoff: f32,
     /// Numbers for a shader of the project (`material.values`).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub values: [f32; 4],
@@ -241,6 +244,20 @@ pub enum Blend {
     /// By its alpha: glass, water, ghosts. Drawn after the opaque ones,
     /// far ones first, and without a shadow.
     Alpha,
+    /// There where its alpha is at least the `cutoff`, else not at all:
+    /// leaves, grass, fences. Drawn and shadowed like the opaque ones.
+    Cutout,
+}
+
+/// The alpha a [`Blend::Cutout`] needs to be seen, if nothing is said.
+pub const CUTOFF: f32 = 0.5;
+
+pub(crate) fn cutoff() -> f32 {
+    CUTOFF
+}
+
+pub(crate) fn is_cutoff(value: &f32) -> bool {
+    *value == CUTOFF
 }
 
 impl Blend {
@@ -278,6 +295,9 @@ pub struct MaterialSettings {
     pub sides: Sides,
     #[serde(default, skip_serializing_if = "Blend::is_opaque")]
     pub blend: Blend,
+    /// See [`Blend::Cutout`].
+    #[serde(default = "cutoff", skip_serializing_if = "is_cutoff")]
+    pub cutoff: f32,
     /// Numbers for a shader of the project (`material.values`).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub values: [f32; 4],
@@ -292,6 +312,7 @@ impl Default for MaterialSettings {
             normal_flip_y: false,
             sides: Sides::Front,
             blend: Blend::Opaque,
+            cutoff: CUTOFF,
             values: [0.0; 4],
         }
     }
@@ -306,6 +327,7 @@ impl MaterialSettings {
             normal_flip_y: manifest.normal_map.as_ref().is_some_and(|m| m.flip_y),
             sides: manifest.sides,
             blend: manifest.blend,
+            cutoff: manifest.cutoff,
             values: manifest.values,
         }
     }
@@ -314,6 +336,7 @@ impl MaterialSettings {
         if self.tint.iter().any(|v| !(0.0..=1.0).contains(v))
             || !(0.0..=2.0).contains(&self.normal_strength)
             || self.values.iter().any(|value| !value.is_finite())
+            || !(0.0..=1.0).contains(&self.cutoff)
             || (!has_normal && (self.normal_strength != 0.0 || self.normal_flip_y))
         {
             return Err(Error(
@@ -710,6 +733,7 @@ mod tests {
                 skin: None,
                 sides: Default::default(),
                 blend: Default::default(),
+                cutoff: CUTOFF,
                 values: Default::default(),
             },
         };

@@ -124,6 +124,7 @@ impl Primitive {
                 skin: None,
                 sides: Default::default(),
                 blend: Default::default(),
+                cutoff: super::CUTOFF,
                 values: Default::default(),
             },
         };

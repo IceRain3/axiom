@@ -603,11 +603,11 @@ impl EffectRenderer {
                 depth,
                 fragment: Some((
                     fragment,
-                    wgpu::ColorTargetState {
+                    Some(wgpu::ColorTargetState {
                         format,
                         blend: Some(blend),
                         write_mask: wgpu::ColorWrites::ALL,
-                    },
+                    }),
                 )),
             })
         };

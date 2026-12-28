@@ -116,6 +116,7 @@ fn plain_materials(package: &mut Package) -> Result<()> {
             skin: own.skin,
             sides: Default::default(),
             blend: Default::default(),
+            cutoff: crate::CUTOFF,
             values: Default::default(),
         };
         package.files.insert(name, write(&plain)?);

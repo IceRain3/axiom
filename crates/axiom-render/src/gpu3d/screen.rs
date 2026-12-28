@@ -82,11 +82,11 @@ impl ScreenRenderer {
             depth: None,
             fragment: Some((
                 "fs_screen",
-                wgpu::ColorTargetState {
+                Some(wgpu::ColorTargetState {
                     format,
                     blend: Some(wgpu::BlendState::ALPHA_BLENDING),
                     write_mask: wgpu::ColorWrites::ALL,
-                },
+                }),
             )),
         });
         self.pipelines.push((format, pipeline));

@@ -86,6 +86,7 @@ struct Builder<'a> {
     /// influences).
     skins: Vec<PendingSkin>,
     meshes: usize,
+    skins_made: usize,
     skinned_vertices: usize,
     warnings: BTreeSet<String>,
     triangles: usize,
@@ -545,6 +546,7 @@ impl Builder<'_> {
             skin: skin_file,
             sides: Default::default(),
             blend: Default::default(),
+            cutoff: crate::CUTOFF,
             values: Default::default(),
         };
         let path = format!("material-{index}.json");
@@ -558,6 +560,7 @@ impl Builder<'_> {
     fn write_skins(&mut self, paths: &BTreeMap<u32, String>) -> Result<usize> {
         let pending = std::mem::take(&mut self.skins);
         let count = pending.len();
+        self.skins_made = count;
         self.skinned_vertices = pending.iter().map(|(_, _, _, skin)| skin.len()).sum();
         for (file, bones, binds, influences) in pending {
             let mut joints: Vec<Option<String>> = bones
@@ -736,7 +739,32 @@ impl Builder<'_> {
                 format!("Animation {}", index + 1)
             };
             if channels.is_empty() {
-                continue;
+                // Nothing moves. Of a character it is a pose to hold, such
+                // as the T-pose; of a thing an empty take of its exporter.
+                // Mixamo adds a nameless empty one to its own.
+                if generic || self.skins_made == 0 && self.meshes > 0 {
+                    continue;
+                }
+                for (node, path) in scene.nodes.iter().filter_map(|node| {
+                    let id = self.imported.get(&node.element.typed_id)?;
+                    Some((node, paths.get(id)?))
+                }) {
+                    let rest = &node.local_transform;
+                    let turn = quat(rest.rotation).normalize().to_array();
+                    let place = vec3(rest.translation).extend(0.0).to_array();
+                    for (property, value) in [("translation", place), ("rotation", turn)] {
+                        channels.push(serde_json::json!({
+                            "path": path,
+                            "property": property,
+                            "times": [0.0],
+                            "values": [value],
+                        }));
+                    }
+                }
+                if channels.is_empty() {
+                    continue;
+                }
+                keys = channels.len();
             }
             if keys > MAX_CLIP_KEYS || duration > 3600.0 {
                 self.warnings.insert(format!(
@@ -868,6 +896,7 @@ pub fn convert(source: &Path) -> Result<Package> {
         pictures: materials.pictures,
         skins: Vec::new(),
         skinned_vertices: 0,
+        skins_made: 0,
         meshes: 0,
         warnings,
         triangles: 0,
@@ -1056,6 +1085,40 @@ mod tests {
         let package = convert(&folder.join("box.obj")).unwrap();
         assert_eq!(json(&package, "material-0.json")["texture"], "white.ppm");
         assert!(package.report.warnings.join("\n").contains("box.mtl"));
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// An empty take of a character is a pose to hold; of a thing it is
+    /// nothing.
+    #[test]
+    fn a_pose_without_movement_is_a_clip_of_a_character() {
+        let text = std::fs::read_to_string(sample("wave.fbx")).unwrap();
+        assert!(text.contains("a: 0,90"));
+        let folder = std::env::temp_dir().join(format!("axiom-tpose-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let pose = text
+            .replace("a: 0,90", "a: 0,0")
+            .replace("mixamo.com", "T-Pose");
+        std::fs::write(folder.join("hero.fbx"), &pose).unwrap();
+        let package = convert(&folder.join("hero.fbx")).unwrap();
+        assert_eq!(package.report.animations, 1);
+        let clip = json(&package, "anim-0.aanim");
+        assert_eq!(clip["name"], "T-Pose");
+        let channels = clip["channels"].as_array().unwrap();
+        assert!(channels
+            .iter()
+            .any(|channel| channel["path"] == "mixamorig:Root/mixamorig:Joint"));
+        assert!(channels
+            .iter()
+            .all(|channel| channel["times"] == serde_json::json!([0.0])));
+        // The same without its skin.
+        let still = pose.replace("Deformer::", "Nothing::");
+        let still = still.replace("\"Skin\"", "\"None\"");
+        std::fs::write(folder.join("crate.fbx"), still).unwrap();
+        if let Ok(package) = convert(&folder.join("crate.fbx")) {
+            assert_eq!((package.report.skins, package.report.animations), (0, 0));
+        }
         std::fs::remove_dir_all(&folder).unwrap();
     }
 

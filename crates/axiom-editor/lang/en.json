@@ -1,4 +1,6 @@
 {
+ "С вырезами": "Cutout",
+ "Порог выреза": "Alpha Cutoff",
  "Из файла": "From the file",
  "Рассчитать": "Compute",
  "Коллайдер меша": "Mesh Collider",

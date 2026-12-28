@@ -91,7 +91,8 @@ pub(super) struct Recipe {
     pub buffers: Vec<BufferLayout>,
     pub cull: Option<wgpu::Face>,
     pub depth: Option<wgpu::DepthStencilState>,
-    pub fragment: Option<(&'static str, wgpu::ColorTargetState)>,
+    /// Its target, none when it only decides about the depth.
+    pub fragment: Option<(&'static str, Option<wgpu::ColorTargetState>)>,
 }
 
 impl Recipe {
@@ -111,7 +112,7 @@ impl Recipe {
         let targets = self
             .fragment
             .as_ref()
-            .map(|(_, target)| [Some(target.clone())]);
+            .map(|(_, target)| target.iter().cloned().map(Some).collect::<Vec<_>>());
         let device = &self.module.0.device;
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(self.label),

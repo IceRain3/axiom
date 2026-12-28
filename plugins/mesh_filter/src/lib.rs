@@ -53,7 +53,7 @@ fn top_rows(settings: &Value, id: u64, context: &Value) -> Vec<Ui> {
     options.extend(list.into_iter().map(|(_, label)| label));
     let mut rows = vec![Ui::property(
         "Меш",
-        [Ui::select("", &label, options, &format!("mesh/{id}"))],
+        [Ui::select("", &label, options, &format!("mesh/{id}")).with_hint(current.unwrap_or(""))],
     )];
     if current.is_none() {
         rows.push(Ui::hint("Меш не выбран: объект ничего не рисует."));

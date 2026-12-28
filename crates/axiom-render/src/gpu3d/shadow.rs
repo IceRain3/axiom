@@ -5,6 +5,7 @@ use super::{GpuMesh, Instance3d, MeshPool, DEPTH_FORMAT};
 use crate::scene3d::{in_front, opacity, NO_SHADOWS, NO_SHADOW_CAST, UNLIT};
 use crate::shadows::{Cascade, SHADOW_CASCADES, SHADOW_RESOLUTION};
 use crate::visibility::Frustum;
+use axiom_assets::Blend;
 use glam::Mat4;
 
 struct Slice {
@@ -20,6 +21,8 @@ pub(super) struct ShadowMap {
     resolution: u32,
     pub(super) sampler: wgpu::Sampler,
     pub(super) pipeline: Building,
+    /// For materials with holes.
+    pub(super) cutout: Building,
     slices: Vec<Slice>,
     /// Casters of all slices, one slice after the other.
     casters: Vec<Instance3d>,
@@ -81,7 +84,11 @@ impl ShadowMap {
         true
     }
 
-    pub(super) fn new(device: &wgpu::Device, buffers: Vec<BufferLayout>) -> Self {
+    pub(super) fn new(
+        device: &wgpu::Device,
+        buffers: Vec<BufferLayout>,
+        materials: &wgpu::BindGroupLayout,
+    ) -> Self {
         let texture = maps(device, SHADOW_RESOLUTION);
         let view = all_maps(&texture);
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -102,34 +109,40 @@ impl ShadowMap {
                 count: None,
             }],
         });
-        let pipeline = Building::begun(Recipe {
-            label: "Axiom shadow depth pipeline",
-            module: Module::new(
-                device,
-                "Axiom shadow shader",
-                include_str!("../shadow.wgsl"),
-            ),
-            layout: device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("Axiom shadow layout"),
-                bind_group_layouts: &[&camera_layout],
-                push_constant_ranges: &[],
-            }),
-            vertex: "vs_shadow",
-            buffers,
-            cull: None,
-            depth: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: true,
-                depth_compare: wgpu::CompareFunction::Less,
-                stencil: Default::default(),
-                bias: wgpu::DepthBiasState {
-                    constant: 2,
-                    slope_scale: 2.0,
-                    clamp: 0.0,
-                },
-            }),
-            fragment: None,
-        });
+        let module = Module::new(
+            device,
+            "Axiom shadow shader",
+            include_str!("../shadow.wgsl"),
+        );
+        let recipe = |cutout: bool| {
+            let layouts = [&camera_layout, materials];
+            Recipe {
+                label: "Axiom shadow depth pipeline",
+                module: module.clone(),
+                layout: device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("Axiom shadow layout"),
+                    bind_group_layouts: &layouts[..1 + usize::from(cutout)],
+                    push_constant_ranges: &[],
+                }),
+                vertex: if cutout { "vs_cutout" } else { "vs_shadow" },
+                buffers: buffers.clone(),
+                cull: None,
+                depth: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: true,
+                    depth_compare: wgpu::CompareFunction::Less,
+                    stencil: Default::default(),
+                    bias: wgpu::DepthBiasState {
+                        constant: 2,
+                        slope_scale: 2.0,
+                        clamp: 0.0,
+                    },
+                }),
+                fragment: cutout.then_some(("fs_cutout", None)),
+            }
+        };
+        let pipeline = Building::begun(recipe(false));
+        let cutout = Building::new(recipe(true));
         let slices = (0..SHADOW_CASCADES as u32)
             .map(|layer| {
                 let camera = device.create_buffer(&wgpu::BufferDescriptor {
@@ -159,6 +172,7 @@ impl ShadowMap {
             resolution: SHADOW_RESOLUTION,
             sampler,
             pipeline,
+            cutout,
             slices,
             casters: Vec::new(),
             instances: None,
@@ -187,7 +201,7 @@ impl ShadowMap {
             slice.draws.clear();
             for &(id, instances) in batches {
                 let mesh = meshes.get(id).expect("validated mesh handle");
-                if !mesh.settings.blend.is_opaque() {
+                if mesh.settings.blend == Blend::Alpha {
                     continue;
                 }
                 let bounds = mesh.bounds;
@@ -252,11 +266,16 @@ impl ShadowMap {
             else {
                 continue;
             };
-            pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &slice.group, &[]);
             pass.set_vertex_buffer(1, buffer.slice(..));
             for &(id, first, end) in &slice.draws {
                 let mesh = meshes.get(id).expect("validated mesh handle");
+                if mesh.settings.blend == Blend::Cutout {
+                    pass.set_pipeline(&self.cutout);
+                    pass.set_bind_group(1, &mesh.material_group, &[]);
+                } else {
+                    pass.set_pipeline(&self.pipeline);
+                }
                 pass.set_vertex_buffer(0, mesh.vertices.slice(..));
                 pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(mesh.range(), 0, first..end);

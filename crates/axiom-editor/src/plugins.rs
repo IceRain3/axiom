@@ -169,6 +169,19 @@ fn validate(entries: &[PluginEntry]) -> Result<()> {
     Ok(())
 }
 
+/// The folder of the engine: where its `plugins` are, looked for from the
+/// program upwards and then in the current folder. The editor may be started
+/// from anywhere.
+pub fn engine_folder(program: Option<&Path>, current: &Path) -> PathBuf {
+    let has_plugins = |folder: &&Path| folder.join("plugins/axiom-plugins.json").is_file();
+    let above = program.into_iter().flat_map(Path::ancestors).skip(1);
+    above
+        .chain([current])
+        .find(has_plugins)
+        .unwrap_or(current)
+        .to_owned()
+}
+
 fn read_preferences(path: &Path) -> Result<Option<Preferences>> {
     let file = match std::fs::File::open(path) {
         Ok(file) => file,
@@ -230,4 +243,33 @@ fn write_preferences(path: &Path, entries: &[PluginEntry]) -> Result<()> {
         let _ = std::fs::remove_file(&temp);
     }
     result.map_err(|error| Error(error.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_engine_is_found_from_its_program_and_from_the_current_folder() {
+        let base = std::env::temp_dir().join(format!("axiom-engine-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let engine = |name: &str| {
+            let folder = base.join(name);
+            std::fs::create_dir_all(folder.join("plugins")).unwrap();
+            std::fs::create_dir_all(folder.join("target/release")).unwrap();
+            std::fs::write(folder.join("plugins/axiom-plugins.json"), "{}").unwrap();
+            folder
+        };
+        let (own, other) = (engine("own"), engine("other"));
+        let program = own.join("target/release/axiom-editor");
+        let elsewhere = base.join("elsewhere");
+        assert_eq!(engine_folder(Some(&program), &elsewhere), own);
+        // Its own goes first, wherever it was started.
+        assert_eq!(engine_folder(Some(&program), &other), own);
+        let alone = base.join("bin/axiom-editor");
+        assert_eq!(engine_folder(Some(&alone), &other), other);
+        assert_eq!(engine_folder(Some(&alone), &elsewhere), elsewhere);
+        assert_eq!(engine_folder(None, &other), other);
+        std::fs::remove_dir_all(&base).unwrap();
+    }
 }

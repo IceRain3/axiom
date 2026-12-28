@@ -34,6 +34,9 @@ pub struct SurfaceMaterial {
     pub sides: Sides,
     #[serde(default, skip_serializing_if = "Blend::is_opaque")]
     pub blend: Blend,
+    /// See [`Blend::Cutout`].
+    #[serde(default = "super::cutoff", skip_serializing_if = "super::is_cutoff")]
+    pub cutoff: f32,
     /// Numbers for a custom shader (`material.values`).
     #[serde(default, skip_serializing_if = "super::is_zero")]
     pub values: [f32; 4],
@@ -58,6 +61,7 @@ impl Default for SurfaceMaterial {
             normal_flip_y: false,
             sides: Sides::Front,
             blend: Blend::Opaque,
+            cutoff: super::CUTOFF,
             values: [0.0; 4],
         }
     }
@@ -193,6 +197,7 @@ impl SurfaceMaterial {
             normal_flip_y: self.normal.is_some() && self.normal_flip_y,
             sides: self.sides,
             blend: self.blend,
+            cutoff: self.cutoff,
             values: self.values,
         }
     }
@@ -273,6 +278,7 @@ impl SurfaceMaterial {
                 skin: mesh_asset.material.skin.clone(),
                 sides: self.sides,
                 blend: self.blend,
+                cutoff: self.cutoff,
                 values: self.values,
             },
         };

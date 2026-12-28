@@ -1021,12 +1021,46 @@ fn mesh_choices(session: &ProjectSession) -> Vec<Value> {
             paths.insert(path.to_owned());
         }
     }
+    let mut known: std::collections::BTreeMap<String, usize> = Default::default();
     for path in paths.into_iter().take(300) {
-        if !session.is_skinned(&path) {
-            out.push(json!({"path": path, "label": path}));
+        if session.is_skinned(&path) {
+            continue;
         }
+        let label = mesh_label(session, &path);
+        // Two of one name are told apart: the choice is made by the label.
+        let count = known.entry(label.clone()).or_default();
+        *count += 1;
+        let label = match *count {
+            1 => label,
+            count => format!("{label} ({count})"),
+        };
+        out.push(json!({"path": path, "label": label}));
     }
     out
+}
+
+/// The model and the object that shows a mesh, `Knight / Helmet`, instead of
+/// `Models/Knight/material-3.json`; the path when no model has it.
+fn mesh_label(session: &ProjectSession, path: &str) -> String {
+    let found = || {
+        let (folder, _) = path.rsplit_once('/')?;
+        let prefab = session.cached_prefab(&format!("{folder}.aprefab")).ok()?;
+        let model = folder.rsplit('/').next()?;
+        let objects = &prefab.clip.objects;
+        let shows = objects
+            .iter()
+            .find(|object| object.asset.as_deref() == Some(path))?;
+        // The meshes of one object are its children `Part 1`, `Part 2`.
+        let part = shows.name.starts_with("Part ") || shows.name.starts_with("Primitive ");
+        let above = objects
+            .iter()
+            .find(|object| part && Some(object.key) == shows.parent);
+        Some(match above {
+            Some(above) => format!("{model} / {} / {}", above.name, shows.name),
+            None => format!("{model} / {}", shows.name),
+        })
+    };
+    found().unwrap_or_else(|| path.to_owned())
 }
 
 /// Context of a Mesh Filter, Mesh Renderer or Skinned Mesh Renderer

@@ -128,7 +128,8 @@ impl From<LocalLight> for LightUniform {
 struct MaterialUniform {
     parameters: [f32; 4],
     emissive: [f32; 4],
-    /// 1 when both sides show, 1 when it is transparent, the tint's alpha.
+    /// 1 when both sides show, 1 when it is transparent, the tint's alpha,
+    /// the alpha below which a cutout has a hole.
     sides: [f32; 4],
     values: [f32; 4],
 }
@@ -147,7 +148,11 @@ impl From<MaterialSettings> for MaterialUniform {
                 f32::from(u8::from(settings.sides == Sides::Both)),
                 f32::from(u8::from(settings.blend == Blend::Alpha)),
                 settings.tint[3],
-                0.0,
+                match settings.blend {
+                    // Never 0: that is no cutout.
+                    Blend::Cutout => settings.cutoff.max(1e-4),
+                    _ => 0.0,
+                },
             ],
             values: settings.values,
         };
@@ -758,11 +763,11 @@ impl MeshPipelines {
                     }),
                     fragment: Some((
                         entry,
-                        wgpu::ColorTargetState {
+                        Some(wgpu::ColorTargetState {
                             format,
                             blend: through.then_some(wgpu::BlendState::ALPHA_BLENDING),
                             write_mask: wgpu::ColorWrites::ALL,
-                        },
+                        }),
                     )),
                 })
             })
@@ -1260,7 +1265,7 @@ impl Renderer3d {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let shadow_map = ShadowMap::new(device, mesh_buffers());
+        let shadow_map = ShadowMap::new(device, mesh_buffers(), &material_layout);
         let environment_maps = EnvironmentMaps::new(device, &gpu.queue);
         let lamps = lamps::LampBuffers::new(device);
         let camera_group = camera_group(
@@ -1536,6 +1541,10 @@ impl Renderer3d {
         let hdr = self.post_settings.enabled;
         self.pipelines.of(Kind::Plain, hdr).hurry();
         self.shadow_map.pipeline.hurry();
+        let cutout = |mesh: &GpuMesh| mesh.settings.blend == Blend::Cutout;
+        if self.meshes.entries.values().any(cutout) {
+            self.shadow_map.cutout.hurry();
+        }
         let format = if hdr {
             if self.post.is_none() {
                 let format = self.gpu.config.format;
@@ -1555,6 +1564,7 @@ impl Renderer3d {
     /// The first picture has been drawn: compile what others may need.
     pub fn compile_rest(&mut self) {
         self.pipelines.all().for_each(Building::begin);
+        self.shadow_map.cutout.begin();
         self.effect_gpu.begin_rest();
         let textures = self.effect_gpu.texture_layout();
         self.screen
@@ -2858,6 +2868,122 @@ mod tests {
                 renderer.effects_mut().sky = None;
             }
         }
+    }
+
+    /// A picture whose right half has no alpha: there the wall behind and the
+    /// light on the floor are seen, and the cutoff decides how much is a hole.
+    #[test]
+    fn cutouts_have_holes_that_let_light_through() {
+        let Ok(context) = pollster::block_on(GpuContext::headless()) else {
+            eprintln!("no GPU adapter; skipped");
+            return;
+        };
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let mut renderer = pollster::block_on(Renderer3d::offscreen(&context, format)).unwrap();
+        renderer.set_background([0.0; 3]).unwrap();
+        let mut asset = axiom_assets::builtin::Primitive::Cube.asset().unwrap();
+        // Faces show the picture by their place from left to right.
+        for vertex in &mut asset.mesh.vertices {
+            vertex.uv = [vertex.position[0] + 0.5, 0.5];
+        }
+        let texel = |alpha: u8| [255, 0, 0, alpha];
+        let picture = Texture {
+            width: 4,
+            height: 1,
+            rgba: [255, 255, 102, 0].map(texel).concat(),
+        };
+        asset.texture = Arc::new(Picture::from(picture));
+        let sheet = renderer.upload_asset(&asset).unwrap();
+        let set = |renderer: &mut Renderer3d, blend: Blend, cutoff: f32| {
+            let settings = MaterialSettings {
+                blend,
+                cutoff,
+                sides: Sides::Both,
+                ..Default::default()
+            };
+            renderer.set_material(sheet, settings).unwrap();
+        };
+        let place = |at: Vec3, size: Vec3, color: [f32; 4]| Instance3d {
+            model: (Mat4::from_translation(at) * Mat4::from_scale(size)).to_cols_array_2d(),
+            color,
+            values: [0.0; 4],
+        };
+        let unlit = crate::scene3d::UNLIT;
+        let camera = Camera3d {
+            eye: [0.0, 0.0, 6.0],
+            target: [0.0; 3],
+            fov_degrees: 40.0,
+            ..Default::default()
+        };
+        let mut target = None;
+        let mut line = |renderer: &mut Renderer3d| {
+            let wall = [place(
+                Vec3::Z * -1.0,
+                Vec3::new(9.0, 9.0, 0.1),
+                [0.0, 1.0, 0.0, unlit],
+            )];
+            let red = [place(
+                Vec3::ZERO,
+                Vec3::new(3.0, 3.0, 0.1),
+                [1.0, 1.0, 1.0, unlit],
+            )];
+            renderer
+                .render_to(&mut target, [64, 64], &[(0, &wall), (sheet, &red)], &camera)
+                .unwrap();
+            let pixels = read_pixels(&context, target.as_ref().unwrap());
+            // Whether it is the sheet at four places from left to right.
+            [18, 27, 37, 46].map(|x| {
+                let [red, green, ..] = pixels[32 * 64 + x];
+                red > green
+            })
+        };
+        set(&mut renderer, Blend::Opaque, 0.5);
+        assert_eq!(line(&mut renderer), [true; 4]);
+        set(&mut renderer, Blend::Cutout, 0.5);
+        assert_eq!(line(&mut renderer), [true, true, false, false]);
+        set(&mut renderer, Blend::Cutout, 0.2);
+        assert_eq!(line(&mut renderer), [true, true, true, false]);
+        // From above: the floor under the holes is lit.
+        set(&mut renderer, Blend::Cutout, 0.5);
+        let sun = Lighting {
+            direction: [0.0, 1.0, 0.0],
+            ..Default::default()
+        };
+        renderer.set_lighting(sun).unwrap();
+        let shadows = ShadowSettings {
+            enabled: true,
+            ..Default::default()
+        };
+        renderer.set_shadows(shadows).unwrap();
+        let above = Camera3d {
+            eye: [0.0, 0.6, 6.0],
+            target: [0.0, -1.0, 0.0],
+            fov_degrees: 40.0,
+            ..Default::default()
+        };
+        let mut target = None;
+        let mut floor = |renderer: &mut Renderer3d| {
+            let ground = [place(Vec3::Y * -1.5, Vec3::new(20.0, 0.1, 20.0), [1.0; 4])];
+            let roof = [place(Vec3::Y * 1.5, Vec3::new(4.0, 0.1, 4.0), [1.0; 4])];
+            renderer
+                .render_to(
+                    &mut target,
+                    [64, 64],
+                    &[(0, &ground), (sheet, &roof)],
+                    &above,
+                )
+                .unwrap();
+            let pixels = read_pixels(&context, target.as_ref().unwrap());
+            [22, 42].map(|x| u32::from(pixels[40 * 64 + x][1]))
+        };
+        let [shaded, lit] = floor(&mut renderer);
+        assert!(lit > shaded + 20, "{shaded} {lit}");
+        set(&mut renderer, Blend::Opaque, 0.5);
+        let [left, right] = floor(&mut renderer);
+        assert!(
+            left.abs_diff(right) < 8 && right + 20 < lit,
+            "{left} {right} {lit}"
+        );
     }
 
     /// A shader of the project sees the time and the numbers of the object

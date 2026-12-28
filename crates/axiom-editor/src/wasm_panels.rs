@@ -3206,14 +3206,18 @@ fn render(ui: &mut egui::Ui, tree: &Ui, key: &PanelKey, events: &mut Vec<Event>,
             options,
             action,
             objects,
+            tooltip,
         } => {
-            ui.horizontal(|ui| {
+            let shown = ui.horizontal(|ui| {
                 ui.label(t(text));
                 let chosen = select(ui, action, value, options, objects.as_ref(), None);
                 if let Some(chosen) = chosen {
                     push(events, key, action, json!(chosen));
                 }
             });
+            if !tooltip.is_empty() {
+                shown.response.on_hover_text(t(tooltip));
+            }
         }
         Ui::Graph(graph) => graph_widget(ui, graph, key, events),
         Ui::Tree(tree) => crate::wasm_widgets::tree(ui, tree, key, events),
@@ -3339,11 +3343,16 @@ fn field(ui: &mut egui::Ui, tree: &Ui, key: &PanelKey, events: &mut Vec<Event>, 
             options,
             action,
             objects,
+            tooltip,
             ..
         } => {
-            let chosen = select(ui, action, value, options, objects.as_ref(), Some(width));
-            if let Some(chosen) = chosen {
+            let shown =
+                ui.scope(|ui| select(ui, action, value, options, objects.as_ref(), Some(width)));
+            if let Some(chosen) = shown.inner {
                 push(events, key, action, json!(chosen));
+            }
+            if !tooltip.is_empty() {
+                shown.response.on_hover_text(t(tooltip));
             }
         }
         Ui::Slider {

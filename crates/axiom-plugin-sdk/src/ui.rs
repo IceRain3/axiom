@@ -111,6 +111,9 @@ pub enum Ui {
         /// After `options`, the host offers the objects of the scene.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         objects: Option<SceneObjects>,
+        /// Told when the mouse rests on it.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        tooltip: String,
     },
     Graph(Graph),
     Tree(Tree),
@@ -801,12 +804,12 @@ impl Ui {
         self
     }
 
-    /// Placeholder of a text input or tooltip of a button; no effect on
+    /// Placeholder of a text input or tooltip of a button or a select; no effect on
     /// other widgets.
     pub fn with_hint(mut self, text: impl Into<String>) -> Self {
         match &mut self {
             Self::TextInput { hint, .. } => *hint = text.into(),
-            Self::Button { tooltip, .. } => *tooltip = text.into(),
+            Self::Button { tooltip, .. } | Self::Select { tooltip, .. } => *tooltip = text.into(),
             _ => {}
         }
         self
@@ -903,6 +906,7 @@ impl Ui {
             options: options.into_iter().collect(),
             action: action.into(),
             objects: None,
+            tooltip: String::new(),
         }
     }
 

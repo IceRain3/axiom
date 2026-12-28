@@ -1,4 +1,6 @@
 {
+ "the file is damaged or cut off ({})": "файл повреждён или обрезан ({})",
+ "{}: the file is damaged or cut off ({})": "{}: файл повреждён или обрезан ({})",
  "the scale of a model is 0.0001 to 10000, not {}": "масштаб модели — от 0.0001 до 10000, а не {}",
  "the file has only animations, and they are switched off in its import settings": "в файле только анимации, а в настройках импорта они выключены",
  "the import settings {}: {}": "настройки импорта {}: {}",

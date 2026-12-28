@@ -7,7 +7,11 @@ use axiom_plugin_sdk::prelude::*;
 const PANEL: &str = "section";
 const SHADERS: [&str; 4] = ["standard", "legacy", "unlit", "custom"];
 const SIDES: [(&str, &str); 2] = [("front", "Передняя"), ("both", "Обе")];
-const BLENDS: [(&str, &str); 2] = [("opaque", "Непрозрачная"), ("alpha", "Прозрачная")];
+const BLENDS: [(&str, &str); 3] = [
+    ("opaque", "Непрозрачная"),
+    ("cutout", "С вырезами"),
+    ("alpha", "Прозрачная"),
+];
 const MAPS: [(&str, &str); 4] = [
     ("albedo", "Альбедо"),
     ("normal", "Нормали"),
@@ -167,6 +171,18 @@ impl MaterialSection {
                     0.0,
                     1.0,
                     &field("opacity"),
+                )],
+            ));
+        }
+        if blend == "cutout" {
+            children.push(Ui::property(
+                "Порог выреза",
+                [Ui::slider(
+                    "",
+                    number(definition, "/cutoff", 0.5),
+                    0.0,
+                    1.0,
+                    &field("cutoff"),
                 )],
             ));
         }
@@ -393,6 +409,13 @@ impl MaterialSection {
                             .find(|(_, label)| value.as_str() == Some(*label))
                             .ok_or_else(|| PluginError::invalid("unknown surface"))?;
                         draft["blend"] = json!(key);
+                    }
+                    "cutoff" => {
+                        let level = value
+                            .as_f64()
+                            .filter(|level| (0.0..=1.0).contains(level))
+                            .ok_or_else(|| PluginError::invalid("the cutoff is 0 to 1"))?;
+                        draft["cutoff"] = json!(level);
                     }
                     "opacity" => {
                         if draft["tint"].is_null() {

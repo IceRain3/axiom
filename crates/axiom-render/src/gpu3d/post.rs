@@ -80,11 +80,11 @@ impl PostProcess {
                 depth: None,
                 fragment: Some((
                     entry,
-                    wgpu::ColorTargetState {
+                    Some(wgpu::ColorTargetState {
                         format,
                         blend: None,
                         write_mask: wgpu::ColorWrites::ALL,
-                    },
+                    }),
                 )),
             })
         };

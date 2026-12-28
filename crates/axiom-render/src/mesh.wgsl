@@ -297,13 +297,30 @@ fn surface_alpha(in: VertexOut) -> f32 {
     return select(1.0, alpha * material.sides.z * in.alpha.y, material.sides.y > 0.5);
 }
 
+// The holes of a cutout material.
+fn hole(alpha: f32) -> bool {
+    return material.sides.w > 0.0 && alpha < material.sides.w;
+}
+
 // The colour of the surface; an opaque material has no holes.
 fn covered(in: VertexOut, color: vec4<f32>) -> vec4<f32> {
+    if hole(color.a) {
+        discard;
+    }
     let alpha = select(1.0, clamp(color.a, 0.0, 1.0), material.sides.y > 0.5);
     return vec4<f32>(color.rgb, alpha * in.alpha.x);
 }
 
 fn shade(in: VertexOut, hdr: bool) -> vec4<f32> {
+    let texel = textureSample(base_color, base_sampler, in.uv).a;
+    let color = shaded(in, hdr);
+    if hole(texel * material.sides.z * in.alpha.y) {
+        discard;
+    }
+    return color;
+}
+
+fn shaded(in: VertexOut, hdr: bool) -> vec4<f32> {
     let alpha = surface_alpha(in);
     let geometric_normal = surface_normal(in);
     let n = mapped_normal(in, geometric_normal);
