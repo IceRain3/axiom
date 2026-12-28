@@ -26,7 +26,7 @@ Any tab can be pulled out into a window of its own and put back.
 | Move in steps | **Snap** or hold **Ctrl** |
 | World or object axes | **X** |
 
-A new object comes where the scene's camera looks, a child in the middle of its parent.
+A new object comes where the scene's camera looks, a child in the middle of its parent. A model or a prefab from the Project window is put on the surface under the pointer: a table, a roof, a slope. With nothing there it is put at height 0.
 
 The arrow folds a branch of the Hierarchy. Elements of the interface live on the screen, not in the scene, so a double click only selects them.
 

@@ -2785,6 +2785,31 @@ impl Viewport {
         ui.ctx().request_repaint();
     }
 
+    /// Where what is dropped into the scene goes: onto the nearest face
+    /// under the pointer, else onto the ground, else to where the view looks.
+    fn place_under(&self, ray: Option<Ray>, session: &ProjectSession) -> Vec3 {
+        let face = ray.and_then(|ray| {
+            let project = session.shown_project();
+            let mesh = |id: u32| {
+                let mut nodes = project.scene.nodes.iter();
+                let path = nodes.find(|node| node.id == id)?.asset.clone()?;
+                let mut store = AssetStore::default();
+                let loaded = store.load(session.root(), Path::new(&path)).ok()?;
+                store.get(loaded).ok()
+            };
+            let faces = |id: u32, face: &mut dyn FnMut([Vec3; 3])| {
+                let Some(asset) = mesh(id) else { return };
+                let places = &asset.mesh.vertices;
+                for corners in asset.mesh.indices.as_chunks::<3>().0 {
+                    face(corners.map(|at| Vec3::from_array(places[at as usize].position)));
+                }
+            };
+            ray.nearest_face(&self.objects, faces)
+        });
+        face.or_else(|| ray.and_then(Ray::ground))
+            .unwrap_or(self.orbit.target)
+    }
+
     /// Camera navigation: Alt+LMB orbit, RMB look (+WASD/QE fly, Shift
     /// faster), Alt+RMB zoom, MMB or the Hand tool pan, wheel zoom.
     fn navigate(&mut self, ui: &egui::Ui, response: &egui::Response, rect: egui::Rect) {
@@ -3052,10 +3077,7 @@ impl Viewport {
         let target = ray.and_then(|ray| ray.pick(self.objects.iter().copied()));
         let lower = path.to_ascii_lowercase();
         let result = if lower.ends_with(".aprefab") || crate::authoring::models::is_model(&path) {
-            let at = ray
-                .and_then(Ray::ground)
-                .unwrap_or(self.orbit.target)
-                .to_array();
+            let at = self.place_under(ray, session).to_array();
             // A model is imported (once) and placed as its prefab.
             let prefab = if crate::authoring::models::is_model(&path) {
                 crate::authoring::models::prefab_for(session, &path)
