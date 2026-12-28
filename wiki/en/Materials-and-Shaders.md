@@ -66,7 +66,9 @@ fn update(ctx) {
 }
 ```
 
-The editor tells of a mistake in a shader when the material is assigned; the file takes up to 64 KiB.
+The editor tells of a mistake in a shader when the material is assigned; the file takes up to 64 KiB. When only the graphics card itself cannot compile a shader, the object is drawn with the plain material, and the Console names the file of the shader.
+
+`discard` takes a point away: it is not seen, and what is behind it is. Write it as often as you like and anywhere, in functions of your own too; the function ends there.
 
 ## Numbers of the game
 

@@ -795,6 +795,8 @@ impl MeshPipelines {
 /// A custom shader, shared by all that wear it.
 struct Worn {
     pipelines: Arc<MeshPipelines>,
+    /// Its file.
+    name: Option<String>,
     /// Its error has been told.
     told: bool,
 }
@@ -859,11 +861,12 @@ fn fill(gpu: &mut GpuSurface, [r, g, b]: [f64; 3]) -> Result<bool> {
 }
 
 /// Wait for a pipeline of a custom shader.
-fn compiled(pipeline: &Building) -> Result<()> {
+fn compiled(pipeline: &Building, shader: &CustomShader) -> Result<()> {
     match pipeline.wait() {
         Ok(_) => Ok(()),
         Err(error) => Err(Error(format!(
-            "custom mesh pipeline validation failed: {error}"
+            "the shader {} does not compile on this graphics card: {error}",
+            shader.name().unwrap_or("of a material")
         ))),
     }
 }
@@ -1392,7 +1395,7 @@ impl Renderer3d {
     pub async fn set_custom_shader(&mut self, shader: &CustomShader) -> Result<()> {
         let pipelines = self.shared_shader(shader);
         for hdr in [false, true] {
-            compiled(pipelines.of(Kind::Plain, hdr))?;
+            compiled(pipelines.of(Kind::Plain, hdr), shader)?;
         }
         self.custom_pipelines = Some(pipelines);
         Ok(())
@@ -1421,6 +1424,7 @@ impl Renderer3d {
         ));
         let worn = Worn {
             pipelines: pipelines.clone(),
+            name: shader.name().map(str::to_owned),
             told: false,
         };
         self.shaders.insert(source, worn);
@@ -1452,7 +1456,7 @@ impl Renderer3d {
         for (kind, hdr) in self.likely(&settings) {
             let pipeline = pipelines.of(kind, hdr);
             if self.patient {
-                compiled(pipeline)?;
+                compiled(pipeline, shader)?;
             } else {
                 pipeline.begin();
             }
@@ -1594,7 +1598,10 @@ impl Renderer3d {
         errors.extend(axiom_assets::take_notes());
         for worn in self.shaders.values_mut().filter(|worn| !worn.told) {
             if let Some(error) = worn.pipelines.error() {
-                errors.push(format!("a custom shader does not compile: {error}"));
+                let name = worn.name.as_deref().unwrap_or("of a material");
+                errors.push(format!(
+                    "the shader {name} does not compile on this graphics card, its materials are drawn without it: {error}"
+                ));
                 worn.told = true;
             }
         }
@@ -2992,6 +2999,128 @@ mod tests {
             left.abs_diff(right) < 8 && right + 20 < lit,
             "{left} {right} {lit}"
         );
+    }
+
+    /// Every way to discard goes through the compiler of the graphics API:
+    /// on Windows that of Direct3D 12, which is stricter than the others.
+    #[test]
+    fn shaders_that_discard_compile_on_the_card() {
+        let context = match pollster::block_on(GpuContext::headless()) {
+            Ok(context) => context,
+            Err(error) if cfg!(windows) => panic!("nothing to compile shaders with: {error}"),
+            Err(_) => {
+                eprintln!("no GPU adapter; skipped");
+                return;
+            }
+        };
+        let backend = context.adapter.get_info().backend;
+        if cfg!(windows) && std::env::var_os("WGPU_BACKEND").is_none() {
+            assert_eq!(backend, wgpu::Backend::Dx12);
+        }
+        println!("compiled by {backend:?}");
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let mut renderer = pollster::block_on(Renderer3d::offscreen(&context, format)).unwrap();
+        for kind in Kind::ALL {
+            for hdr in [false, true] {
+                let _: &wgpu::RenderPipeline = renderer.pipelines.of(kind, hdr);
+            }
+        }
+        let unlit = "fn custom_shade(in: VertexOut, hdr: bool) -> vec4<f32> { return in.color; }";
+        let toon = include_str!("../../../testdata/shaders/toon.wgsl");
+        let others = [("unlit", unlit), ("toon", toon)];
+        let shaders = crate::shader::CUTTING.iter().chain(&others);
+        let failed: Vec<String> = std::thread::scope(|scope| {
+            let started: Vec<_> = shaders
+                .map(|(name, source)| {
+                    let shader = CustomShader::new(source).unwrap().named(name);
+                    let pipelines = renderer.shared_shader(&shader);
+                    scope.spawn(move || {
+                        let built = [false, true].map(|hdr| {
+                            let built = compiled(pipelines.of(Kind::Plain, hdr), &shader);
+                            built.err().map(|error| error.0)
+                        });
+                        built.into_iter().flatten().collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            let failed = started.into_iter().map(|one| one.join().unwrap());
+            failed.flatten().collect()
+        });
+        assert!(failed.is_empty(), "{failed:#?}");
+    }
+
+    /// What a shader drops is not there, and one the card cannot compile
+    /// leaves the material as it is without and is told by its file.
+    #[test]
+    fn dropped_points_are_open_and_a_broken_shader_is_named() {
+        let Ok(context) = pollster::block_on(GpuContext::headless()) else {
+            eprintln!("no GPU adapter; skipped");
+            return;
+        };
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let mut renderer = pollster::block_on(Renderer3d::offscreen(&context, format)).unwrap();
+        renderer.set_background([0.0, 0.0, 1.0]).unwrap();
+        let mesh = renderer
+            .upload_asset(&axiom_assets::builtin::Primitive::Cube.asset().unwrap())
+            .unwrap();
+        let cube = [Instance3d {
+            model: Mat4::IDENTITY.to_cols_array_2d(),
+            color: [1.0; 4],
+            values: [0.0; 4],
+            glow: [0.0; 4],
+        }];
+        let camera = Camera3d {
+            eye: [0.0, 0.0, 4.0],
+            target: [0.0; 3],
+            ..Default::default()
+        };
+        let draw = |renderer: &mut Renderer3d| {
+            let mut target = None;
+            renderer
+                .render_to(&mut target, [32, 32], &[(mesh, &cube)], &camera)
+                .unwrap();
+            context.read_pixels(target.unwrap().texture())
+        };
+        let at = |pixels: &[u8], x: usize| pixels[(16 * 32 + x) * 4..][..3].to_vec();
+        let plain = draw(&mut renderer);
+        let shader = CustomShader::new(
+            "fn side(x: f32) -> f32 { if x > 0.1 { if x > 0.0 { discard; } } return x; }
+            fn custom_shade(in: VertexOut, hdr: bool) -> vec4<f32> {
+                if side(in.world.x) > 5.0 { discard; }
+                return vec4<f32>(0.0, 1.0, 0.0, 1.0);
+            }",
+        )
+        .unwrap();
+        pollster::block_on(renderer.set_surface_shader(mesh, &shader)).unwrap();
+        let cut = draw(&mut renderer);
+        let background = at(&cut, 1);
+        assert!(at(&cut, 13)[1] > 200, "{:?}", at(&cut, 13));
+        assert_eq!(at(&cut, 18), background);
+        assert_ne!(at(&plain, 18), background);
+        // One the card does not take.
+        let broken = CustomShader::new(
+            "fn custom_shade(in: VertexOut, hdr: bool) -> vec4<f32> { return vec4<f32>(1.0); }",
+        );
+        let broken = broken.unwrap().named("Shaders/Broken.wgsl");
+        let module = Module::new(&renderer.gpu.device, "broken", BUILTIN);
+        let entries = ["fs_nobody", "fs_nobody"];
+        let pipelines = MeshPipelines::new(module, &renderer.pipeline_layout, format, entries);
+        let worn = Worn {
+            pipelines: Arc::new(pipelines),
+            name: broken.name().map(str::to_owned),
+            told: false,
+        };
+        renderer.shaders.insert(broken.source().into(), worn);
+        renderer.compile_apart();
+        pollster::block_on(renderer.set_surface_shader(mesh, &broken)).unwrap();
+        while !renderer.shader_ready(mesh) {
+            std::thread::yield_now();
+        }
+        assert_eq!(draw(&mut renderer), plain);
+        let errors = renderer.take_shader_errors();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].contains("the shader Shaders/Broken.wgsl does not compile"));
+        assert!(renderer.take_shader_errors().is_empty());
     }
 
     /// A shader of the project sees the time and the numbers of the object

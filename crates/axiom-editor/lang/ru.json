@@ -451,5 +451,7 @@
   "the shape {} does not fit its mesh of {} vertices": "форма {} не подходит мешу из {} вершин",
   "the shapes take {} MiB of at most {}: use fewer of them": "формы занимают {} МиБ, а можно не больше {}: уменьшите их число",
   "the {} shapes of the mesh take {} MiB on the graphics card of at most {}: use fewer of them or a simpler mesh": "{} форм меша занимают в видеопамяти {} МиБ, а можно не больше {}: уменьшите их число или упростите меш",
-  "Malformed morph targets were skipped.": "Повреждённые формы (morph targets) пропущены."
+  "Malformed morph targets were skipped.": "Повреждённые формы (morph targets) пропущены.",
+  "the shader {} does not compile on this graphics card, its materials are drawn without it: {}": "шейдер {} не собрался на этой видеокарте, его материалы рисуются без него: {}",
+  "the shader {} does not compile on this graphics card: {}": "шейдер {} не собрался на этой видеокарте: {}"
 }
