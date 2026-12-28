@@ -2,7 +2,7 @@
 
 **File › Build Settings**: the game's name, window size, full screen, sound. Then **Build** or **Build and Run**.
 
-The finished game appears in the engine's `builds/game-…` folder:
+The finished game appears in the engine's `builds` folder. Its folder is called by the game and the time of the build: `game-Depot 9-28.12.2026-14-35`. A second build of the same minute gets `-2` at the end; older folders stay as they are. Inside:
 
 ```
 MyGame.exe          the game itself (without .exe on Linux and macOS)

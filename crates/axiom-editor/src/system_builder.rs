@@ -7,7 +7,6 @@ use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::{self, Receiver};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const BUILDER_ROLE: &str = "builder";
 pub const BUILDER_REVISION: u32 = 1;
@@ -112,6 +111,42 @@ fn dependencies(
     let files = project.resource_files_with(root, more)?;
     paths.extend(files.into_iter().map(PathBuf::from));
     Ok(paths)
+}
+
+/// Letters of the name of a game that go into that of its folder: Windows
+/// takes no paths of any length.
+const FOLDER_NAME: usize = 40;
+
+/// Make a folder for a build that tells the game and the time, such as
+/// `game-Депо 9-28.12.2026-14-35`. Another one of the same minute gets a
+/// number; what is there is never touched.
+fn new_folder(builds: &Path, product: &str, time: &str) -> Result<PathBuf> {
+    let safe = |c: char| match c {
+        '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+        c if c.is_control() => '_',
+        c => c,
+    };
+    let name: String = product.trim().chars().take(FOLDER_NAME).map(safe).collect();
+    let name = match name.trim_end_matches([' ', '.']) {
+        "" => "Game",
+        name => name,
+    };
+    for number in 1..10_000 {
+        let folder = match number {
+            1 => format!("game-{name}-{time}"),
+            _ => format!("game-{name}-{time}-{number}"),
+        };
+        let folder = builds.join(folder);
+        match std::fs::create_dir(&folder) {
+            Ok(()) => return Ok(folder),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(Error(format!("{}: {error}", folder.display()))),
+        }
+    }
+    Err(Error(format!(
+        "{} has too many builds of this minute; delete some",
+        builds.display()
+    )))
 }
 
 /// Whether a script among the files of a game gives actions other keys.
@@ -314,12 +349,8 @@ fn build(
         .map_err(io)?;
     let builds = workspace.join("builds");
     std::fs::create_dir_all(&builds).map_err(io)?;
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|error| Error(error.to_string()))?
-        .as_nanos();
-    let directory = builds.join(format!("game-{}-{stamp}", std::process::id()));
-    std::fs::create_dir(&directory).map_err(io)?;
+    let product = axiom_project::ProjectSettings::load(root)?.product_name;
+    let directory = new_folder(&builds, &product, &axiom_game::app::time_for_name())?;
     let result = (|| {
         let glued = stage(project, root, &directory)?;
         // Whoever started it may not listen any more.
@@ -399,6 +430,43 @@ fn build(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folders_of_builds_tell_the_game_and_the_time() {
+        let builds = std::env::temp_dir().join(format!("axiom-folders-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&builds);
+        std::fs::create_dir_all(builds.join("game-4711-1766900000000000000")).unwrap();
+        let time = "28.12.2026-14-35";
+        let make = |product: &str| {
+            let folder = new_folder(&builds, product, time).unwrap();
+            assert!(folder.is_dir() && folder.parent() == Some(&*builds));
+            folder.file_name().unwrap().to_str().unwrap().to_owned()
+        };
+        assert_eq!(make("Депо 9"), "game-Депо 9-28.12.2026-14-35");
+        std::fs::write(builds.join("game-Депо 9-28.12.2026-14-35/save"), "old").unwrap();
+        // Two more in the same minute; the first is as it was.
+        assert_eq!(make("Депо 9"), "game-Депо 9-28.12.2026-14-35-2");
+        assert_eq!(make("Депо 9"), "game-Депо 9-28.12.2026-14-35-3");
+        assert!(builds.join("game-Депо 9-28.12.2026-14-35/save").is_file());
+        assert_eq!(
+            make(r#"Who? "Me": <A/B\C|D>*"#),
+            "game-Who_ _Me__ _A_B_C_D__-28.12.2026-14-35"
+        );
+        assert_eq!(make("../.."), "game-.._-28.12.2026-14-35");
+        assert_eq!(make(" . "), "game-Game-28.12.2026-14-35");
+        let long = make(&"Щ".repeat(64));
+        assert_eq!(long, format!("game-{}-{time}", "Щ".repeat(40)));
+        // The folder of an old build is none of this.
+        assert!(builds.join("game-4711-1766900000000000000").is_dir());
+        let now = axiom_game::app::time_for_name();
+        assert_eq!(now.len(), time.len());
+        assert!(now
+            .chars()
+            .zip(time.chars())
+            .all(|(a, b)| { a.is_ascii_digit() && b.is_ascii_digit() || a == b }));
+        std::fs::remove_dir_all(&builds).unwrap();
+        assert!(new_folder(&builds, "Game", time).is_err());
+    }
 
     /// The licence of a font asks for its text beside it.
     #[test]

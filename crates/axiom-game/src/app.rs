@@ -338,6 +338,11 @@ fn volume(key: &str, value: &Dynamic) -> Outcome<f32> {
 }
 
 /// The parts of a moment given in local seconds since 1970.
+/// The local time as it goes into the name of a file: `28.12.2026-14-35`.
+pub fn time_for_name() -> String {
+    chrono::Local::now().format("%d.%m.%Y-%H-%M").to_string()
+}
+
 fn date(seconds: i64) -> Dynamic {
     use chrono::{Datelike, Timelike};
     let Some(moment) = chrono::DateTime::from_timestamp(seconds, 0) else {
