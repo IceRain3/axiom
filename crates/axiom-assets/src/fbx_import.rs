@@ -11,7 +11,7 @@ use crate::{companions, decode_mesh, import, Manifest, NormalMap, PbrMaterial, M
 use axiom_core::Result;
 use axiom_scene::{Document, Node, Scene, MAX_NODES};
 use glam::{Mat4, Quat, Vec3};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -44,6 +44,11 @@ fn matrix(m: &ufbx::Matrix) -> Mat4 {
 
 fn vec3(v: ufbx::Vec3) -> Vec3 {
     Vec3::new(v.x as f32, v.y as f32, v.z as f32)
+}
+
+/// A number to compare: there is one zero.
+fn bits(value: f32) -> u32 {
+    (value + 0.0).to_bits()
 }
 
 fn quat(q: ufbx::Quat) -> Quat {
@@ -255,8 +260,10 @@ impl Builder<'_> {
             None => (0..mesh.faces.len() as u32).collect(),
         };
         let mut corners = vec![0u32; mesh.max_face_triangles * 3];
-        // Unique corners keyed by (vertex, normal, uv), in first-use order.
-        let mut unique: BTreeMap<(u32, u32, u32), u32> = BTreeMap::new();
+        // Unique corners by vertex, normal and uv, in first-use order. Many
+        // files number the normals of all corners apart, so what they are
+        // counts, not their numbers. The vertex has the weights of bones.
+        let mut unique: HashMap<(u32, [u32; 3], [u32; 2]), u32> = HashMap::new();
         let mut sources: Vec<(u32, usize)> = Vec::new();
         let mut indices = Vec::new();
         for &face in &faces {
@@ -269,19 +276,16 @@ impl Builder<'_> {
             let triangles = mesh.triangulate_face(&mut corners, face) as usize;
             for &corner in &corners[..triangles * 3] {
                 let corner = corner as usize;
-                let key = (
-                    mesh.vertex_indices[corner],
-                    if mesh.vertex_normal.exists {
-                        mesh.vertex_normal.indices[corner]
-                    } else {
-                        0
-                    },
-                    if mesh.vertex_uv.exists {
-                        mesh.vertex_uv.indices[corner]
-                    } else {
-                        0
-                    },
-                );
+                let mut normal = [0; 3];
+                if mesh.vertex_normal.exists {
+                    normal = vec3(mesh.vertex_normal[corner]).to_array().map(bits);
+                }
+                let mut uv = [0; 2];
+                if mesh.vertex_uv.exists {
+                    let at = mesh.vertex_uv[corner];
+                    uv = [at.x as f32, at.y as f32].map(bits);
+                }
+                let key = (mesh.vertex_indices[corner], normal, uv);
                 let next = unique.len() as u32;
                 let index = *unique.entry(key).or_insert_with(|| {
                     sources.push((key.0, corner));
@@ -1052,6 +1056,36 @@ mod tests {
         let package = convert(&folder.join("box.obj")).unwrap();
         assert_eq!(json(&package, "material-0.json")["texture"], "white.ppm");
         assert!(package.report.warnings.join("\n").contains("box.mtl"));
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// Corners that look the same are one vertex, however their normals and
+    /// places in the picture are numbered; a hard edge and a seam stay.
+    #[test]
+    fn corners_are_joined_by_what_they_are() {
+        let folder = std::env::temp_dir().join(format!("axiom-corners-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let count = |normals: [&str; 6], places: [&str; 6]| {
+            let mut obj = String::from("v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\n");
+            normals.iter().for_each(|n| obj += &format!("vn {n}\n"));
+            places.iter().for_each(|uv| obj += &format!("vt {uv}\n"));
+            obj += "f 1/1/1 2/2/2 3/3/3\nf 1/4/4 3/5/5 4/6/6\n";
+            std::fs::write(folder.join("quad.obj"), obj).unwrap();
+            let package = convert(&folder.join("quad.obj")).unwrap();
+            assert_eq!(package.report.triangles, 2);
+            decode_mesh(&package.files["mesh-0.obj"])
+                .unwrap()
+                .vertices
+                .len()
+        };
+        let up = ["0 0 1", "0 0 1", "0 0 1", "-0 0 1", "0 -0 1", "0 0 1"];
+        let flat = ["0 0", "1 0", "1 1", "-0 0", "1 1", "0 1"];
+        assert_eq!(count(up, flat), 4);
+        let edge = ["0 0 1", "0 0 1", "0 0 1", "1 0 0", "1 0 0", "1 0 0"];
+        assert_eq!(count(edge, flat), 6);
+        let seam = ["0 0", "1 0", "1 1", "0.5 0", "1 1", "0 1"];
+        assert_eq!(count(up, seam), 5);
         std::fs::remove_dir_all(&folder).unwrap();
     }
 
