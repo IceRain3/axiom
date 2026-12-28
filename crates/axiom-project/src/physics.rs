@@ -56,10 +56,16 @@ impl Project {
         let Some(rules) = &self.rules else {
             return Ok(out);
         };
+        let made = |body: &axiom_game::BodySpec| {
+            matches!(body.shape, ColliderShape::Terrain | ColliderShape::Mesh)
+        };
+        if !rules.bodies.iter().any(made) {
+            return Ok(out);
+        }
         let scene = self.validated_scene()?;
         let nodes = self.nodes_by_id();
         let mut store = AssetStore::default();
-        for body in &rules.bodies {
+        for body in rules.bodies.iter().filter(|body| made(body)) {
             let world = scene.world_matrix(body.node)?;
             match body.shape {
                 ColliderShape::Terrain => {

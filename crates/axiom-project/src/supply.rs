@@ -299,12 +299,15 @@ impl Project {
             ids.iter()
                 .filter_map(|id| Some((*id, from.get(id)?.clone())))
         }
+        // Most objects of a large game are out of the question at once.
+        let first = ids.first().copied().unwrap_or(u32::MAX);
+        let last = ids.last().copied().unwrap_or(0);
         let here: BTreeSet<u32> = self
             .scene
             .nodes
             .iter()
             .map(|node| node.id)
-            .filter(|id| ids.contains(id))
+            .filter(|id| (first..=last).contains(id) && ids.contains(id))
             .collect();
         if !here.is_empty() {
             self.undress(&here);

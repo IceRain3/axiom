@@ -56,6 +56,20 @@ impl Stage {
         }
     }
 
+    /// Objects joined at the end, these of them wait. What was there before
+    /// is not gone through: a game may have very many objects.
+    pub fn add_stock(&mut self, waiting: &[usize]) {
+        let known = self.stock.waiting.len();
+        let new = self.objects[known..].iter().map(|object| object.matrix);
+        self.stock.places.extend(new);
+        self.stock.waiting.resize(self.objects.len(), false);
+        for &index in waiting {
+            self.stock.waiting[index] = true;
+        }
+        self.stock.awake = OnceLock::new();
+        self.stock.changed = true;
+    }
+
     /// Find out anew who waits: the objects or the pools are others.
     pub fn take_stock(&mut self) {
         self.stock = Stock {

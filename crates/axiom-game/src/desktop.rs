@@ -553,10 +553,14 @@ struct Arrived {
     game: DesktopGame,
     missing: Vec<(Arc<Picture>, bool)>,
     held: Vec<axiom_render::gpu3d::HeldPicture>,
+    /// The same of the meshes.
+    missing_meshes: Vec<Arc<Asset>>,
+    held_meshes: Vec<axiom_render::gpu3d::HeldMesh>,
 }
 
-/// How long a frame may give the card pictures of the scene to come.
-const PICTURES_A_FRAME: Duration = Duration::from_millis(4);
+/// How long a frame may give the card pictures and meshes of the scene to
+/// come.
+const GIVEN_A_FRAME: Duration = Duration::from_millis(4);
 
 /// A scene that is read and started, with its meshes and pictures decoded:
 /// all that needs neither the window nor the graphics card.
@@ -1559,10 +1563,18 @@ impl DesktopGame {
             };
             let game = ready()?;
             let missing = game.batches.values().flat_map(Batch::pictures).collect();
+            // Copies take the triangles of the batch they are like, if the
+            // card can share them.
+            let shares = self.renderer.as_ref().is_some_and(Renderer3d::can_skin);
+            let whole = |batch: &&Batch| !(shares && batch.like.is_some());
+            let meshes = game.batches.values().filter(whole);
+            let missing_meshes = meshes.filter_map(|batch| batch.asset.clone()).collect();
             coming.here = Some(Box::new(Arrived {
                 game,
                 missing,
                 held: Vec::new(),
+                missing_meshes,
+                held_meshes: Vec::new(),
             }));
         }
         let here = coming.here.as_mut().expect("the scene is here");
@@ -1570,7 +1582,13 @@ impl DesktopGame {
             let since = Instant::now();
             while let Some((picture, colors)) = here.missing.pop() {
                 here.held.push(renderer.hold_picture(&picture, colors)?);
-                if since.elapsed() > PICTURES_A_FRAME {
+                if since.elapsed() > GIVEN_A_FRAME {
+                    return Ok(false);
+                }
+            }
+            while let Some(asset) = here.missing_meshes.pop() {
+                here.held_meshes.push(renderer.hold_mesh(&asset)?);
+                if since.elapsed() > GIVEN_A_FRAME {
                     return Ok(false);
                 }
             }
@@ -1692,7 +1710,8 @@ impl DesktopGame {
         let start = Instant::now();
         self.beat(false)?;
         self.note(screen::FrameTimes {
-            ticks: self.runtime.tick() - tick,
+            // Another scene counts from its start.
+            ticks: self.runtime.tick().saturating_sub(tick),
             tick: start.elapsed(),
             ..Default::default()
         });
@@ -2229,6 +2248,7 @@ impl DesktopGame {
                     widgets: game.widgets(),
                     parents: &self.settings.parents,
                     world: &world,
+                    stamp: game.ui_stamp(),
                 },
             )?;
         }
@@ -2248,7 +2268,6 @@ impl DesktopGame {
             .map(|batch| (batch.handle, batch.instances.as_slice()))
             .chain(
                 self.mesh_instances
-                    stamp: game.ui_stamp(),
                     .iter()
                     .map(|(handle, instances)| (*handle, instances.as_slice())),
             )
@@ -2383,6 +2402,7 @@ impl DesktopGame {
             widgets: game.widgets(),
             parents: &self.settings.parents,
             world: &world,
+            stamp: None,
         };
         if let Some(at) = self.canvas.caret_at(&scene, &request) {
             self.runtime.place_caret(at, request.select);
@@ -2402,7 +2422,6 @@ impl DesktopGame {
             }
         }
         // A shipped game (it has a title) leaves every key to its scripts.
-            stamp: None,
         if self.settings.window.title.is_some() || !pressed || repeat {
             return Ok(());
         }

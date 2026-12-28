@@ -168,6 +168,7 @@ pub trait Supplier: Send + Sync {
 /// A build that runs.
 pub(crate) struct Growing {
     pub wanted: Wanted,
+    pub count: usize,
     pub job: Job<Part>,
 }
 
@@ -639,6 +640,7 @@ impl Stage {
             (own @ None, from) => *own = from,
             _ => {}
         }
+        let mut waiting = Vec::new();
         for pool in other.pools {
             let instances = pool.instances.into_iter();
             let instances: Vec<Vec<usize>> = instances
@@ -656,9 +658,10 @@ impl Stage {
             let from = own.instances.len();
             // Those that wait longer go first.
             own.free.splice(0..0, (from..from + instances.len()).rev());
+            waiting.extend(instances.iter().flatten().copied());
             own.instances.extend(instances);
         }
-        self.take_stock();
+        self.add_stock(&waiting);
         Ok(by)
     }
 
@@ -899,6 +902,13 @@ impl Game {
         if let Some(behaviors) = &self.behaviors {
             behaviors.set_preparer(preparer);
         }
+    }
+
+    /// How often scripts have waited for objects to be built.
+    pub fn build_waits(&self) -> u32 {
+        self.behaviors
+            .as_ref()
+            .map_or(0, crate::behaviors::Behaviors::build_waits)
     }
 
     /// Whether objects are built in the background now.

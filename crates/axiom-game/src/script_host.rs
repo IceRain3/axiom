@@ -136,6 +136,8 @@ pub(crate) struct Host {
     pub supplier: Option<Arc<dyn crate::growth::Supplier>>,
     pub preparer: Option<crate::growth::Preparer>,
     pub growing: Vec<crate::growth::Growing>,
+    /// How often a script waited for objects.
+    pub build_waits: u32,
     pub clips: crate::script_animation::ClipLoads,
     /// The first id for the objects of the next build.
     pub next_node: u32,

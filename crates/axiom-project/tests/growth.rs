@@ -178,6 +178,25 @@ fn a_prefab_nobody_counted_is_made_as_often_as_asked() {
     assert!(more < objects, "{objects} objects, then {more} more");
 }
 
+/// Every build costs much the same, so a burst takes few of them.
+#[test]
+fn many_instances_at_once_take_few_builds() {
+    let bench = Bench::new("burst");
+    let mut game = bench.play(
+        r#"fn update(ctx) {
+            if ctx.frame == 5 {
+                for at in 0..30 { ctx.instantiate("Prefabs/Sh" + "ot", vec3(at * 2.0, 50, 0)); }
+                ctx.save("made", 30);
+            }
+        }"#,
+    );
+    let before = game.game().build_waits();
+    until(&mut game, "made", json!(30));
+    let waits = game.game().build_waits() - before;
+    // The first alone, then at least eight each time.
+    assert!((1..=5).contains(&waits), "the script waited {waits} times");
+}
+
 #[test]
 fn a_missing_prefab_is_an_error_with_its_name() {
     let bench = Bench::new("missing");

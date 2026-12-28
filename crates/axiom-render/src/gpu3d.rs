@@ -39,7 +39,7 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Instant;
 use wgpu::util::DeviceExt;
 use winit::window::Window;
@@ -276,16 +276,28 @@ pub struct HeldPicture {
 /// The pictures meshes have, by picture and by whether they are colours.
 #[derive(Default)]
 struct GpuPictures {
-    known: HashMap<(u64, bool), std::sync::Weak<GpuPicture>>,
+    known: HashMap<(u64, bool), Weak<GpuPicture>>,
     /// Bytes written and not yet handed to the card.
     waiting: usize,
     halver: mips::Halver,
     /// How materials look at them.
     sampler: Option<wgpu::Sampler>,
     quality: u32,
+    /// Triangles that are here before their meshes, by the place of the asset.
+    coming: Vec<(usize, Weak<Mutex<Option<GpuTriangles>>>)>,
 }
 
 impl GpuPictures {
+    fn take_triangles(&mut self, asset: &Asset) -> Option<GpuTriangles> {
+        let place = std::ptr::from_ref(asset) as usize;
+        let mut held = self.coming.iter().filter(|(own, _)| *own == place);
+        held.find_map(|(_, held)| {
+            let held = held.upgrade()?;
+            let mut held = held.lock().unwrap_or_else(PoisonError::into_inner);
+            held.take()
+        })
+    }
+
     fn sampler(&mut self, gpu: &GpuSurface) -> &wgpu::Sampler {
         let quality = self.quality;
         self.sampler.get_or_insert_with(|| {
@@ -303,7 +315,7 @@ impl GpuPictures {
         colors: bool,
     ) -> Result<Arc<GpuPicture>> {
         let key = (picture.id(), colors);
-        if let Some(known) = self.known.get(&key).and_then(std::sync::Weak::upgrade) {
+        if let Some(known) = self.known.get(&key).and_then(Weak::upgrade) {
             known.shared.store(true, Relaxed);
             return Ok(known);
         }
@@ -382,6 +394,65 @@ static NEUTRAL: std::sync::LazyLock<Arc<Picture>> = std::sync::LazyLock::new(|| 
         rgba,
     }))
 });
+
+/// The vertices and triangles of a mesh on the card.
+struct GpuTriangles {
+    vertices: wgpu::Buffer,
+    indices: wgpu::Buffer,
+    index_count: u32,
+    vertex_count: usize,
+    bounds: Bounds,
+}
+
+impl GpuTriangles {
+    fn new(device: &wgpu::Device, asset: Option<&Asset>) -> Result<Self> {
+        // Public native assets can bypass file importers. Validate before
+        // allocating or submitting any GPU resources.
+        if let Some(asset) = asset {
+            asset.validate()?;
+        }
+        let (vertices, indices) = if let Some(asset) = asset {
+            let vertices: Vec<_> = asset.mesh.vertices.iter().map(Vertex::from).collect();
+            (vertices, asset.mesh.indices.clone())
+        } else {
+            let (vertices, indices) = cube();
+            (vertices, indices.into_iter().map(u32::from).collect())
+        };
+        if vertices.is_empty()
+            || indices.is_empty()
+            || vertices.len() > axiom_assets::MAX_VERTICES
+            || indices.len() > axiom_assets::MAX_INDICES
+            || indices.iter().any(|&i| i as usize >= vertices.len())
+        {
+            return Err(Error("invalid GPU mesh".into()));
+        }
+        let bounds = Bounds::from_positions(vertices.iter().map(|vertex| vertex.position))
+            .ok_or_else(|| Error("invalid mesh bounds".into()))?;
+        Ok(Self {
+            index_count: indices.len() as u32,
+            vertex_count: vertices.len(),
+            bounds,
+            vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("Axiom mesh vertices"),
+                contents: bytemuck::cast_slice(&vertices),
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            }),
+            indices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("Axiom mesh indices"),
+                contents: bytemuck::cast_slice(&indices),
+                usage: wgpu::BufferUsages::INDEX,
+            }),
+        })
+    }
+}
+
+/// Keeps the triangles of an asset on the card for one mesh that comes later
+/// ([`Renderer3d::hold_mesh`]).
+pub struct HeldMesh {
+    _triangles: Arc<Mutex<Option<GpuTriangles>>>,
+    // Its place in memory is the name of the triangles.
+    _asset: Arc<Asset>,
+}
 
 struct GpuMesh {
     /// The base color texture (rewritten in place by video frames).
@@ -468,33 +539,19 @@ impl GpuMesh {
         asset: Option<&Asset>,
         maps: [Option<&Arc<Picture>>; 2],
     ) -> Result<Self> {
-        // Public native assets can bypass file importers. Validate before
-        // allocating or submitting any GPU resources.
-        if let Some(asset) = asset {
-            asset.validate()?;
-        }
         let device = &gpu.device;
-        let (vertices, indices) = if let Some(asset) = asset {
-            let vertices: Vec<_> = asset.mesh.vertices.iter().map(Vertex::from).collect();
-            (vertices, asset.mesh.indices.clone())
-        } else {
-            let (vertices, indices) = cube();
-            (vertices, indices.into_iter().map(u32::from).collect())
+        let GpuTriangles {
+            vertices,
+            indices,
+            index_count,
+            vertex_count,
+            bounds,
+        } = match asset.and_then(|asset| pictures.take_triangles(asset)) {
+            Some(triangles) => triangles,
+            None => GpuTriangles::new(device, asset)?,
         };
-        if vertices.is_empty()
-            || indices.is_empty()
-            || vertices.len() > axiom_assets::MAX_VERTICES
-            || indices.len() > axiom_assets::MAX_INDICES
-            || indices.iter().any(|&i| i as usize >= vertices.len())
-        {
-            return Err(Error("invalid GPU mesh".into()));
-        }
-        let bounds = Bounds::from_positions(vertices.iter().map(|vertex| vertex.position))
-            .ok_or_else(|| Error("invalid mesh bounds".into()))?;
-        let index_count = indices.len() as u32;
-        let vertex_count = vertices.len();
         let payload_bytes = vertex_count * std::mem::size_of::<Vertex>()
-            + indices.len() * std::mem::size_of::<u32>()
+            + index_count as usize * std::mem::size_of::<u32>()
             + asset.map_or(4, |asset| asset.texture.payload_bytes())
             + asset
                 .and_then(|asset| asset.normal_texture.as_ref())
@@ -504,16 +561,6 @@ impl GpuMesh {
                 .map(|map| map.map_or(4, |texture| texture.payload_bytes()))
                 .sum::<usize>()
             + std::mem::size_of::<MaterialUniform>();
-        let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Axiom mesh vertices"),
-            contents: bytemuck::cast_slice(&vertices),
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-        });
-        let indices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Axiom mesh indices"),
-            contents: bytemuck::cast_slice(&indices),
-            usage: wgpu::BufferUsages::INDEX,
-        });
         let white = Picture::white();
         let normal = asset.and_then(|asset| asset.normal_texture.as_ref());
         let texture = asset.map_or(&white, |asset| &asset.texture);
@@ -1434,6 +1481,21 @@ impl Renderer3d {
         Ok(HeldPicture { _picture: picture })
     }
 
+    /// Give the card the triangles of an asset before the mesh that shows
+    /// them, as [`Self::hold_picture`]. Each time is for one mesh: meshes
+    /// change their vertices on their own.
+    pub fn hold_mesh(&mut self, asset: &Arc<Asset>) -> Result<HeldMesh> {
+        let triangles = GpuTriangles::new(&self.gpu.device, Some(asset))?;
+        let triangles = Arc::new(Mutex::new(Some(triangles)));
+        let coming = &mut self.pictures.coming;
+        coming.retain(|(_, held)| held.strong_count() > 0);
+        coming.push((Arc::as_ptr(asset) as usize, Arc::downgrade(&triangles)));
+        Ok(HeldMesh {
+            _triangles: triangles,
+            _asset: asset.clone(),
+        })
+    }
+
     /// Forget the scene, for another one in the same window: its meshes,
     /// textures and settings. Compiled shaders stay.
     pub fn start_over(&mut self) -> Result<()> {
@@ -1516,6 +1578,7 @@ impl Renderer3d {
     /// pictures and models that had to be put right.
     pub fn take_shader_errors(&mut self) -> Vec<String> {
         let mut errors = self.gpu.context.take_notes();
+        errors.extend(axiom_assets::take_notes());
         for worn in self.shaders.values_mut().filter(|worn| !worn.told) {
             if let Some(error) = worn.pipelines.error() {
                 errors.push(format!("a custom shader does not compile: {error}"));
@@ -1578,7 +1641,6 @@ impl Renderer3d {
     pub fn post_settings(&self) -> PostSettings {
         self.post_settings
     }
-        errors.extend(axiom_assets::take_notes());
 
     pub fn set_post_settings(&mut self, settings: PostSettings) -> Result<()> {
         settings.validate()?;
@@ -2642,6 +2704,44 @@ mod tests {
             ..Default::default()
         });
         assert!(renderer.render_to(&mut None, [8, 8], &[], &camera).is_err());
+    }
+
+    /// Triangles given to the card beforehand are taken by one mesh each,
+    /// also after the scene was forgotten; one that is let go is made anew.
+    #[test]
+    fn held_triangles_are_for_one_mesh_each() {
+        let Ok(context) = pollster::block_on(GpuContext::headless()) else {
+            eprintln!("no GPU adapter; skipped");
+            return;
+        };
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let mut renderer = pollster::block_on(Renderer3d::offscreen(&context, format)).unwrap();
+        let cube = axiom_assets::builtin::Primitive::Cube.asset().unwrap();
+        let asset = Arc::new(cube);
+        let waiting = |renderer: &Renderer3d| {
+            let held = renderer.pictures.coming.iter();
+            held.filter_map(|(_, held)| held.upgrade())
+                .filter(|held| held.lock().unwrap().is_some())
+                .count()
+        };
+        let held = [0; 2].map(|_| renderer.hold_mesh(&asset).unwrap());
+        assert_eq!(waiting(&renderer), 2);
+        renderer.start_over().unwrap();
+        let first = renderer.upload_asset(&asset).unwrap();
+        assert_eq!(waiting(&renderer), 1);
+        let second = renderer.upload_asset(&asset).unwrap();
+        assert_eq!(waiting(&renderer), 0);
+        let mesh = |id: u32| renderer.meshes.get(id).unwrap();
+        assert_ne!(mesh(first).vertices, mesh(second).vertices);
+        assert_eq!(mesh(first).index_count as usize, asset.mesh.indices.len());
+        drop(held);
+        // More meshes than were held.
+        renderer.upload_asset(&asset).unwrap();
+        drop(renderer.hold_mesh(&asset).unwrap());
+        assert_eq!(waiting(&renderer), 0);
+        let mut broken = axiom_assets::builtin::Primitive::Cube.asset().unwrap();
+        broken.mesh.indices[0] = 1_000_000;
+        assert!(renderer.hold_mesh(&Arc::new(broken)).is_err());
     }
 
     /// Red and blue panes before a green wall: they mix by their alpha, the

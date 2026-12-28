@@ -6,6 +6,7 @@
 use axiom_core::{Error, Result};
 use std::collections::VecDeque;
 use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
@@ -67,6 +68,7 @@ fn pool(lane: Lane) -> &'static Pool {
 }
 
 struct Slot<T> {
+    begun: AtomicBool,
     result: Mutex<Option<Result<T>>>,
     done: Condvar,
 }
@@ -87,15 +89,18 @@ impl<T: Send + 'static> Job<T> {
 
     fn on(lane: Lane, work: impl FnOnce() -> Result<T> + Send + 'static) -> Self {
         let slot = Arc::new(Slot {
+            begun: AtomicBool::new(false),
             result: Mutex::new(None),
             done: Condvar::new(),
         });
         let place = Arc::downgrade(&slot);
         let run = move || {
             // Nobody waits for it any more.
-            if place.strong_count() == 0 {
+            let Some(slot) = place.upgrade() else {
                 return;
-            }
+            };
+            slot.begun.store(true, Ordering::Release);
+            drop(slot);
             let result = catch_unwind(AssertUnwindSafe(work))
                 .unwrap_or_else(|_| Err(Error("the background work broke down".into())));
             if let Some(slot) = place.upgrade() {
@@ -112,6 +117,11 @@ impl<T: Send + 'static> Job<T> {
     /// The result once it is there; later calls give nothing.
     pub fn take(&self) -> Option<Result<T>> {
         held(&self.0.result).take()
+    }
+
+    /// Whether it is being worked on or done, not in a queue.
+    pub fn has_begun(&self) -> bool {
+        self.0.begun.load(Ordering::Acquire)
     }
 
     /// Wait until the result is there, for tools that count ticks faster

@@ -169,9 +169,10 @@ impl LogSink {
     }
 }
 
-/// An engine to check scripts with.
-fn engine() -> Engine {
-    engine_with(&Cell::default())
+/// An engine to check scripts with. Making one takes long.
+fn engine() -> &'static Engine {
+    static ENGINE: std::sync::OnceLock<Engine> = std::sync::OnceLock::new();
+    ENGINE.get_or_init(|| engine_with(&Cell::default()))
 }
 
 fn engine_with(cell: &Cell) -> Engine {
@@ -498,7 +499,7 @@ fn compile_with(engine: &Engine, source: &str, libraries: &[(String, String)]) -
 /// What a script declares (public fields, execution order) and which
 /// lifecycle functions and handlers it has; fails like loading would.
 pub fn script_info(source: &str) -> Result<crate::script_fields::ScriptInfo> {
-    let compiled = compile(&engine(), source)?;
+    let compiled = compile(engine(), source)?;
     let functions = LIFECYCLE
         .iter()
         .chain(&CONTACT_HOOKS)
@@ -520,7 +521,7 @@ pub fn script_info(source: &str) -> Result<crate::script_fields::ScriptInfo> {
 }
 
 pub fn validate_source(source: &str) -> Result<()> {
-    compile(&engine(), source).map(|_| ())
+    compile(engine(), source).map(|_| ())
 }
 
 /// The libraries a script names in `fn uses()` (asset paths; `.rhai` may
@@ -951,6 +952,10 @@ impl Behaviors {
 
     pub(crate) fn take_rest(&self) -> Vec<crate::growth::Rest> {
         std::mem::take(&mut lock(&self.cell).rest)
+    }
+
+    pub(crate) fn build_waits(&self) -> u32 {
+        lock(&self.cell).build_waits
     }
 
     pub(crate) fn is_growing(&self) -> bool {
@@ -1952,7 +1957,7 @@ mod tests {
         assert!(validate_source("fn fields() { #{ a: [1] } }").is_err());
         assert!(validate_source("fn update(ctx) { let x = ; }").is_err());
         let engine = engine();
-        let Compiled { ast, .. } = compile(&engine, "fn update(ctx) { loop { } ctx }").unwrap();
+        let Compiled { ast, .. } = compile(engine, "fn update(ctx) { loop { } ctx }").unwrap();
         assert!(engine
             .call_fn_with_options::<Map>(
                 CallFnOptions::new().eval_ast(false),

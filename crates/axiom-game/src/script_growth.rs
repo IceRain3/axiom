@@ -11,6 +11,7 @@ use crate::jobs::Job;
 use crate::script_api::{run_owed, Ctx};
 use crate::script_host::{lock, Cell, Host, Timer};
 use crate::script_math::{fail, Outcome};
+use axiom_core::Error;
 use glam::{Mat4, Quat, Vec3};
 use rhai::{Dynamic, Engine, ImmutableString, NativeCallContext, INT};
 use std::collections::{BTreeMap, BTreeSet};
@@ -284,6 +285,27 @@ impl Host {
             .or_else(|error| fail(format!("{}: {}", wanted.pool(), error.0)))
     }
 
+    /// Instances the script cannot go on without: those that are being built
+    /// in the background anyway, or new ones.
+    fn build_for_script(&mut self, wanted: &Wanted, count: usize) -> Outcome<()> {
+        self.build_waits += 1;
+        let runs = |build: &Growing| {
+            // Not one in a queue, nor hundreds when a few are needed.
+            build.wanted == *wanted && build.job.has_begun() && build.count <= count.max(16) * 2
+        };
+        let Some(at) = self.growing.iter().position(runs) else {
+            return self.build_now(wanted, count);
+        };
+        let build = self.growing.remove(at);
+        build.job.settle();
+        let part = build
+            .job
+            .take()
+            .unwrap_or_else(|| Err(Error("no result".into())));
+        part.and_then(|part| take_in(self, part))
+            .or_else(|error| fail(format!("{}: {}", wanted.pool(), error.0)))
+    }
+
     /// Build instances in the background, for later.
     fn build_later(&mut self, wanted: &Wanted, count: usize, progress: Progress) -> Outcome<()> {
         let Some(supplier) = self.supplier.clone() else {
@@ -293,6 +315,7 @@ impl Host {
         let (what, preparer) = (wanted.clone(), self.preparer.clone());
         self.growing.push(Growing {
             wanted: wanted.clone(),
+            count,
             job: Job::start(move || {
                 build(
                     &*supplier,
@@ -331,8 +354,12 @@ impl Host {
         if free == 0 && self.supplier.is_some() {
             // The first of a kind alone: the script waits for it.
             let least = if *wanted == Wanted::Empty { 16 } else { 1 };
-            let more = if all < 32 { all } else { all / 2 };
-            self.build_now(wanted, more.clamp(least, 64))?;
+            // Every build costs much the same, however few are in it.
+            let more = match all {
+                0 => least,
+                _ => self.batch(&path, all),
+            };
+            self.build_for_script(wanted, more.min(64))?;
         } else if free == 0 && all == 0 {
             return fail(format!(
                 "instantiate: {path} was not prepared when the game started; put it into an \
@@ -370,6 +397,14 @@ impl Host {
         Ok(Some((root, calls)))
     }
 
+    /// How many instances to build when there are `all`. A build costs much
+    /// the same however few small ones are in it.
+    fn batch(&self, path: &str, all: usize) -> usize {
+        let small = self.stage.pool_objects(path) <= 100;
+        let count = if small && all < 32 { all } else { all / 2 };
+        count.clamp(if small { 8 } else { 4 }, MOST_AT_ONCE)
+    }
+
     /// Have more instances built before the last one is taken.
     fn stock_up(&mut self, wanted: &Wanted) {
         let path = wanted.pool();
@@ -388,7 +423,7 @@ impl Host {
         }
         let objects = self.stage.pool_objects(&path);
         let room = (crate::growth::MAX_LIVE_OBJECTS / 4 / objects.max(1)).max(1);
-        let count = (all / 2).clamp(4, MOST_AT_ONCE).min(room);
+        let count = self.batch(&path, all).min(room);
         let _ = self.build_later(wanted, count, Progress::default());
     }
 
