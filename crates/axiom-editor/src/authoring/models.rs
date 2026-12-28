@@ -54,7 +54,8 @@ fn check_model(root: &Path, path: &str) -> Result<()> {
 
 /// Import `path` again (Unity's Reimport): the generated folder and prefab
 /// are replaced; on failure the previous ones are restored. Objects already
-/// placed keep working, since file names are the same.
+/// placed show the new meshes and pictures at once: file names are the same.
+/// Those nobody changed get the parts and places of the new prefab too.
 pub fn reimport(session: &mut ProjectSession, path: &str) -> Result<Value> {
     let root = session.root().to_path_buf();
     check_model(&root, path)?;
@@ -63,6 +64,7 @@ pub fn reimport(session: &mut ProjectSession, path: &str) -> Result<Value> {
     // Resolve inside the asset root before touching anything.
     crate::authoring::files::resolve(&root, path, false)?;
     let before = read_avatar(&root, &folder);
+    let old = Old::read(session, &prefab, &folder);
     let backup = |name: &str| root.join(format!("{name}.reimport-backup"));
     let moved: Vec<&str> = [prefab.as_str(), folder.as_str()]
         .into_iter()
@@ -88,7 +90,89 @@ pub fn reimport(session: &mut ProjectSession, path: &str) -> Result<Value> {
     }
     session.drop_clips(&folder);
     session.files_changed();
+    if result.is_ok() {
+        renew_placed(session, &prefab, old)?;
+    }
     result
+}
+
+/// What an import had made before the next one.
+struct Old {
+    prefab: Option<axiom_project::Prefab>,
+    /// The looks of the materials the scene shows, by manifest.
+    looks: Vec<(String, axiom_assets::MaterialSettings)>,
+}
+
+impl Old {
+    fn read(session: &ProjectSession, prefab: &str, folder: &str) -> Self {
+        let inside = format!("{folder}/");
+        let shown = session.project().visual.materials.keys();
+        let looks = shown.filter(|path| path.starts_with(&inside));
+        let looks = looks.filter_map(|path| {
+            let look = super::prefabs::own_look(session.root(), path).ok()?;
+            Some((path.clone(), look))
+        });
+        Self {
+            prefab: axiom_project::Prefab::load(session.root(), prefab).ok(),
+            looks: looks.collect(),
+        }
+    }
+}
+
+/// Show objects placed before as the model is now. A copy with changes of
+/// its own keeps its parts; only their meshes are new.
+fn renew_placed(session: &mut ProjectSession, path: &str, old: Old) -> Result<()> {
+    let mut candidate = session.project().clone();
+    let mut changed = false;
+    for (path, before) in old.looks {
+        let Some(shown) = candidate.visual.materials.get_mut(&path) else {
+            continue;
+        };
+        // One the author changed in the scene stays.
+        if let (true, Ok(now)) = (
+            *shown == before,
+            super::prefabs::own_look(session.root(), &path),
+        ) {
+            changed |= now != before;
+            *shown = now;
+        }
+    }
+    let new = axiom_project::Prefab::load(session.root(), path)?;
+    let mut own = 0;
+    if let Some(old) = &old.prefab {
+        let placed = session.project().prefabs.iter();
+        let placed: Vec<u32> = placed
+            .filter(|(_, linked)| linked.as_str() == path)
+            .map(|(root, _)| *root)
+            .collect();
+        for root in placed {
+            if !session.project().prefab_modified(root, &new)? {
+                continue;
+            }
+            if session.project().prefab_modified(root, old)? {
+                own += 1;
+            } else {
+                candidate = candidate.stage_revert_instance(root, &new)?;
+                changed = true;
+            }
+        }
+    }
+    if own > 0 {
+        let text = format!("{path}: placed copies with changes of their own: {own}; they keep their parts and places, and have the new meshes. Revert them in the Inspector to get the model as it is now");
+        session.log(
+            crate::shell::LogLevel::Warning,
+            "import",
+            text,
+            Some(path.to_owned()),
+            None,
+        );
+    }
+    if !changed {
+        session.show_again();
+        return Ok(());
+    }
+    candidate.validate_assets(session.root())?;
+    session.commit_prefab(candidate, true)
 }
 
 /// What the author chose for the import of a model, in a file beside it, so
@@ -655,6 +739,60 @@ mod tests {
         assert!(import(&mut session, "Models/old.dae").is_err());
         let told = crate::authoring::assets::context(&session, "Models/old.dae").unwrap();
         assert_eq!(told["unsupported"], true);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Placed copies get the places of the parts of the new model; one with
+    /// changes of its own keeps them, and the Console tells.
+    #[test]
+    fn placed_copies_follow_a_model_imported_again() {
+        let root = std::env::temp_dir().join(format!("axiom-copies-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("Models")).unwrap();
+        let root = root.canonicalize().unwrap();
+        let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata");
+        let model = "Models/demo.gltf";
+        std::fs::copy(samples.join("gltf/demo.gltf"), root.join(model)).unwrap();
+        let mut session = ProjectSession::new(&root).unwrap();
+        import(&mut session, model).unwrap();
+        let place = |session: &mut ProjectSession| {
+            let path = "Models/demo.aprefab";
+            crate::authoring::prefabs::instantiate(session, path, None, None).unwrap()
+        };
+        let [plain, own] = [place(&mut session), place(&mut session)];
+        // The first part below the root that is moved from its parent.
+        let part = |session: &ProjectSession, root: u32| {
+            let nodes = &session.project().scene.nodes;
+            let mut line = std::collections::BTreeSet::from([root]);
+            let below = nodes.iter().filter(|node| {
+                let own = node.parent.is_some_and(|parent| line.contains(&parent));
+                own && line.insert(node.id)
+            });
+            let mut below = below.collect::<Vec<_>>().into_iter();
+            let moved = |node: &&axiom_scene::Node| node.transform.translation != [0.0; 3];
+            below.find(moved).cloned().unwrap()
+        };
+        let before = part(&session, plain);
+        let mut changed = part(&session, own);
+        changed.transform.translation[1] += 5.0;
+        session
+            .edit_node(changed.id, changed.name.clone(), changed.transform)
+            .unwrap();
+        let wanted = ImportOptions {
+            scale: 2.0,
+            ..Default::default()
+        };
+        set_settings(&session, model, wanted).unwrap();
+        reimport(&mut session, model).unwrap();
+        let after = part(&session, plain).transform.translation;
+        for (now, was) in after.iter().zip(before.transform.translation) {
+            assert!((now - was * 2.0).abs() < 1e-4, "{after:?}");
+        }
+        assert_eq!(part(&session, own).transform, changed.transform);
+        let told = session
+            .console()
+            .filter(|entry| entry.text.contains("changes of their own: 1"));
+        assert_eq!(told.count(), 1);
         std::fs::remove_dir_all(&root).unwrap();
     }
 

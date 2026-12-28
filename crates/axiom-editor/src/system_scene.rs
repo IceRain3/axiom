@@ -4948,6 +4948,63 @@ mod tests {
         assert!(keys.held.is_empty());
     }
 
+    /// A model imported again is shown again where it was placed: its size,
+    /// its shape and its picture.
+    #[test]
+    fn a_placed_model_is_shown_as_imported_last() {
+        use crate::authoring::{models, prefabs};
+        let Ok(context) = pollster::block_on(GpuContext::headless()) else {
+            eprintln!("no GPU adapter; skipped");
+            return;
+        };
+        let root = std::env::temp_dir().join(format!("axiom-again-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("Models")).unwrap();
+        let root = root.canonicalize().unwrap();
+        let picture = |red: u8| {
+            let mut bytes = b"P6 1 1 255 ".to_vec();
+            bytes.extend([red, 0, 0]);
+            std::fs::write(root.join("Models/skin.ppm"), bytes).unwrap();
+        };
+        let model = |height: f32| {
+            let text = format!(
+                "mtllib box.mtl\nv 0 0 0\nv 1 0 0\nv 0 {height} 0\nvt 0 0\nusemtl a\nf 1/1 2/1 3/1\n"
+            );
+            std::fs::write(root.join("Models/box.obj"), text).unwrap();
+        };
+        std::fs::write(root.join("Models/box.mtl"), "newmtl a\nmap_Kd skin.ppm\n").unwrap();
+        picture(10);
+        model(1.0);
+        let mut session = ProjectSession::new(&root).unwrap();
+        models::import(&mut session, "Models/box.obj").unwrap();
+        prefabs::instantiate(&mut session, "Models/box.aprefab", None, None).unwrap();
+        let file = root.join("Scenes.ascene");
+        session.save_new(&file).unwrap();
+        let mut viewport = Viewport::new(&context, wgpu::TextureFormat::Rgba8Unorm).unwrap();
+        let shown = |viewport: &mut Viewport, session: &ProjectSession| {
+            viewport.sync(session);
+            assert_eq!(viewport.error, "");
+            let nodes = session.project().scene.nodes.iter();
+            let mut paths = nodes.filter_map(|node| node.asset.clone());
+            let path = paths.next().unwrap();
+            let asset = viewport.assets.asset(session.root(), &path).unwrap();
+            let high = asset.mesh.vertices.iter().map(|v| v.position[1]);
+            let pixel = asset.texture.pixels().unwrap().rgba[0];
+            (high.fold(0.0f32, f32::max), pixel)
+        };
+        let (high, red) = shown(&mut viewport, &session);
+        assert!((high - 1.0).abs() < 1e-4 && red == 10, "{high} {red}");
+        // Nothing of the scene is changed, and it has nothing to save.
+        let revision = session.revision();
+        model(2.0);
+        picture(200);
+        models::reimport(&mut session, "Models/box.obj").unwrap();
+        assert!(session.revision() != revision && !session.is_dirty());
+        let (high, red) = shown(&mut viewport, &session);
+        assert!((high - 2.0).abs() < 1e-4 && red == 200, "{high} {red}");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn orbit_is_bounded_and_valid() {
         let mut orbit = Orbit::default();

@@ -2165,6 +2165,17 @@ impl ProjectSession {
         *self.file_listing() = None;
     }
 
+    /// Files the scene shows were written anew: it is read again, though the
+    /// project did not change.
+    pub(crate) fn show_again(&mut self) {
+        let clean = self.revision == self.saved_revision;
+        self.revision = self.revision.wrapping_add(1);
+        self.content_revision = self.content_revision.wrapping_add(1);
+        if clean {
+            self.saved_revision = self.revision;
+        }
+    }
+
     /// Publish the project after a resource moved from `from` to `to`
     /// (both relative); the active scene path and selection follow it.
     pub(crate) fn relocated(

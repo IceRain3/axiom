@@ -85,6 +85,17 @@ pub fn instantiate(
     Ok(root)
 }
 
+/// Colour and PBR values of the manifest of a mesh.
+pub(crate) fn own_look(
+    root: &std::path::Path,
+    path: &str,
+) -> Result<axiom_assets::MaterialSettings> {
+    let mut store = axiom_assets::AssetStore::default();
+    let id = store.load(root, std::path::Path::new(path))?;
+    let material = &store.get(id)?.material;
+    Ok(axiom_assets::MaterialSettings::from_manifest(material))
+}
+
 /// Meshes new to the scene take their colour and PBR values from their
 /// manifests (an imported model's materials), not the defaults.
 fn adopt_mesh_settings(
@@ -92,7 +103,6 @@ fn adopt_mesh_settings(
     before: &axiom_project::Project,
     root: &std::path::Path,
 ) -> Result<()> {
-    let mut store = axiom_assets::AssetStore::default();
     let new: Vec<String> = candidate
         .visual
         .materials
@@ -104,12 +114,8 @@ fn adopt_mesh_settings(
         .cloned()
         .collect();
     for path in new {
-        let id = store.load(root, std::path::Path::new(&path))?;
-        let asset = store.get(id)?;
-        candidate.visual.materials.insert(
-            path,
-            axiom_assets::MaterialSettings::from_manifest(&asset.material),
-        );
+        let look = own_look(root, &path)?;
+        candidate.visual.materials.insert(path, look);
     }
     Ok(())
 }
