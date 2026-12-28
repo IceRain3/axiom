@@ -35,6 +35,14 @@ A body turns only if **Rotation** is on (or `ctx.freeze_rotation = false`).
 
 `ctx.mass`, `ctx.gravity_scale` (0: does not fall), `ctx.damping`, `ctx.friction`, `ctx.bounciness`, `ctx.trigger`, `ctx.angular_velocity`. `ctx.kinematic = true` freezes the body: only the script moves it, yet it pushes others. What lies on it rides along: move a lift or a platform with `ctx.position` a little every tick. More than a metre in one tick is a jump to another place and carries nobody.
 
+## Friction and bounciness
+
+Every collider has its own friction and bounciness, and when two touch the two numbers become one. How is chosen with **Combine** in the Inspector: average, minimum, multiply or maximum. If the two are set differently, the one later in this list counts. A ball of bounciness 1 on a floor of 0 with “average” keeps half of its speed; to let it bounce without losses choose “Maximum” for the ball.
+
+Friction may be more than 1, up to 100: a box with friction 2 stays on a slope of 60°. In scripts the fields are `friction_combine` and `bounce_combine`: `id.set_component("Box Collider", #{ friction_combine: "maximum" })`.
+
+New colliders get “Average”. Those saved before have “As Before”: the square root of the product for friction, the smaller one for bounciness.
+
 ## Sleep
 
 A heap in which nobody is faster than 0.1 m/s for half a second falls asleep as a whole and costs nothing any more. Whatever touches it wakes it: a hit, a force, a new speed, a support that was moved or taken away, a wall that comes near. Scripts need not think of it, and `on_collision_stay` is called for sleepers as usual. Bodies on a moving lift and bodies on joints do not fall asleep.

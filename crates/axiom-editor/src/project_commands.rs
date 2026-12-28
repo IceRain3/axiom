@@ -2806,7 +2806,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
     )?;
     context.command(
         "set_collider",
-        "Add or replace an object's collider; spec is {node, half_extents, shape, collision, dynamic, physics?: {mass, gravity_scale, damping, friction, bounciness, rotate, trigger}}.",
+        "Add or replace an object's collider; spec is {node, half_extents, shape, collision, dynamic, physics?: {mass, gravity_scale, damping, friction (0..100), bounciness (0..1), friction_combine and bounce_combine (average, minimum, multiply, maximum; old for scenes saved before there was a choice), rotate, trigger}}.",
         json!({"type":"object","properties":{"id":{"type":"integer"},"spec":{"type":"object"}},"required":["id","spec"],"additionalProperties":false}),
         json!({"type":"null"}),
         |services, input| {

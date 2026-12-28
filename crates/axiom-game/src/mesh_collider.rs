@@ -161,6 +161,8 @@ impl Stage {
             // Its material, layers and whether it is a trigger stay.
             (body.collision, body.trigger) = (old.collision, old.trigger);
             (body.friction, body.restitution) = (old.friction, old.restitution);
+            (body.friction_combine, body.bounce_combine) =
+                (old.friction_combine, old.bounce_combine);
         }
         body.shape = ColliderShape::Mesh;
         body.mesh = entity;

@@ -18,7 +18,7 @@ fn number(value: &Value, key: &str, fallback: f64) -> f64 {
 /// Physics settings with defaults filled in.
 fn physics(collider: &Value) -> Value {
     let physics = &collider["physics"];
-    json!({
+    let mut settings = json!({
         "mass": number(physics, "mass", 1.0),
         "gravity_scale": number(physics, "gravity_scale", 1.0),
         "damping": number(physics, "damping", 0.0),
@@ -30,7 +30,14 @@ fn physics(collider: &Value) -> Value {
         "locks": physics["locks"].as_u64().unwrap_or(0),
         "angular_damping": number(physics, "angular_damping", 0.0),
         "continuous": physics["continuous"].as_bool().unwrap_or(false),
-    })
+    });
+    // The material belongs to the collider.
+    for key in ["friction_combine", "bounce_combine"] {
+        if let Some(way) = physics.get(key) {
+            settings[key] = way.clone();
+        }
+    }
+    settings
 }
 
 fn section(object: &Value) -> Ui {

@@ -315,9 +315,8 @@ impl Links {
         {
             return false;
         }
-        let materials = (a.friction, a.restitution, b.friction, b.restitution);
-        (a.friction, a.restitution) = (own_a.friction, own_a.restitution);
-        (b.friction, b.restitution) = (own_b.friction, own_b.restitution);
+        a.feel_like(&own_a);
+        b.feel_like(&own_b);
         let (mesh_a, mesh_b) = (shapes::is_mesh(own_a.shape), shapes::is_mesh(own_b.shape));
         if mesh_a != mesh_b {
             let mesh_body = if mesh_a { own_a } else { own_b };
@@ -369,7 +368,8 @@ impl Links {
                 }
             }
         }
-        (a.friction, a.restitution, b.friction, b.restitution) = materials;
+        a.feel_like(&bodies[left_owner]);
+        b.feel_like(&bodies[right_owner]);
         bodies[left_owner] = a;
         bodies[right_owner] = b;
         met

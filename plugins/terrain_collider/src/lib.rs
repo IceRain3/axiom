@@ -76,6 +76,33 @@ fn axis_edit(value: &Value, axis: Option<&str>) -> PluginResult<(usize, f64)> {
 
 const DIRECTIONS: [(&str, &str); 3] = [("x", "Ось X"), ("y", "Ось Y"), ("z", "Ось Z")];
 
+/// How friction and bounciness of two colliders become one; of two ways the
+/// later one here counts.
+const COMBINE: [(&str, &str); 5] = [
+    ("old", "Как раньше"),
+    ("average", "Среднее"),
+    ("minimum", "Меньшее"),
+    ("multiply", "Произведение"),
+    ("maximum", "Большее"),
+];
+
+fn combine(title: &str, value: &Value, action: &str) -> Ui {
+    let now = value.as_str().unwrap_or("old");
+    let label = COMBINE.iter().find(|(key, _)| *key == now);
+    let options = COMBINE.iter().map(|(_, text)| (*text).to_owned());
+    let hint = "Если у двух коллайдеров выбрано разное, действует то, что ниже в списке.";
+    let choice = Ui::select("", label.map_or(now, |(_, text)| *text), options, action);
+    Ui::property(title, [choice.with_hint(hint)])
+}
+
+fn combine_key(value: &Value) -> PluginResult<&'static str> {
+    let label = value.as_str().unwrap_or_default();
+    let mut all = COMBINE.iter();
+    all.find(|(key, text)| *key == label || *text == label)
+        .map(|(key, _)| *key)
+        .ok_or_else(|| PluginError::invalid("unknown way to combine"))
+}
+
 impl ColliderSection {
     fn panel(&self, object: Option<&Value>) -> Ui {
         let Some(object) = object else {
@@ -109,13 +136,17 @@ impl ColliderSection {
 
         children.push(Ui::property(
             "Трение",
-            [Ui::slider(
+            [Ui::number(
                 "",
                 number(collider, "/physics/friction", 0.6),
-                0.0,
-                1.0,
+                0.01,
                 &format!("friction/{id}"),
             )],
+        ));
+        children.push(combine(
+            "Смешивание трения",
+            &collider["physics"]["friction_combine"],
+            &format!("friction_combine/{id}"),
         ));
         children.push(Ui::property(
             "Упругость",
@@ -126,6 +157,11 @@ impl ColliderSection {
                 1.0,
                 &format!("bounciness/{id}"),
             )],
+        ));
+        children.push(combine(
+            "Смешивание упругости",
+            &collider["physics"]["bounce_combine"],
+            &format!("bounce_combine/{id}"),
         ));
         children.push(Ui::property(
             "Слой",
@@ -271,8 +307,14 @@ impl ColliderSection {
                                 .ok_or_else(|| PluginError::invalid("expected true or false"))?;
                             physics(&mut spec)["trigger"] = json!(trigger);
                         }
-                        (material @ ("friction" | "bounciness"), []) => {
-                            physics(&mut spec)[material] = json!(float()?.clamp(0.0, 1.0));
+                        ("friction", []) => {
+                            physics(&mut spec)["friction"] = json!(float()?.clamp(0.0, 100.0));
+                        }
+                        ("bounciness", []) => {
+                            physics(&mut spec)["bounciness"] = json!(float()?.clamp(0.0, 1.0));
+                        }
+                        (material @ ("friction_combine" | "bounce_combine"), []) => {
+                            physics(&mut spec)[material] = json!(combine_key(&event.value)?);
                         }
                         (layer @ ("layers" | "mask"), []) => {
                             let value = float()?.round().clamp(0.0, u32::MAX as f64) as u32;
@@ -386,6 +428,20 @@ mod tests {
 
     #[test]
     fn edits_material_layers_and_removes_after_confirmation() {
+        let writes = run(&[
+            ("friction/3", json!(2.0)),
+            ("friction_combine/3", json!("Большее")),
+            ("bounce_combine/3", json!("average")),
+        ]);
+        assert_eq!(writes[0].1["spec"]["physics"], json!({"friction": 2.0}));
+        assert_eq!(
+            writes[1].1["spec"]["physics"],
+            json!({"friction_combine": "maximum"})
+        );
+        assert_eq!(
+            writes[2].1["spec"]["physics"],
+            json!({"bounce_combine": "average"})
+        );
         let writes = run(&[
             ("layers/3", json!(5.0)),
             ("trigger/3", json!(true)),

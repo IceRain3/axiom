@@ -126,7 +126,7 @@ pub(crate) fn add(session: &mut ProjectSession, id: u32, shape: ColliderShape) -
     }
     let mut spec = BodySpec {
         collider: Default::default(),
-        physics: Default::default(),
+        physics: axiom_game::BodyPhysics::fresh(),
         node: id,
         half_extents: [0.5; 3],
         shape,
@@ -169,7 +169,7 @@ pub(crate) fn rigidbody_spec(session: &ProjectSession, id: u32) -> Result<BodySp
         None => {
             let mut spec = BodySpec {
                 collider: Default::default(),
-                physics: Default::default(),
+                physics: axiom_game::BodyPhysics::fresh(),
                 node: id,
                 half_extents: [0.5; 3],
                 shape: ColliderShape::Box,

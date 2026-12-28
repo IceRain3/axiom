@@ -426,7 +426,7 @@ fn mesh_colliders(root: &Path, scene: &Scene) -> Result<Vec<axiom_game::BodySpec
             shape: axiom_game::ColliderShape::Mesh,
             collision: Default::default(),
             dynamic: false,
-            physics: Default::default(),
+            physics: axiom_game::BodyPhysics::fresh(),
             collider: Default::default(),
         };
         body.collider.center = ((low + high) * 0.5).to_array();

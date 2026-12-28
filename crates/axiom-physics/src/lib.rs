@@ -89,6 +89,41 @@ impl AngularMotion {
     }
 }
 
+/// How the friction or the bounciness of two colliders that touch become
+/// one number. When the two are set differently, the later one here counts,
+/// as in Unity.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Combine {
+    /// As it was before there was a choice: the square root of the product
+    /// for friction, the smaller one for bounciness.
+    #[default]
+    Old,
+    Average,
+    Minimum,
+    Multiply,
+    Maximum,
+}
+
+impl Combine {
+    pub fn is_old(&self) -> bool {
+        *self == Self::Old
+    }
+
+    fn mix(self, a: f32, b: f32, old: f32) -> f32 {
+        match self {
+            Self::Old => old,
+            Self::Average => (a + b) * 0.5,
+            Self::Minimum => a.min(b),
+            Self::Multiply => a * b,
+            Self::Maximum => a.max(b),
+        }
+    }
+}
+
+/// More friction than this holds anything on anything.
+pub const MAX_FRICTION: f32 = 100.0;
+
 /// Collider membership and symmetric contact response mask.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -168,6 +203,10 @@ pub struct Body3d {
     pub inverse_mass: f32,
     pub restitution: f32,
     pub friction: f32,
+    #[serde(default, skip_serializing_if = "Combine::is_old")]
+    pub friction_combine: Combine,
+    #[serde(default, skip_serializing_if = "Combine::is_old")]
+    pub bounce_combine: Combine,
     /// Multiplier of gravity for this body (0: floats, -1: falls up).
     #[serde(default = "one", skip_serializing_if = "is_one")]
     pub gravity_scale: f32,
@@ -247,6 +286,8 @@ impl Body3d {
             inverse_mass: 1.0,
             restitution: 0.15,
             friction: 0.6,
+            friction_combine: Combine::Old,
+            bounce_combine: Combine::Old,
             gravity_scale: 1.0,
             damping: 0.0,
             trigger: false,
@@ -329,6 +370,28 @@ impl Body3d {
             let arm = self.orientation() * Vec3::from_array(weight.centre);
             self.position = (centre - arm).to_array();
         }
+    }
+
+    /// The friction between two colliders.
+    pub(crate) fn friction_with(&self, other: &Self) -> f32 {
+        let (a, b) = (self.friction, other.friction);
+        let combine = self.friction_combine.max(other.friction_combine);
+        combine.mix(a, b, (a * b).sqrt())
+    }
+
+    /// How much of the speed two colliders part with that they met with.
+    pub(crate) fn bounce_with(&self, other: &Self) -> f32 {
+        let (a, b) = (self.restitution, other.restitution);
+        let combine = self.bounce_combine.max(other.bounce_combine);
+        combine.mix(a, b, a.min(b))
+    }
+
+    /// Take the material of another body.
+    pub(crate) fn feel_like(&mut self, other: &Self) {
+        self.friction = other.friction;
+        self.restitution = other.restitution;
+        self.friction_combine = other.friction_combine;
+        self.bounce_combine = other.bounce_combine;
     }
 
     pub(crate) fn oriented_box(&self) -> bool {
@@ -422,7 +485,6 @@ impl Body3d {
             || !(0.0..=100.0).contains(&self.angular_damping)
             || !(0.0..=1000.0).contains(&self.inverse_mass)
             || !(0.0..=1.0).contains(&self.restitution)
-            || !(0.0..=1.0).contains(&self.friction)
             || (self.inverse_mass == 0.0 && self.velocity != [0.0; 3])
             || !(-10.0..=10.0).contains(&self.gravity_scale)
             || !(0.0..=100.0).contains(&self.damping)
@@ -434,6 +496,12 @@ impl Body3d {
             !numbers.into_iter().all(|number| number.is_finite())
         }) {
             return Err(Error("invalid weight of a body".into()));
+        }
+        if !(0.0..=MAX_FRICTION).contains(&self.friction) {
+            return Err(Error(format!(
+                "friction is from 0 to {MAX_FRICTION}, not {}",
+                self.friction
+            )));
         }
         // A kinematic one keeps it for when it is free again.
         let moves = self.inverse_mass > 0.0 || self.kinematic;
@@ -539,7 +607,9 @@ impl Body3d {
                 "collision": CollisionFilter::schema(),
                 "inverse_mass": {"type": "number", "minimum": 0, "maximum": 1000},
                 "restitution": {"type": "number", "minimum": 0, "maximum": 1},
-                "friction": {"type": "number", "minimum": 0, "maximum": 1},
+                "friction": {"type": "number", "minimum": 0, "maximum": MAX_FRICTION},
+                "friction_combine": {"type": "string", "enum": ["old", "average", "minimum", "multiply", "maximum"], "default": "old", "description": "How it is put together with that of the other collider; the later one of the two counts."},
+                "bounce_combine": {"type": "string", "enum": ["old", "average", "minimum", "multiply", "maximum"], "default": "old"},
                 "gravity_scale": {"type": "number", "minimum": -10, "maximum": 10, "default": 1},
                 "damping": {"type": "number", "minimum": 0, "maximum": 100, "default": 0},
                 "trigger": {"type": "boolean", "default": false, "description": "Report overlaps without pushing bodies apart."},

@@ -143,6 +143,8 @@ impl Project {
                     "center": spec.collider.center,
                     "friction": spec.physics.friction,
                     "bounciness": spec.physics.bounciness,
+                    "friction_combine": spec.physics.friction_combine,
+                    "bounce_combine": spec.physics.bounce_combine,
                     "trigger": spec.physics.trigger,
                     "layers": spec.collision.layers,
                     "mask": spec.collision.mask,
@@ -165,7 +167,13 @@ impl Project {
             Name::Rigidbody => {
                 let spec = body().filter(|spec| spec.dynamic)?;
                 let mut all = json_of(Some(&spec.physics))?;
-                for key in ["friction", "bounciness", "trigger"] {
+                for key in [
+                    "friction",
+                    "bounciness",
+                    "friction_combine",
+                    "bounce_combine",
+                    "trigger",
+                ] {
                     all.as_object_mut()?.remove(key);
                 }
                 Some(all)
@@ -357,7 +365,7 @@ impl Project {
                 shape,
                 collision: CollisionFilter::default(),
                 dynamic: false,
-                physics: Default::default(),
+                physics: axiom_game::BodyPhysics::fresh(),
                 collider: Default::default(),
             }
         })
@@ -382,6 +390,8 @@ impl Project {
             convex: Option<bool>,
             friction: Option<f32>,
             bounciness: Option<f32>,
+            friction_combine: Option<axiom_game::Combine>,
+            bounce_combine: Option<axiom_game::Combine>,
             trigger: Option<bool>,
             layers: Option<u32>,
             mask: Option<u32>,
@@ -432,6 +442,8 @@ impl Project {
         let physics = &mut spec.physics;
         physics.friction = wanted.friction.unwrap_or(physics.friction);
         physics.bounciness = wanted.bounciness.unwrap_or(physics.bounciness);
+        physics.friction_combine = wanted.friction_combine.unwrap_or(physics.friction_combine);
+        physics.bounce_combine = wanted.bounce_combine.unwrap_or(physics.bounce_combine);
         physics.trigger = wanted.trigger.unwrap_or(physics.trigger);
         physics.validate()?;
         spec.collision.layers = wanted.layers.unwrap_or(spec.collision.layers);
@@ -447,6 +459,8 @@ impl Project {
                 let kept = spec.physics;
                 spec.physics = read(all)?;
                 (spec.physics.friction, spec.physics.bounciness) = (kept.friction, kept.bounciness);
+                spec.physics.friction_combine = kept.friction_combine;
+                spec.physics.bounce_combine = kept.bounce_combine;
                 spec.physics.trigger = kept.trigger;
                 spec.physics.validate()?;
                 spec.dynamic = true;

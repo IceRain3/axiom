@@ -77,7 +77,7 @@ use axiom_physics::{
     contacts::{ContactConfig, ContactTracker},
     initialize, Body3d, BODY_COMPONENT,
 };
-pub use axiom_physics::{ColliderShape, CollisionFilter};
+pub use axiom_physics::{ColliderShape, CollisionFilter, Combine};
 use axiom_runtime::{Component, SystemFn, SystemSpec, World};
 use axiom_scene::Scene;
 use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
@@ -136,10 +136,15 @@ pub struct BodyPhysics {
     pub gravity_scale: f32,
     /// Linear drag per second, 0..100.
     pub damping: f32,
-    /// 0..1.
+    /// 0..100.
     pub friction: f32,
     /// Bounciness 0..1.
     pub bounciness: f32,
+    /// How they are put together with those of the other collider.
+    #[serde(skip_serializing_if = "Combine::is_old")]
+    pub friction_combine: Combine,
+    #[serde(skip_serializing_if = "Combine::is_old")]
+    pub bounce_combine: Combine,
     /// Spheres and boxes roll and tumble instead of sliding upright.
     pub rotate: bool,
     /// Reports overlaps (ctx.trigger_enter) without blocking movement.
@@ -162,6 +167,8 @@ impl Default for BodyPhysics {
             damping: 0.0,
             friction: 0.6,
             bounciness: 0.0,
+            friction_combine: Combine::Old,
+            bounce_combine: Combine::Old,
             rotate: false,
             trigger: false,
             kinematic: false,
@@ -173,6 +180,16 @@ impl Default for BodyPhysics {
 }
 
 impl BodyPhysics {
+    /// What a collider added now begins with. Scenes saved before keep the
+    /// defaults of their time.
+    pub fn fresh() -> Self {
+        Self {
+            friction_combine: Combine::Average,
+            bounce_combine: Combine::Average,
+            ..Self::default()
+        }
+    }
+
     pub fn is_default(&self) -> bool {
         *self == Self::default()
     }
@@ -181,12 +198,18 @@ impl BodyPhysics {
         if !(0.01..=1000.0).contains(&self.mass)
             || !(-10.0..=10.0).contains(&self.gravity_scale)
             || !(0.0..=100.0).contains(&self.damping)
-            || !(0.0..=1.0).contains(&self.friction)
             || !(0.0..=1.0).contains(&self.bounciness)
             || self.locks > 63
             || !(0.0..=100.0).contains(&self.angular_damping)
         {
             return Err(Error("invalid rigidbody settings".into()));
+        }
+        if !(0.0..=axiom_physics::MAX_FRICTION).contains(&self.friction) {
+            return Err(Error(format!(
+                "friction is from 0 to {}, not {}",
+                axiom_physics::MAX_FRICTION,
+                self.friction
+            )));
         }
         Ok(())
     }
@@ -209,6 +232,8 @@ impl BodyPhysics {
         body.damping = self.damping;
         body.friction = self.friction;
         body.restitution = self.bounciness;
+        body.friction_combine = self.friction_combine;
+        body.bounce_combine = self.bounce_combine;
         body.trigger = self.trigger;
     }
 }

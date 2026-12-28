@@ -1034,7 +1034,7 @@ impl Touching {
     ) -> Self {
         let (wa, wb) = (a.inverse_mass / mass, b.inverse_mass / mass);
         let (pa, pb) = (a.centre_of_mass(), b.centre_of_mass());
-        let restitution = a.restitution.min(b.restitution);
+        let restitution = a.bounce_with(b);
         let (inertia_a, inertia_b) = (turn_a * wa, turn_b * wb);
         let from = pushes.len();
         let ways: [Vec3; 2] = normal.any_orthonormal_pair().into();
@@ -1095,7 +1095,7 @@ impl Touching {
             ways,
             wa,
             wb,
-            friction: (a.friction * b.friction).sqrt(),
+            friction: a.friction_with(b),
         }
     }
 
@@ -1466,8 +1466,8 @@ fn settle(
         if mass == 0.0 {
             continue;
         }
-        (body_a.friction, body_b.friction) = (own_a.friction, own_b.friction);
-        (body_a.restitution, body_b.restitution) = (own_a.restitution, own_b.restitution);
+        body_a.feel_like(own_a);
+        body_b.feel_like(own_b);
         let boxes = shapes::is_flat(own_a.shape) && shapes::is_flat(own_b.shape);
         let turns = (
             inertias.of(first, &bodies[first]),
@@ -1846,7 +1846,7 @@ fn resolve_at_point(a: &mut Body3d, b: &mut Body3d, normal: Vec3, point: Vec3, m
         return;
     }
     let restitution = if speed.abs() > RESTITUTION_THRESHOLD {
-        a.restitution.min(b.restitution)
+        a.bounce_with(b)
     } else {
         0.0
     };
@@ -1861,7 +1861,7 @@ fn resolve_at_point(a: &mut Body3d, b: &mut Body3d, normal: Vec3, point: Vec3, m
         let tangent = tangent / speed;
         let effective =
             1.0 + angular_effect(a, ra, tangent, wa) + angular_effect(b, rb, tangent, wb);
-        let friction = (a.friction * b.friction).sqrt();
+        let friction = a.friction_with(b);
         let change = tangent * (speed / effective).min(normal_change * friction);
         apply_change(a, ra, change, wa);
         apply_change(b, rb, -change, wb);
@@ -1920,7 +1920,7 @@ fn resolve_velocity(a: &mut Body3d, b: &mut Body3d, normal: Vec3, mass: f32) {
         return;
     }
     let restitution = if normal_speed.abs() > RESTITUTION_THRESHOLD {
-        a.restitution.min(b.restitution)
+        a.bounce_with(b)
     } else {
         0.0
     };
@@ -1931,7 +1931,7 @@ fn resolve_velocity(a: &mut Body3d, b: &mut Body3d, normal: Vec3, mass: f32) {
     }
     let tangent = relative - normal * normal_speed;
     let tangent_speed = tangent.length();
-    let friction = (a.friction * b.friction).sqrt();
+    let friction = a.friction_with(b);
     let friction_change = if tangent_speed > 1e-6 {
         -tangent / tangent_speed * tangent_speed.min(speed_change * friction)
     } else {
@@ -1980,7 +1980,7 @@ fn resolve_angular_friction(
     let tangent = relative - normal * relative.dot(normal);
     let tangent_speed = tangent.length();
     let effective = 1.0 + ia * ra.length_squared() + ib * rb.length_squared();
-    let friction = (a.friction * b.friction).sqrt();
+    let friction = a.friction_with(b);
     let jt = if tangent_speed > 1e-6 {
         -tangent / tangent_speed * (tangent_speed / effective).min(speed_change * friction)
     } else {

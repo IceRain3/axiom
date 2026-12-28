@@ -63,6 +63,8 @@ impl Project {
                 spec.physics = axiom_game::BodyPhysics {
                     friction: next.physics.friction,
                     bounciness: next.physics.bounciness,
+                    friction_combine: next.physics.friction_combine,
+                    bounce_combine: next.physics.bounce_combine,
                     trigger: next.physics.trigger,
                     ..old.physics
                 };
