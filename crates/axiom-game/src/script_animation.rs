@@ -156,9 +156,35 @@ impl Host {
         }
         if self.clips.awaited(node) {
             self.clips.plays.push((node, play));
+        } else {
+            self.unknown_clip(node, &play.clip);
         }
         false
     }
+}
+
+/// Up to five of `names`, those most like `wanted` first.
+pub(crate) fn alike(wanted: &str, mut names: Vec<String>) -> Vec<String> {
+    let distance = |name: &str| {
+        let (a, b) = (wanted.to_lowercase(), name.to_lowercase());
+        let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+        // How many letters are to be changed (Levenshtein).
+        let mut row: Vec<usize> = (0..=b.len()).collect();
+        for (at, left) in a.iter().enumerate() {
+            let mut before = std::mem::replace(&mut row[0], at + 1);
+            for (to, right) in b.iter().enumerate() {
+                let change = before + usize::from(left != right);
+                before = row[to + 1];
+                row[to + 1] = change.min(before + 1).min(row[to] + 1);
+            }
+        }
+        let part = !a.is_empty() && name.to_lowercase().contains(&wanted.to_lowercase());
+        (!part, row[b.len()])
+    };
+    names.sort_by_cached_key(|name| distance(name));
+    names.dedup();
+    names.truncate(5);
+    names
 }
 
 const PLAY: &str = "play_animation";

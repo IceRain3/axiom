@@ -3261,6 +3261,8 @@ impl Game {
 }
 
 #[cfg(test)]
+mod animation_tests;
+#[cfg(test)]
 mod compound_tests;
 #[cfg(test)]
 mod script_mesh_tests;

@@ -409,5 +409,7 @@
  "Компонент/{}": "{t}",
  "Порог bloom": "Порог свечения",
  "Сила bloom": "Сила свечения",
-  "{} does nothing: object {} is kinematic or has no Rigidbody, so physics does not move it. Move it with position, or set kinematic = false": "{} ничего не делает: объект {} кинематический или без «Физического тела», физика его не двигает. Двигайте его через position или поставьте kinematic = false"
+  "{} does nothing: object {} is kinematic or has no Rigidbody, so physics does not move it. Move it with position, or set kinematic = false": "{} ничего не делает: объект {} кинематический или без «Физического тела», физика его не двигает. Двигайте его через position или поставьте kinematic = false",
+  "play_animation: the Animator has no clip {}; it has {}": "play_animation: у аниматора нет клипа {}; есть {}",
+  "play_animation: the Animator has no clip {}; it has none": "play_animation: у аниматора нет клипа {}; у него нет ни одного"
 }

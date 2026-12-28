@@ -77,6 +77,7 @@ A request can be a function, `other.play_sound()`, or a property, `ctx.play_soun
 | `set_animation_layer("Upper", #{ bones: ["Spine"] })` | make a layer or change it: `bones`, `weight`, `additive`, `looping` |
 | `animation_layer("Upper")` | what a layer plays: `clip`, `time`, `duration`, `playing`, `weight`, `share`; `()` for no such layer |
 | `add_animation("Weapons/Reload.aanim")` | give the Animator a clip from a file. It is read in the background; `true` when the clip is there |
+| `ctx.animation` | what the Animator plays: `clip`, `time`, `duration`, `playing`, `fading` (going over from another); `()` for no Animator |
 | `ctx.animation_speed` | speed of the Animator with all its layers, −10…10; read and written |
 | `ctx.play_video`, `ctx.pause_video`, `ctx.stop_video` | the Video Player. A video on a camera plane shows from the start until `stop_video`; on pause and at the end its last frame stays; with its object switched off it is gone |
 | `ctx.play_timeline`, `ctx.pause_timeline`, `ctx.stop_timeline` | the timeline |

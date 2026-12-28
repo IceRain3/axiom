@@ -260,6 +260,8 @@ pub struct AnimatorStatus {
     pub time: f32,
     pub duration: f32,
     pub playing: bool,
+    /// Going over from another clip or pose.
+    pub fading: bool,
     /// Bone channels whose node is missing (renamed or deleted).
     pub missing: usize,
     /// The clip was made for another humanoid and is retargeted.
@@ -279,6 +281,8 @@ struct Fade {
 struct Track {
     current: Option<usize>,
     clock: Clock,
+    /// The current clip has played to its end and stays there.
+    ended: bool,
     /// Speed of the current clip, times that of the Animator.
     rate: f32,
     fade: Option<Fade>,
@@ -301,6 +305,7 @@ impl Track {
                 playing: false,
                 wrap: Default::default(),
             },
+            ended: false,
             rate: 1.0,
             fade: None,
             left: pose.clone(),
@@ -311,6 +316,7 @@ impl Track {
     fn begin(&mut self, clip: Option<usize>, settings: &AnimatorSettings) {
         self.fade = None;
         self.current = clip;
+        self.ended = false;
         self.rate = 1.0;
         self.clock = Clock {
             time: 0.0,
@@ -342,7 +348,9 @@ impl Track {
         if !self.clock.playing && self.fade.is_none() {
             return false;
         }
+        let played = self.clock.playing;
         self.clock.advance(seconds, clips[clip].duration());
+        self.ended |= played && !self.clock.playing;
         if let Some(fade) = &mut self.fade {
             fade.elapsed += seconds;
             if let Some((clip, clock)) = &mut fade.from {
@@ -356,10 +364,12 @@ impl Track {
     }
 
     /// Play a clip from its start, going over to it within `fade` seconds.
+    /// The one that plays, or has ended and stays, is left as it is.
     fn play(&mut self, index: usize, restart: bool, fade: f32, clips: &Clips) -> bool {
-        if !restart && self.current == Some(index) && self.clock.playing {
+        if !restart && self.current == Some(index) && (self.clock.playing || self.ended) {
             return false;
         }
+        self.ended = false;
         let was = self.fade.take();
         if fade > 0.0 {
             // A change interrupted by another goes on from where it was.
@@ -633,6 +643,7 @@ impl Animator {
         let fade = play.fade.clamp(0.0, MAX_ANIMATION_FADE);
         let speed = play.speed.clamp(-MAX_ANIMATION_SPEED, MAX_ANIMATION_SPEED);
         let looping;
+        let stays = play.layer.is_none() || play.hold;
         let track = match &play.layer {
             None => {
                 looping = self.settings.looping;
@@ -651,11 +662,16 @@ impl Animator {
         };
         // A layer that did nothing has nothing to go over from.
         let within = if track.current.is_some() { fade } else { 0.0 };
+        // The clip of a layer goes when it has ended, unless it is held.
+        track.ended &= stays;
         track.rate = speed;
         let clock = &mut track.clock;
         clock.speed = self.speed * speed;
+        let looping = play.looping.unwrap_or(looping);
+        // One that has ended and is to repeat now goes on.
+        track.ended &= !looping;
         let begins = track.play(index, play.restart, within, &self.clips);
-        track.clock.looping = play.looping.unwrap_or(looping);
+        track.clock.looping = looping;
         if let Some(time) = play.time.filter(|time| begins && time.is_finite()) {
             track.clock.time = time.clamp(0.0, self.clips[index].duration());
         }
@@ -711,6 +727,7 @@ impl Animator {
             time: track.clock.time,
             duration: clip.map_or(0.0, |clip| clip.duration()),
             playing: track.clock.playing && clip.is_some(),
+            fading: track.fade.is_some(),
             missing: clip.map_or(0, |clip| clip.missing()),
             retargeted: clip.is_some_and(|clip| clip.retargeted()),
         }
@@ -1090,6 +1107,7 @@ impl SceneAnimators {
             AnimationAction::Stop => {
                 // It keeps the pose it has, between two clips too.
                 animator.base.clock.playing = false;
+                animator.base.ended = false;
                 animator.base.fade = None;
                 true
             }
@@ -1141,6 +1159,7 @@ impl SceneAnimators {
         };
         let duration = animator.clips[index].duration();
         animator.base.current = Some(index);
+        animator.base.ended = false;
         animator.base.fade = None;
         animator.base.clock.playing = false;
         animator.base.clock.time = if time.is_finite() {
@@ -1172,6 +1191,23 @@ impl SceneAnimators {
             };
             animator.evaluate();
         }
+    }
+
+    /// Names of the clips the Animator of `node` has, and of the Animation
+    /// beside it.
+    pub fn clip_names(&self, node: u32) -> Vec<String> {
+        let Some(owner) = self.owner(node) else {
+            return Vec::new();
+        };
+        let both = [Some(owner), self.beside(owner)].into_iter().flatten();
+        let clips = both.flat_map(|at| &self.animators[at].clips);
+        clips.map(|clip| clip.name().to_owned()).collect()
+    }
+
+    /// What the Animator of `node` does, or of the object above it that
+    /// moves it.
+    pub fn status_of(&self, node: u32) -> Option<AnimatorStatus> {
+        Some(self.animators[self.owner(node)?].status())
     }
 
     /// Whether an Animator moves this object or has its place.

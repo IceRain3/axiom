@@ -77,6 +77,7 @@
 | `set_animation_layer("Upper", #{ bones: ["Spine"] })` | создать слой или изменить: `bones`, `weight`, `additive`, `looping` |
 | `animation_layer("Upper")` | что играет слой: `clip`, `time`, `duration`, `playing`, `weight`, `share`; `()` — слоя нет |
 | `add_animation("Weapons/Reload.aanim")` | добавить аниматору клип из файла. Читается в фоне; `true`, когда клип есть |
+| `ctx.animation` | что играет аниматор: `clip`, `time`, `duration`, `playing`, `fading` (идёт переход); `()` — аниматора нет |
 | `ctx.animation_speed` | скорость аниматора со всеми слоями, −10…10; читается и меняется |
 | `ctx.play_video`, `ctx.pause_video`, `ctx.stop_video` | видеоплеер. Видео на плоскости камеры видно от запуска до `stop_video`, на паузе и в конце стоит последний кадр; у выключенного объекта его нет |
 | `ctx.play_timeline`, `ctx.pause_timeline`, `ctx.stop_timeline` | таймлайн |

@@ -12,7 +12,22 @@ fn update(ctx) {
 }
 ```
 
-Calling it again for the clip that plays already changes nothing.
+Calling it again for the clip that plays already changes nothing. One that has ended stays on its last frame, even when it is asked for on every tick. `restart: true` begins it again:
+
+```rust
+if ctx.state.dead {
+    ctx.play_animation("Death", 0.1, #{ looping: false });   // falls and lies
+}
+```
+
+`ctx.animation` tells what plays now: the name `clip`, the seconds `time` and `duration`, `playing` for not over yet, `fading` for going over from another clip. Without an Animator it is `()`.
+
+```rust
+let now = ctx.animation;
+if now.clip == "Hit" && !now.playing { ctx.play_animation("Idle", 0.2); }
+```
+
+When there is no such clip, the **Console** names those like it, once.
 
 ## Layers: reloading on the run
 

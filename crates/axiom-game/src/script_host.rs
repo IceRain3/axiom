@@ -125,6 +125,8 @@ pub(crate) struct Host {
     pub refused_at: Option<u64>,
     /// Objects a script was told of that no speed moves them.
     pub speeds_refused: std::collections::BTreeSet<u32>,
+    /// Clips an Animator was asked for and does not have.
+    pub unknown_clips: std::collections::BTreeSet<(u32, String)>,
     /// The game's modules by the path scripts name, and what runs in the
     /// background.
     #[cfg(feature = "modules")]
@@ -271,6 +273,7 @@ pub const OBJECT_KEYS: &[&str] = &[
     "timeline_time",
     "timeline_length",
     "timeline_playing",
+    "animation",
 ];
 
 /// Requests written as properties: `ctx.play_sound = true`.
@@ -741,6 +744,18 @@ impl Host {
                 look.and_then(|look| look.audio.as_ref())
                     .map(|audio| Dynamic::from(ImmutableString::from(&*audio.group))),
             ),
+            "animation" => maybe(stage.animators.status_of(node).map(|status| {
+                let clip = status.clip.map_or(Dynamic::UNIT, Dynamic::from);
+                let entries = [
+                    ("clip", clip),
+                    ("time", Dynamic::from(status.time)),
+                    ("duration", Dynamic::from(status.duration)),
+                    ("playing", Dynamic::from(status.playing)),
+                    ("fading", Dynamic::from(status.fading)),
+                ];
+                let entries = entries.into_iter().map(|(key, value)| (key.into(), value));
+                Dynamic::from(entries.collect::<rhai::Map>())
+            })),
             "animation_speed" => maybe(stage.animators.speed(node).map(Dynamic::from)),
             "front_fov" => maybe(
                 look.and_then(|look| look.camera?.front_fov)
@@ -1401,14 +1416,31 @@ impl Host {
         known
     }
 
+    /// Tell once that an Animator has no such clip, and which it has.
+    pub fn unknown_clip(&mut self, node: u32, clip: &str) {
+        let names = self.stage.animators.clip_names(node);
+        if !self.stage.animators.moves(node) || !self.unknown_clips.insert((node, clip.to_owned()))
+        {
+            return;
+        }
+        let alike = crate::script_animation::alike(clip, names);
+        let have = match alike.is_empty() {
+            true => "it has none".to_owned(),
+            false => format!("it has {}", alike.join(", ")),
+        };
+        let text = format!("play_animation: the Animator has no clip {clip}; {have}");
+        let kind = crate::behaviors::LogKind::Warning;
+        self.log.push_as(kind, None, &text);
+    }
+
     /// `ctx.play_animation("Run", 0.2)`: over to a clip within some seconds.
     pub fn cross_fade(&mut self, index: usize, clip: &str, seconds: &Dynamic) -> Outcome<()> {
         use crate::animators::AnimationAction;
         let fade = crate::script_animation::seconds("play_animation", seconds)?;
-        self.animate(
-            self.node(index),
-            AnimationAction::CrossFade(clip.to_owned(), fade),
-        );
+        let node = self.node(index);
+        if !self.animate(node, AnimationAction::CrossFade(clip.to_owned(), fade)) {
+            self.unknown_clip(node, clip);
+        }
         Ok(())
     }
 
@@ -1437,7 +1469,9 @@ impl Host {
                     .filter(|name| name.chars().count() <= 128);
                 let name = want(key, "a clip name (text)", value, name)?;
                 if !name.is_empty() {
-                    self.animate(node, AnimationAction::Play(name));
+                    if !self.animate(node, AnimationAction::Play(name.clone())) {
+                        self.unknown_clip(node, &name);
+                    }
                 }
                 return Ok(());
             }
