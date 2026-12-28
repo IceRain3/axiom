@@ -1,13 +1,18 @@
 //! Meshes with bones, deformed by the graphics card: the host gives the
 //! matrices of the bones, and a compute pass before the frame writes the
 //! vertices everything else draws.
+//!
+//! A crowd is many small meshes, and what costs then is not the work but
+//! asking for it. So the bones of all meshes go to the card in one write,
+//! copies of one mesh have their vertices side by side in one buffer
+//! ([`Page`]), and one call works them all out.
 use super::{Renderer3d, Vertex};
 use crate::visibility::Bounds;
 use axiom_core::{Error, Result};
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec3, Vec3A};
 use std::collections::HashMap;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, Weak};
 use wgpu::util::DeviceExt;
 
 /// Bones of a mesh and how its vertices hang on them.
@@ -31,8 +36,55 @@ struct Unposed {
     whole: wgpu::Buffer,
     joints: usize,
     vertices: u32,
-    boxes: Vec<Option<(Vec3, Vec3)>>,
+    /// Bones something hangs on: which, and the middle and the half size of
+    /// the box around that.
+    boxes: Vec<(usize, Vec3A, Vec3A)>,
+    pages: Mutex<Vec<Arc<Page>>>,
 }
+
+/// Vertices of several copies of one mesh, one after another.
+struct Page {
+    /// Another number for each there ever was.
+    id: u64,
+    vertices: wgpu::Buffer,
+    free: Mutex<Vec<u32>>,
+}
+
+/// The place of one copy in its page, free again when it is gone.
+struct Place {
+    page: Arc<Page>,
+    at: u32,
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let mut free = self
+            .page
+            .free
+            .lock()
+            .unwrap_or_else(|held| held.into_inner());
+        free.push(self.at);
+    }
+}
+
+/// Bytes of a page at most, unless one mesh is larger.
+const PAGE_BYTES: u64 = 32 << 20;
+/// Matrices that wait for a frame at most (32 MB): poses nobody draws are
+/// not gathered for ever.
+const MOST_BONES: usize = 1 << 19;
+
+/// Which copy is to be worked out, and where its bones begin.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Job {
+    place: u32,
+    bones: u32,
+}
+
+/// The offset of storage that every card takes, in jobs.
+const JOBS_STEP: usize = 256 / std::mem::size_of::<Job>();
+/// Copies in a page at most: what one call works out.
+const JOBS_MOST: usize = 256;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -46,40 +98,135 @@ struct Bound {
 
 /// What a mesh with bones has on the card.
 pub(super) struct GpuSkin {
-    bones: wgpu::Buffer,
-    group: wgpu::BindGroup,
     unposed: Arc<Unposed>,
-    /// The bones were moved since the vertices were worked out.
-    pending: bool,
+    place: Place,
+    /// Where its bones begin among those of the frame, when they were moved
+    /// since the vertices were worked out.
+    pending: Option<u32>,
+}
+
+/// Matrices handed over for the next frame ([`Renderer3d::share_bones`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SharedBones {
+    frame: u64,
+    first: u32,
+    count: u32,
 }
 
 #[derive(Default)]
 pub(super) struct Skinner {
-    pipeline: Option<wgpu::ComputePipeline>,
+    pipeline: Option<(wgpu::ComputePipeline, wgpu::BindGroupLayout)>,
     /// Some mesh waits for its vertices.
     waiting: bool,
     known: HashMap<u64, Weak<Unposed>>,
-    /// Vertex buffers that begin as the unposed mesh.
-    fresh: Vec<(Arc<Unposed>, wgpu::Buffer)>,
+    /// Vertex buffers that begin as the unposed mesh, and where in them.
+    fresh: Vec<(Arc<Unposed>, wgpu::Buffer, u64)>,
+    /// The bones of all meshes for the next frame.
+    bones: Vec<[f32; 16]>,
+    /// How many frames took theirs.
+    frame: u64,
+    pages: u64,
+    bones_buffer: Option<wgpu::Buffer>,
+    jobs_buffer: Option<wgpu::Buffer>,
+    /// By page; of the buffers as they are now.
+    groups: HashMap<u64, wgpu::BindGroup>,
 }
 
 impl Skinner {
-    fn pipeline(&mut self, device: &wgpu::Device) -> &wgpu::ComputePipeline {
+    fn pipeline(
+        &mut self,
+        device: &wgpu::Device,
+    ) -> &(wgpu::ComputePipeline, wgpu::BindGroupLayout) {
         self.pipeline.get_or_insert_with(|| {
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("Axiom bones"),
                 source: wgpu::ShaderSource::Wgsl(include_str!("../skin.wgsl").into()),
             });
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            let entry = |binding, read_only| wgpu::BindGroupLayoutEntry {
+                binding,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only },
+                    has_dynamic_offset: binding == 3,
+                    min_binding_size: None,
+                },
+                count: None,
+            };
+            let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("Axiom bones"),
-                layout: None,
+                entries: &[
+                    entry(0, true),
+                    entry(1, true),
+                    entry(2, false),
+                    entry(3, true),
+                ],
+            });
+            let layouts = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("Axiom bones"),
+                bind_group_layouts: &[&layout],
+                push_constant_ranges: &[],
+            });
+            let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("Axiom bones"),
+                layout: Some(&layouts),
                 module: &module,
                 entry_point: Some("cs_skin"),
                 compilation_options: Default::default(),
                 cache: None,
-            })
+            });
+            (pipeline, layout)
         })
     }
+
+    /// A place for one more copy of a mesh.
+    fn place(&mut self, device: &wgpu::Device, unposed: &Unposed) -> Place {
+        let mut pages = unposed
+            .pages
+            .lock()
+            .unwrap_or_else(|held| held.into_inner());
+        for page in pages.iter() {
+            let mut free = page.free.lock().unwrap_or_else(|held| held.into_inner());
+            if let Some(at) = free.pop() {
+                let page = page.clone();
+                return Place { page, at };
+            }
+        }
+        // Twice as many as there are.
+        let size = unposed.whole.size().max(1);
+        let there: u64 = pages.iter().map(|page| page.vertices.size() / size).sum();
+        let most = (PAGE_BYTES / size).clamp(1, JOBS_MOST as u64);
+        let count = there.clamp(1, most);
+        self.pages += 1;
+        let page = Arc::new(Page {
+            id: self.pages,
+            vertices: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Axiom posed vertices"),
+                size: size * count,
+                usage: wgpu::BufferUsages::VERTEX
+                    | wgpu::BufferUsages::STORAGE
+                    | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            free: Mutex::new((1..count as u32).rev().collect()),
+        });
+        pages.push(page.clone());
+        Place { page, at: 0 }
+    }
+}
+
+/// `buffer` with room for `bytes`; whether it is another one.
+fn room(device: &wgpu::Device, buffer: &mut Option<wgpu::Buffer>, bytes: usize) -> bool {
+    let bytes = bytes as u64;
+    if buffer.as_ref().is_some_and(|buffer| buffer.size() >= bytes) {
+        return false;
+    }
+    *buffer = Some(device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("Axiom bones of a frame"),
+        size: bytes.next_power_of_two().max(4096),
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    }));
+    true
 }
 
 impl Renderer3d {
@@ -139,7 +286,17 @@ impl Renderer3d {
             whole,
             joints: binding.joints,
             vertices: count as u32,
-            boxes: binding.boxes.clone(),
+            boxes: binding
+                .boxes
+                .iter()
+                .enumerate()
+                .filter_map(|(bone, around)| {
+                    let (min, max) = (*around)?;
+                    let (middle, half) = ((min + max) * 0.5, (max - min) * 0.5);
+                    Some((bone, middle.into(), half.into()))
+                })
+                .collect(),
+            pages: Mutex::default(),
         });
         let known = &mut self.skinner.known;
         known.retain(|_, unposed| unposed.strong_count() > 0);
@@ -157,8 +314,6 @@ impl Renderer3d {
     }
 
     fn hang(&mut self, handle: u32, unposed: Arc<Unposed>) -> Result<()> {
-        let device = &self.gpu.device;
-        let layout = self.skinner.pipeline(device).get_bind_group_layout(0);
         let mesh = self
             .meshes
             .get_mut(handle)
@@ -166,109 +321,198 @@ impl Renderer3d {
         if mesh.vertex_count != unposed.vertices as usize {
             return Err(Error("the bones do not belong to the mesh".into()));
         }
-        let bones = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Axiom bones"),
-            size: (unposed.joints.max(1) * std::mem::size_of::<Mat4>()) as u64,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        mesh.vertices = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Axiom posed vertices"),
-            size: unposed.whole.size(),
-            usage: wgpu::BufferUsages::VERTEX
-                | wgpu::BufferUsages::STORAGE
-                | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let fresh = (unposed.clone(), mesh.vertices.clone());
+        let place = self.skinner.place(&self.gpu.device, &unposed);
+        mesh.vertices = place.page.vertices.clone();
+        mesh.first_byte = u64::from(place.at) * unposed.whole.size();
+        let fresh = (unposed.clone(), mesh.vertices.clone(), mesh.first_byte);
         self.skinner.fresh.push(fresh);
         self.skinner.waiting = true;
-        let entries = [(0, &unposed.bound), (1, &bones), (2, &mesh.vertices)];
-        let entries = entries.map(
-            |(binding, buffer): (u32, &wgpu::Buffer)| wgpu::BindGroupEntry {
-                binding,
-                resource: buffer.as_entire_binding(),
-            },
-        );
-        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Axiom bones"),
-            layout: &layout,
-            entries: &entries,
-        });
         mesh.skin = Some(GpuSkin {
-            bones,
-            group,
             unposed,
-            pending: false,
+            place,
+            pending: None,
         });
         Ok(())
+    }
+
+    /// Hand over bones that several meshes may take
+    /// ([`Renderer3d::pose_with`]), like the parts of one character. They are
+    /// there until the next frame is drawn.
+    pub fn share_bones(&mut self, bones: &[Mat4]) -> Result<SharedBones> {
+        if bones.iter().any(|bone| !bone.is_finite()) {
+            return Err(Error("the bones do not belong to the mesh".into()));
+        }
+        if self.skinner.bones.len() + bones.len() > MOST_BONES && !self.skinner.bones.is_empty() {
+            let skins = self.encode_skins();
+            self.gpu.queue.submit(skins);
+        }
+        let first = self.skinner.bones.len() as u32;
+        let bones_now = bones.iter().map(Mat4::to_cols_array);
+        self.skinner.bones.extend(bones_now);
+        Ok(SharedBones {
+            frame: self.skinner.frame,
+            first,
+            count: bones.len() as u32,
+        })
     }
 
     /// Put the bones of a mesh somewhere: `bones` are the matrices from the
     /// unposed mesh to the posed one. The next frame shows it.
     pub fn pose_mesh(&mut self, handle: u32, bones: &[Mat4]) -> Result<()> {
+        let mesh = self.meshes.get(handle);
+        let Some(skin) = mesh.and_then(|mesh| mesh.skin.as_ref()) else {
+            return Err(Error("the mesh has no bones".into()));
+        };
+        if bones.len() != skin.unposed.joints {
+            return Err(Error("the bones do not belong to the mesh".into()));
+        }
+        let shared = self.share_bones(bones)?;
+        self.pose_with(handle, shared).map(|_| ())
+    }
+
+    /// [`Renderer3d::pose_mesh`] with bones that are on the card already;
+    /// false when they are no more, as a frame was drawn since.
+    pub fn pose_with(&mut self, handle: u32, shared: SharedBones) -> Result<bool> {
         let mesh = self.meshes.get_mut(handle);
         let Some((skin, bounds)) =
             mesh.and_then(|mesh| Some((mesh.skin.as_mut()?, &mut mesh.bounds)))
         else {
             return Err(Error("the mesh has no bones".into()));
         };
-        if bones.len() != skin.unposed.joints || bones.iter().any(|bone| !bone.is_finite()) {
+        if shared.count as usize != skin.unposed.joints {
             return Err(Error("the bones do not belong to the mesh".into()));
         }
+        if shared.frame != self.skinner.frame {
+            return Ok(false);
+        }
+        let first = shared.first as usize;
+        let bones = &self.skinner.bones[first..first + shared.count as usize];
         // Each vertex is between where its bones put it.
-        let (mut low, mut high) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
-        for (bone, around) in bones.iter().zip(&skin.unposed.boxes) {
-            let Some((min, max)) = around else {
-                continue;
-            };
-            let (centre, half) = ((*min + *max) * 0.5, (*max - *min) * 0.5);
-            let centre = bone.transform_point3(centre);
-            let half = bone.x_axis.truncate().abs() * half.x
-                + bone.y_axis.truncate().abs() * half.y
-                + bone.z_axis.truncate().abs() * half.z;
-            low = low.min(centre - half);
-            high = high.max(centre + half);
+        let (mut low, mut high) = (Vec3A::INFINITY, Vec3A::NEG_INFINITY);
+        for &(bone, middle, half) in &skin.unposed.boxes {
+            let bone = Mat4::from_cols_array(&bones[bone]);
+            let middle = bone.transform_point3a(middle);
+            let axis = |axis: glam::Vec4| Vec3A::from_vec4(axis).abs();
+            let half = axis(bone.x_axis) * half.x
+                + axis(bone.y_axis) * half.y
+                + axis(bone.z_axis) * half.z;
+            low = low.min(middle - half);
+            high = high.max(middle + half);
         }
         if let Some(around) = Bounds::from_positions([low.to_array(), high.to_array()]) {
             *bounds = around;
         }
-        let bones: Vec<[f32; 16]> = bones.iter().map(Mat4::to_cols_array).collect();
-        let bytes = bytemuck::cast_slice(&bones);
-        self.gpu.queue.write_buffer(&skin.bones, 0, bytes);
-        skin.pending = true;
+        skin.pending = Some(shared.first);
         self.skinner.waiting = true;
-        Ok(())
+        Ok(true)
     }
 
     /// Work out the vertices of the meshes whose bones were moved.
     /// To be submitted before what draws them.
     pub(super) fn encode_skins(&mut self) -> Option<wgpu::CommandBuffer> {
+        self.skinner.frame += 1;
         if !std::mem::take(&mut self.skinner.waiting) {
+            self.skinner.bones.clear();
+            let mut known = self.skinner.known.values();
+            if known.all(|unposed| unposed.strong_count() == 0) {
+                self.skinner.groups.clear();
+            }
             return None;
         }
-        let mut encoder = self
-            .gpu
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Axiom bones"),
-            });
-        for (unposed, vertices) in self.skinner.fresh.drain(..) {
-            encoder.copy_buffer_to_buffer(&unposed.whole, 0, &vertices, 0, vertices.size());
+        let device = &self.gpu.device;
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Axiom bones"),
+        });
+        for (unposed, vertices, first) in self.skinner.fresh.drain(..) {
+            let size = unposed.whole.size();
+            encoder.copy_buffer_to_buffer(&unposed.whole, 0, &vertices, first, size);
         }
-        let pipeline = self.skinner.pipeline(&self.gpu.device);
+        // The copies of each page one after another.
+        let mut wanted: Vec<(u64, u32, Job)> = Vec::new();
+        for (handle, mesh) in &mut self.meshes.entries {
+            let Some(skin) = &mut mesh.skin else {
+                continue;
+            };
+            if let Some(bones) = skin.pending.take() {
+                let place = skin.place.at;
+                wanted.push((skin.place.page.id, *handle, Job { place, bones }));
+            }
+        }
+        if wanted.is_empty() {
+            self.skinner.bones.clear();
+            return Some(encoder.finish());
+        }
+        wanted.sort_unstable_by_key(|(page, _, job)| (*page, job.place));
+        let mut jobs: Vec<Job> = Vec::with_capacity(wanted.len());
+        let mut calls: Vec<(u64, u32, usize, u32)> = Vec::new();
+        for of_page in wanted.chunk_by(|a, b| a.0 == b.0) {
+            jobs.resize(jobs.len().next_multiple_of(JOBS_STEP), Job::zeroed());
+            let (page, handle, _) = of_page[0];
+            calls.push((page, handle, jobs.len(), of_page.len() as u32));
+            jobs.extend(of_page.iter().map(|(.., job)| *job));
+        }
+        // A call looks at as many as there may be.
+        let last = calls.last().map_or(0, |call| call.2);
+        jobs.resize(last + JOBS_MOST, Job::zeroed());
+        self.skinner.pipeline(device);
+        let Skinner {
+            pipeline,
+            bones,
+            bones_buffer,
+            jobs_buffer,
+            groups,
+            ..
+        } = &mut self.skinner;
+        let (pipeline, layout) = pipeline.as_ref().expect("made above");
+        let others = room(
+            device,
+            bones_buffer,
+            bones.len() * std::mem::size_of::<Mat4>(),
+        ) | room(device, jobs_buffer, jobs.len() * std::mem::size_of::<Job>());
+        if others {
+            groups.clear();
+        } else if groups.len() > calls.len() {
+            let drawn = |page: &u64| calls.binary_search_by_key(page, |call| call.0).is_ok();
+            groups.retain(|page, _| drawn(page));
+        }
+        let bones_buffer = bones_buffer.as_ref().expect("made above");
+        let jobs_buffer = jobs_buffer.as_ref().expect("made above");
+        let queue = &self.gpu.queue;
+        queue.write_buffer(bones_buffer, 0, bytemuck::cast_slice(bones));
+        queue.write_buffer(jobs_buffer, 0, bytemuck::cast_slice(&jobs));
+        bones.clear();
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("Axiom bones"),
             timestamp_writes: None,
         });
         pass.set_pipeline(pipeline);
-        for mesh in self.meshes.entries.values_mut() {
-            let Some(skin) = mesh.skin.as_mut().filter(|skin| skin.pending) else {
-                continue;
-            };
-            skin.pending = false;
-            pass.set_bind_group(0, &skin.group, &[]);
-            pass.dispatch_workgroups(skin.unposed.vertices.div_ceil(64), 1, 1);
+        let window = (JOBS_MOST * std::mem::size_of::<Job>()) as u64;
+        for (page, handle, first, count) in calls {
+            let mesh = self.meshes.entries.get(&handle);
+            let skin = mesh
+                .and_then(|mesh| mesh.skin.as_ref())
+                .expect("found above");
+            let group = groups.entry(page).or_insert_with(|| {
+                let jobs = wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: jobs_buffer,
+                    offset: 0,
+                    size: std::num::NonZeroU64::new(window),
+                });
+                let entry = |binding, resource| wgpu::BindGroupEntry { binding, resource };
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("Axiom bones"),
+                    layout,
+                    entries: &[
+                        entry(0, skin.unposed.bound.as_entire_binding()),
+                        entry(1, bones_buffer.as_entire_binding()),
+                        entry(2, skin.place.page.vertices.as_entire_binding()),
+                        entry(3, jobs),
+                    ],
+                })
+            });
+            let first = (first * std::mem::size_of::<Job>()) as u32;
+            pass.set_bind_group(0, &*group, &[first]);
+            pass.dispatch_workgroups(skin.unposed.vertices.div_ceil(64), count, 1);
         }
         drop(pass);
         Some(encoder.finish())

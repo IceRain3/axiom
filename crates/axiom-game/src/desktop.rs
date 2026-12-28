@@ -1956,6 +1956,7 @@ impl DesktopGame {
                     .view_projection(size[0].max(1) as f32 / size[1].max(1) as f32)
                     .ok()
             });
+            let mut character = crate::skinning::Character::default();
             for (key, mesh) in &mut self.skins {
                 // Nobody sees it under a model a script gave the object.
                 let given = game.look(mesh.node).and_then(|look| look.model.as_deref());
@@ -1980,7 +1981,9 @@ impl DesktopGame {
                     }
                 }
                 if let Some(batch) = self.batches.get(key.as_str()) {
-                    mesh.show(renderer, batch.handle, |id| game.node_world(id))?;
+                    mesh.show_of(&mut character, renderer, batch.handle, |id| {
+                        game.node_world(id)
+                    })?;
                 }
             }
             self.skin_stamp = Some(stamp);

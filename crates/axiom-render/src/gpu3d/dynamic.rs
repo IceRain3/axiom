@@ -210,6 +210,7 @@ impl Renderer3d {
             base: source.base.clone(),
             maps: source.maps.clone(),
             vertices: from.vertices.clone(),
+            first_byte: 0,
             indices: from.indices.clone(),
             material_group: source.material_group.clone(),
             material_buffer: source.material_buffer.clone(),
@@ -243,6 +244,7 @@ impl Renderer3d {
             base: source.base.clone(),
             maps: source.maps.clone(),
             vertices: from.vertices.clone(),
+            first_byte: from.first_byte,
             indices: from.indices.clone(),
             material_group: source.material_group.clone(),
             material_buffer: source.material_buffer.clone(),
@@ -331,6 +333,7 @@ fn place(
         return Err(Error("a part is outside its runtime mesh".into()));
     }
     part.vertices = from.vertices.clone();
+    part.first_byte = 0;
     part.indices = from.indices.clone();
     part.first_index = range.start as u32;
     part.index_count = range.len() as u32;

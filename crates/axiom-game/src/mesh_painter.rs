@@ -81,6 +81,8 @@ pub struct MeshPainter {
     /// By the object that wears it.
     worn: HashMap<u32, Worn>,
     skins: SkinFiles,
+    /// The bones of the last object, for the next one of the same character.
+    character: crate::skinning::Character,
     /// The hierarchy, while objects of one frame look for their bones.
     tree: Option<BoneTree>,
     errors: Vec<String>,
@@ -279,7 +281,9 @@ impl MeshPainter {
         let stamp = Some((game.reset_epoch(), game.world().tick()));
         // Bones are on their way between two ticks where the card moves them.
         if renderer.can_skin() || worn.stamp != stamp {
-            mesh.show(renderer, *handle, |id| game.node_world(id))?;
+            mesh.show_of(&mut self.character, renderer, *handle, |id| {
+                game.node_world(id)
+            })?;
             worn.stamp = stamp;
         }
         Ok(Some(*handle))
@@ -501,6 +505,7 @@ impl MeshPainter {
     /// After a frame: let go of meshes that are gone. Returns what went
     /// wrong since the last time, for the console.
     pub fn finish(&mut self, renderer: &mut Renderer3d) -> Result<Vec<String>> {
+        self.character.forget();
         self.errors.extend(renderer.take_shader_errors());
         let gone = self.meshes.iter().filter(|(_, drawn)| drawn.watch.gone());
         let gone: Vec<u64> = gone.map(|(id, _)| *id).collect();

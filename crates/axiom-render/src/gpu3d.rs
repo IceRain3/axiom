@@ -21,7 +21,7 @@ use self::environment::EnvironmentMaps;
 pub use self::mips::TEXTURE_QUALITY;
 use self::post::{PostProcess, HDR_FORMAT};
 use self::shadow::ShadowMap;
-pub use self::skin::SkinBinding;
+pub use self::skin::{SharedBones, SkinBinding};
 use self::timing::GpuTimer;
 use crate::effects::{EffectFrame, VisualEffectDraw};
 use crate::environment::{EnvironmentSettings, RADIANCE_SCALE, SPECULAR_LEVELS};
@@ -465,6 +465,8 @@ struct GpuMesh {
     /// The others it shows; kept for meshes with the same.
     maps: [Arc<GpuPicture>; 3],
     vertices: wgpu::Buffer,
+    /// Where its own begin among those: copies of a posed mesh share them.
+    first_byte: u64,
     indices: wgpu::Buffer,
     material_group: wgpu::BindGroup,
     material_buffer: wgpu::Buffer,
@@ -483,7 +485,7 @@ struct GpuMesh {
 impl GpuMesh {
     fn draw(&self, pass: &mut wgpu::RenderPass<'_>, instances: std::ops::Range<u32>) {
         pass.set_bind_group(1, &self.material_group, &[]);
-        pass.set_vertex_buffer(0, self.vertices.slice(..));
+        pass.set_vertex_buffer(0, self.vertices.slice(self.first_byte..));
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
         pass.draw_indexed(self.range(), 0, instances);
     }
@@ -605,6 +607,7 @@ impl GpuMesh {
             base,
             maps,
             vertices,
+            first_byte: 0,
             indices,
             material_group,
             material_buffer,
@@ -1961,9 +1964,11 @@ impl Renderer3d {
         let bounds = vertex_update_bounds(vertices)?;
         self.vertex_upload.clear();
         self.vertex_upload.extend(vertices.iter().map(Vertex::from));
-        self.gpu
-            .queue
-            .write_buffer(&mesh.vertices, 0, bytemuck::cast_slice(&self.vertex_upload));
+        self.gpu.queue.write_buffer(
+            &mesh.vertices,
+            mesh.first_byte,
+            bytemuck::cast_slice(&self.vertex_upload),
+        );
         mesh.bounds = bounds;
         Ok(())
     }

@@ -1343,7 +1343,8 @@ pub struct Deformer {
     limited: Option<Vec<Influence>>,
     /// Empty until the first [`Deformer::deform`].
     vertices: Vec<axiom_assets::Vertex>,
-    matrices: Vec<Mat4>,
+    /// Those of one character share them.
+    matrices: Arc<Vec<Mat4>>,
     normals: Vec<Mat4>,
     max_influences: usize,
     /// `vertices` are the pose in `matrices`.
@@ -1369,6 +1370,26 @@ struct Rest {
 enum Bind {
     Own(Vec<axiom_assets::Vertex>),
     Asset(Arc<axiom_assets::Asset>),
+}
+
+/// The matrices of joints from an unposed mesh to the posed one, into
+/// `matrices`; false when one of them is invalid.
+#[cfg(feature = "skin")]
+pub fn place_joints(
+    inverse_binds: &[Mat4],
+    mesh_world: Mat4,
+    joint_worlds: &[Mat4],
+    matrices: &mut Vec<Mat4>,
+) -> bool {
+    matrices.clear();
+    let to_mesh = mesh_world.inverse();
+    if joint_worlds.len() != inverse_binds.len() || !to_mesh.is_finite() {
+        return false;
+    }
+    let joints = joint_worlds.iter().zip(inverse_binds);
+    matrices.extend(joints.map(|(world, bind)| to_mesh * *world * *bind));
+    let far = |matrix: &Mat4| matrix.w_axis.truncate().abs().max_element() > 1e6;
+    !matrices.iter().any(|m| !m.is_finite() || far(m))
 }
 
 #[cfg(feature = "skin")]
@@ -1471,7 +1492,7 @@ impl Deformer {
         Self {
             limited: None,
             vertices: Vec::new(),
-            matrices: vec![Mat4::IDENTITY; joints],
+            matrices: Arc::new(vec![Mat4::IDENTITY; joints]),
             normals: vec![Mat4::IDENTITY; joints],
             max_influences: 4,
             posed: false,
@@ -1567,15 +1588,30 @@ impl Deformer {
     /// for a host that skins the vertices itself. None when nothing moved
     /// since the last time, or when a matrix is invalid.
     pub fn pose(&mut self, mesh_world: Mat4, joint_worlds: &[Mat4]) -> Option<&[Mat4]> {
-        if !self.place(mesh_world, joint_worlds) {
-            return None;
+        let mut matrices = Vec::with_capacity(joint_worlds.len());
+        let placed = place_joints(
+            &self.rest.inverse_binds,
+            mesh_world,
+            joint_worlds,
+            &mut matrices,
+        );
+        (placed && self.take_pose(&Arc::new(matrices))).then_some(&self.matrices[..])
+    }
+
+    /// Take the matrices [`place_joints`] worked out, for this mesh or
+    /// another one on the same bones; whether they are others than before.
+    pub fn take_pose(&mut self, matrices: &Arc<Vec<Mat4>>) -> bool {
+        if matrices.len() != self.joint_count() || self.posed && self.matrices == *matrices {
+            return false;
         }
-        let far = |matrix: &Mat4| matrix.w_axis.truncate().abs().max_element() > 1e6;
-        if self.matrices.iter().any(|m| !m.is_finite() || far(m)) {
-            return None;
-        }
+        self.matrices = matrices.clone();
         self.posed = true;
-        Some(&self.matrices)
+        true
+    }
+
+    /// From the unposed mesh to each of its joints.
+    pub fn inverse_binds(&self) -> &[Mat4] {
+        &self.rest.inverse_binds
     }
 
     /// Skin the bind vertices. `joint_worlds` has one matrix per skin joint.
@@ -1595,10 +1631,11 @@ impl Deformer {
             return false;
         }
         let mut moved = !std::mem::replace(&mut self.posed, false);
+        let matrices = Arc::make_mut(&mut self.matrices);
         for (index, world) in joint_worlds.iter().enumerate() {
             let matrix = to_mesh * *world * self.rest.inverse_binds[index];
-            moved |= self.matrices[index] != matrix;
-            self.matrices[index] = matrix;
+            moved |= matrices[index] != matrix;
+            matrices[index] = matrix;
         }
         if !moved {
             self.posed = true;
@@ -1607,7 +1644,7 @@ impl Deformer {
     }
 
     fn skin(&mut self) -> bool {
-        for (normal, matrix) in self.normals.iter_mut().zip(&self.matrices) {
+        for (normal, matrix) in self.normals.iter_mut().zip(self.matrices.iter()) {
             *normal = matrix.inverse().transpose();
         }
         if self

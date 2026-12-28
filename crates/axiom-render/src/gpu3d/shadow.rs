@@ -276,7 +276,7 @@ impl ShadowMap {
                 } else {
                     pass.set_pipeline(&self.pipeline);
                 }
-                pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                pass.set_vertex_buffer(0, mesh.vertices.slice(mesh.first_byte..));
                 pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(mesh.range(), 0, first..end);
                 draws += 1;

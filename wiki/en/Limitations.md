@@ -35,7 +35,7 @@ Names work as in Unity, but this is not C#: a finished Unity script has to be re
 - At most 256 different images in a scene's sprites, tiles, decals, projectors and other effects. One image on many objects counts once. The game leaves the extra images out with a warning; building and checking the project report an error. Small pictures can be put into one image: a Tilemap takes the cell it needs from it.
 - A scene has as many canvases as it needs. Signs and names in the world need none: use the **Text Mesh** component, up to 1024 of them.
 - A picture has up to 16,384 pixels on a side and 16 MiB in its file. On a graphics card that takes less the game makes it smaller and says so in the **Console**.
-- The processor moves meshes with bones. 3–10 thousand vertices are enough for a character. Above 20 thousand the import warns in the **Console**: ten such characters slow the game down noticeably. A model can be simplified in Blender (the Decimate modifier).
+- The graphics card moves meshes with bones, the processor only places the bones. One hero may have 20–30 thousand vertices, but every character in sight is drawn into the shadows too, so keep to 3–10 thousand for a crowd. Above 20 thousand the import warns in the **Console**. A model can be simplified in Blender (the Decimate modifier). A character of one mesh is drawn faster than one of six: every mesh is drawn by itself.
 - Bold and italic are font files of their own: give the text the one it needs. At most 15 fonts of your own at once, a file up to 32 MiB. `.uxml` documents have one font, the built-in one.
 - At most 256 different images in the interface of a scene.
 - In an input field of a canvas that stands in the world, a click does not put the caret between letters; the arrows work.

@@ -1364,9 +1364,11 @@ impl Viewport {
             );
         }
         let worlds = &self.worlds;
+        let mut character = axiom_game::skinning::Character::default();
         for slot in self.skins.values_mut() {
             let world = |id: u32| worlds.get(&id).copied();
-            slot.mesh.show(&mut self.renderer, slot.handle, world)?;
+            slot.mesh
+                .show_of(&mut character, &mut self.renderer, slot.handle, world)?;
         }
         self.skin_stamp = None;
         Ok(())
@@ -2021,9 +2023,11 @@ impl Viewport {
         // seen between two ticks where the graphics card does it.
         let stamp = (game.reset_epoch(), game.world().tick());
         if self.renderer.can_skin() || self.skin_stamp != Some(stamp) {
+            let mut character = axiom_game::skinning::Character::default();
             for slot in self.skins.values_mut() {
                 let world = |id: u32| game.node_world(id);
-                slot.mesh.show(&mut self.renderer, slot.handle, world)?;
+                slot.mesh
+                    .show_of(&mut character, &mut self.renderer, slot.handle, world)?;
             }
             self.skin_stamp = Some(stamp);
         }

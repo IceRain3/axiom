@@ -344,14 +344,14 @@ pub(crate) fn convert(root: &Path, path: &str, before: Option<Avatar>) -> Result
     })
 }
 
-/// Vertices of a character ten of which move in about 7 ms.
+/// Vertices above which a character is meant for close-ups, not for crowds.
 const HEAVY_SKIN: usize = 20_000;
 
-/// Advice for a model whose bones move too many vertices.
+/// Advice for a model with too many vertices for a crowd.
 fn heavy_skin(path: &str, vertices: usize) -> Option<String> {
     (vertices > HEAVY_SKIN).then(|| {
         format!(
-            "{path}: тяжёлая модель с костями, вершин: {vertices}. Их двигает процессор, и несколько таких персонажей замедлят игру. Упростите модель до {HEAVY_SKIN} вершин или меньше и переимпортируйте."
+            "{path}: тяжёлая модель с костями, вершин: {vertices}. Каждый такой персонаж рисуется и в кадре, и в тенях, поэтому толпа замедлит игру. Упростите модель до {HEAVY_SKIN} вершин или меньше и переимпортируйте."
         )
     })
 }

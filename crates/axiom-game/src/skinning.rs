@@ -1,7 +1,8 @@
 //! Skinned meshes of imported models: a mesh whose manifest names a skin
-//! (`.askin`) is deformed on the CPU from its bones' world matrices each
-//! time they change. Hosts draw each skinned object with its own GPU mesh.
-use axiom_animation::model::{Deformer, ModelSkin};
+//! (`.askin`) is deformed from its bones' world matrices each time they
+//! change, by the graphics card where it can. Hosts draw each skinned object
+//! with its own GPU mesh.
+use axiom_animation::model::{place_joints, Deformer, ModelSkin};
 use axiom_assets::cache::{FileCache, SharedFiles};
 use axiom_assets::Asset;
 use axiom_core::{Error, Result};
@@ -25,6 +26,66 @@ pub struct SkinNode<'a> {
 pub struct ReadSkin {
     _skin: Arc<ModelSkin>,
     _unposed: Deformer,
+}
+
+/// The bones of the character whose meshes are shown one after another: found
+/// and handed to the graphics card once for all of them. Good for one frame.
+#[cfg(feature = "render")]
+#[derive(Default)]
+pub struct Character {
+    joints: Vec<u32>,
+    /// None: one of the bones has no valid matrix.
+    worlds: Option<Vec<Mat4>>,
+    mesh: Mat4,
+    inverse_binds: Vec<Mat4>,
+    matrices: Arc<Vec<Mat4>>,
+    placed: bool,
+    shared: Option<axiom_render::gpu3d::SharedBones>,
+}
+
+#[cfg(feature = "render")]
+impl Character {
+    /// Another frame: the bones are elsewhere.
+    pub fn forget(&mut self) {
+        self.joints.clear();
+        self.worlds = None;
+        self.placed = false;
+        self.shared = None;
+    }
+
+    /// The matrices of a mesh, worked out unless the last one had the same.
+    fn place(
+        &mut self,
+        mesh: Mat4,
+        joints: &[u32],
+        inverse_binds: &[Mat4],
+        world: impl Fn(u32) -> Option<Mat4>,
+    ) -> bool {
+        let same = !joints.is_empty() && self.joints == joints;
+        if !same {
+            self.joints.clear();
+            self.joints.extend_from_slice(joints);
+            let mut worlds = self.worlds.take().unwrap_or_default();
+            worlds.clear();
+            worlds.extend(joints.iter().map_while(|joint| world(*joint)));
+            self.worlds = (worlds.len() == joints.len()).then_some(worlds);
+        }
+        if same && self.mesh == mesh && self.inverse_binds == inverse_binds {
+            return self.placed;
+        }
+        self.mesh = mesh;
+        self.inverse_binds.clear();
+        self.inverse_binds.extend_from_slice(inverse_binds);
+        self.shared = None;
+        let worlds = self.worlds.as_ref();
+        self.placed = worlds.is_some_and(|worlds| {
+            let mut matrices = Vec::with_capacity(joints.len());
+            let placed = place_joints(inverse_binds, mesh, worlds, &mut matrices);
+            self.matrices = Arc::new(matrices);
+            placed
+        });
+        self.placed
+    }
 }
 
 pub struct SkinnedMesh {
@@ -175,6 +236,18 @@ impl SkinnedMesh {
         handle: u32,
         world: impl Fn(u32) -> Option<Mat4>,
     ) -> Result<bool> {
+        self.show_of(&mut Character::default(), renderer, handle, world)
+    }
+
+    /// [`Self::show`] for one of several meshes of the same `character`.
+    #[cfg(feature = "render")]
+    pub fn show_of(
+        &mut self,
+        character: &mut Character,
+        renderer: &mut axiom_render::gpu3d::Renderer3d,
+        handle: u32,
+        world: impl Fn(u32) -> Option<Mat4>,
+    ) -> Result<bool> {
         if !renderer.can_skin() {
             let changed = self.deform(world);
             if changed {
@@ -182,7 +255,7 @@ impl SkinnedMesh {
             }
             return Ok(changed);
         }
-        let Some(mesh) = self.look_up(world) else {
+        let Some(mesh) = world(self.node) else {
             return Ok(false);
         };
         if self.bound != Some(handle) && renderer.bind_known_skin(handle, self.deformer.id())? {
@@ -200,11 +273,20 @@ impl SkinnedMesh {
             renderer.bind_skin(handle, vertices, &binding)?;
             self.bound = Some(handle);
         }
-        let Some(bones) = self.deformer.pose(mesh, &self.worlds) else {
+        let binds = self.deformer.inverse_binds();
+        if !character.place(mesh, &self.joints, binds, world)
+            || !self.deformer.take_pose(&character.matrices)
+        {
             return Ok(false);
-        };
-        renderer.pose_mesh(handle, bones)?;
-        Ok(true)
+        }
+        if let Some(shared) = character.shared {
+            if renderer.pose_with(handle, shared)? {
+                return Ok(true);
+            }
+        }
+        let shared = renderer.share_bones(&character.matrices)?;
+        character.shared = Some(shared);
+        renderer.pose_with(handle, shared)
     }
 
     pub fn vertices(&self) -> &[axiom_assets::Vertex] {
@@ -430,6 +512,34 @@ mod tests {
         assert_eq!(draw(&mut renderer, alike).0, before);
         assert_ne!(draw(&mut renderer, handles[0]).0, before);
         assert_ne!(draw(&mut renderer, base).0, before);
+        // A crowd lies in one buffer, each at its place; a place is free
+        // again when its mesh is gone.
+        let mut crowd: Vec<_> = (0..9)
+            .map(|_| (bind(), renderer.create_dressed_mesh(base, base).unwrap()))
+            .collect();
+        for round in 0..2 {
+            for (at, (mesh, handle)) in crowd.iter_mut().enumerate() {
+                let bend = if at == 4 { -0.9 } else { 0.1 * at as f32 };
+                let shown = mesh.show(&mut renderer, *handle, world(bend, 0.0));
+                assert!(shown.unwrap() || round == 1);
+            }
+            assert_eq!(draw(&mut renderer, crowd[4].1).0, before);
+            assert_ne!(draw(&mut renderer, crowd[5].1).0, before);
+            let (_, gone) = crowd.remove(2);
+            renderer.unload_asset(gone).unwrap();
+            let new = renderer.create_dressed_mesh(base, base).unwrap();
+            crowd.insert(2, (bind(), new));
+        }
+        // Bones are there for one frame.
+        let straight = [Mat4::IDENTITY; 3];
+        let shared = renderer.share_bones(&straight).unwrap();
+        assert!(renderer.pose_with(crowd[0].1, shared).unwrap());
+        assert!(renderer.pose_with(crowd[1].1, shared).unwrap());
+        let two = renderer.share_bones(&straight[..2]).unwrap();
+        assert!(renderer.pose_with(crowd[0].1, two).is_err());
+        draw(&mut renderer, crowd[0].1);
+        assert!(!renderer.pose_with(crowd[0].1, shared).unwrap());
+        assert!(renderer.share_bones(&[Mat4::NAN]).is_err());
         // Another renderer has nothing of it yet.
         by_card.reset();
         let handle = renderer.upload_asset(&asset).unwrap();
@@ -437,6 +547,130 @@ mod tests {
             .show(&mut renderer, handle, world(0.0, 0.0))
             .unwrap());
         assert!(renderer.pose_mesh(handles[1], &[Mat4::IDENTITY]).is_err());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// What a crowd costs the processor: 200 of six meshes with 41 bones.
+    /// `cargo test --release -p axiom-game --all-features crowd -- --ignored
+    /// --nocapture`.
+    #[cfg(feature = "render")]
+    #[test]
+    #[ignore = "a measurement"]
+    fn what_a_crowd_costs() {
+        use axiom_render::gpu3d::{GpuContext, Renderer3d};
+        use axiom_render::scene3d::{Camera3d, Instance3d};
+        use glam::{Quat, Vec3};
+        use std::time::Instant;
+        const BONES: u32 = 41;
+        const MESHES: u32 = 6;
+        let Ok(context) = pollster::block_on(GpuContext::headless()) else {
+            return;
+        };
+        let root = std::env::temp_dir().join(format!("axiom-crowd-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut path = String::new();
+        let paths: Vec<String> = (0..BONES)
+            .map(|bone| {
+                path = format!("{path}{}B{bone}", if bone == 0 { "" } else { "/" });
+                path.clone()
+            })
+            .collect();
+        let assets: Vec<Arc<Asset>> = (0..MESHES)
+            .map(|mesh| {
+                let mut asset = axiom_assets::builtin::Primitive::Sphere.asset().unwrap();
+                let influences: Vec<_> = (0..asset.mesh.vertices.len() as u32)
+                    .map(|at| {
+                        serde_json::json!({"joints": [at % BONES, (at + mesh) % BONES, 0, 0],
+                            "weights": [0.5, 0.5, 0.0, 0.0]})
+                    })
+                    .collect();
+                let skin = serde_json::json!({"version": 1, "joints": paths,
+                    "inverse_binds": vec![Mat4::IDENTITY.to_cols_array(); BONES as usize],
+                    "influences": influences});
+                let file = format!("{mesh}.askin");
+                std::fs::write(root.join(&file), skin.to_string()).unwrap();
+                asset.material.skin = Some(file);
+                Arc::new(asset)
+            })
+            .collect();
+        let format = axiom_render::gpu3d::wgpu::TextureFormat::Rgba8Unorm;
+        let mut renderer = pollster::block_on(Renderer3d::offscreen(&context, format)).unwrap();
+        let mut files = SkinFiles::default();
+        let names: Vec<String> = (0..BONES).map(|bone| format!("B{bone}")).collect();
+        let mut crowd = Vec::new();
+        for one in 0..200 {
+            let first = one * 100 + 1;
+            let node = |id, parent, name| SkinNode { id, parent, name };
+            let mut nodes = vec![node(first, None, "Hero")];
+            nodes.extend((0..BONES).map(|bone| {
+                let name = names[bone as usize].as_str();
+                node(first + 1 + bone, Some(first + bone), name)
+            }));
+            nodes.extend((0..MESHES).map(|mesh| node(first + 50 + mesh, Some(first), "Mesh")));
+            let tree = BoneTree::new(&nodes);
+            for (mesh, asset) in assets.iter().enumerate() {
+                let node = first + 50 + mesh as u32;
+                let bound = SkinnedMesh::bind_in(&root, &tree, node, asset, &mut files);
+                crowd.push((
+                    bound.unwrap().unwrap(),
+                    renderer.upload_asset(asset).unwrap(),
+                ));
+            }
+        }
+        let instance = Instance3d {
+            model: Mat4::IDENTITY.to_cols_array_2d(),
+            color: [1.0; 4],
+            values: [0.0; 4],
+        };
+        let camera = Camera3d {
+            eye: [0.0, 0.0, 6.0],
+            target: [0.0; 3],
+            ..Default::default()
+        };
+        let mut target = None;
+        let mut worlds: HashMap<u32, Mat4> = HashMap::new();
+        let mut times = Vec::new();
+        for frame in 0..20u32 {
+            for one in 0..200 {
+                for node in 0..60 {
+                    let turn = Quat::from_rotation_y((frame + one) as f32 * 0.1);
+                    let place = Vec3::Y * node as f32 * 0.01;
+                    let moves = (1..=BONES).contains(&node);
+                    let turn = if moves { turn } else { Quat::IDENTITY };
+                    let world = Mat4::from_rotation_translation(turn, place);
+                    worlds.insert(one * 100 + 1 + node, world);
+                }
+            }
+            let start = Instant::now();
+            let mut character = Character::default();
+            for (mesh, handle) in &mut crowd {
+                assert!(mesh
+                    .show_of(&mut character, &mut renderer, *handle, |id| worlds
+                        .get(&id)
+                        .copied())
+                    .unwrap());
+            }
+            let posed = start.elapsed();
+            renderer
+                .render_to(&mut target, [16, 16], &[(crowd[0].1, &[instance])], &camera)
+                .unwrap();
+            let all = start.elapsed();
+            context.read_pixels(target.as_ref().unwrap().texture());
+            times.push((
+                posed.as_secs_f64() * 1000.0,
+                (all - posed).as_secs_f64() * 1000.0,
+            ));
+        }
+        let middle = |of: fn(&(f64, f64)) -> f64| {
+            let mut all: Vec<f64> = times.iter().skip(4).map(of).collect();
+            all.sort_by(f64::total_cmp);
+            all[all.len() / 2]
+        };
+        println!(
+            "CROWD posing {:.2} ms, frame of one mesh {:.2} ms",
+            middle(|time| time.0),
+            middle(|time| time.1)
+        );
         std::fs::remove_dir_all(&root).unwrap();
     }
 }
