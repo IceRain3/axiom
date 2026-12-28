@@ -23,7 +23,7 @@ const FIRST_NODE: u32 = 2_000_000_000;
 /// Most instances built at once.
 const MOST_AT_ONCE: usize = 256;
 /// Builds that run at once.
-const MOST_BUILDS: usize = 16;
+const MOST_BUILDS: usize = 64;
 
 /// Calls of scripts an object owes when it enters.
 pub(crate) type Owed = Vec<(usize, &'static str)>;
@@ -89,6 +89,10 @@ fn scene_path(name: &str) -> String {
         format!("{name}.ascene")
     }
 }
+
+/// Larger builds in the background are several: the game takes them in one
+/// after another, each in a tick of its own.
+const OBJECTS_OF_A_BUILD: usize = 900;
 
 impl Host {
     /// Load a scene in the background and put it into this one at `at`.
@@ -264,6 +268,7 @@ impl Host {
             return fail("the game has no ids for more objects");
         };
         self.next_node = next;
+        self.took_ids = true;
         Ok(first)
     }
 
@@ -293,8 +298,14 @@ impl Host {
             // Not one in a queue, nor hundreds when a few are needed.
             build.wanted == *wanted && build.job.has_begun() && build.count <= count.max(16) * 2
         };
-        let Some(at) = self.growing.iter().position(runs) else {
-            return self.build_now(wanted, count);
+        let done = |build: &Growing| runs(build) && build.job.is_done();
+        let growing = &self.growing;
+        let at = growing.iter().position(done);
+        let Some(at) = at.or_else(|| growing.iter().position(runs)) else {
+            // Others are on their way: no more than one of those.
+            let coming = growing.iter().filter(|build| build.wanted == *wanted);
+            let least = coming.map(|build| build.count).min();
+            return self.build_now(wanted, least.map_or(count, |least| least.min(count)));
         };
         let build = self.growing.remove(at);
         build.job.settle();
@@ -311,21 +322,25 @@ impl Host {
         let Some(supplier) = self.supplier.clone() else {
             return fail(format!("{}: nothing can be built here", wanted.pool()));
         };
-        let first = self.take_ids()?;
-        let (what, preparer) = (wanted.clone(), self.preparer.clone());
-        self.growing.push(Growing {
-            wanted: wanted.clone(),
-            count,
-            job: Job::start(move || {
-                build(
-                    &*supplier,
-                    preparer.as_ref(),
-                    &what,
-                    (count, first),
-                    &progress,
-                )
-            }),
-        });
+        let objects = self.stage.pool_objects(&wanted.pool()).max(1);
+        let each = OBJECTS_OF_A_BUILD.div_ceil(objects).max(count.div_ceil(8));
+        let mut left = count;
+        while left > 0 {
+            // No crumbs at the end.
+            let count = if left < each * 3 / 2 { left } else { each };
+            left -= count;
+            let first = self.take_ids()?;
+            let (what, preparer) = (wanted.clone(), self.preparer.clone());
+            let (supplier, progress) = (supplier.clone(), progress.clone());
+            self.growing.push(Growing {
+                wanted: wanted.clone(),
+                count,
+                job: Job::start(move || {
+                    let part = (count, first);
+                    build(&*supplier, preparer.as_ref(), &what, part, &progress)
+                }),
+            });
+        }
         Ok(())
     }
 
@@ -401,7 +416,7 @@ impl Host {
     /// the same however few small ones are in it.
     fn batch(&self, path: &str, all: usize) -> usize {
         let small = self.stage.pool_objects(path) <= 100;
-        let count = if small && all < 32 { all } else { all / 2 };
+        let count = if small && all < 64 { all } else { all / 2 };
         count.clamp(if small { 8 } else { 4 }, MOST_AT_ONCE)
     }
 
@@ -1092,8 +1107,12 @@ pub(crate) fn finish_builds(engine: &Engine, cell: &Cell) -> Outcome<()> {
     }
     let mut over = BTreeSet::new();
     let mut waiting = Vec::new();
+    let before = host.stage.objects.len();
     for build in std::mem::take(&mut host.growing) {
-        let Some(result) = build.job.take() else {
+        // As much as a tick takes in without being felt.
+        let full = host.stage.objects.len() - before >= OBJECTS_OF_A_BUILD / 2;
+        let result = if full { None } else { build.job.take() };
+        let Some(result) = result else {
             waiting.push(build);
             continue;
         };
@@ -1123,7 +1142,7 @@ pub(crate) fn finish_builds(engine: &Engine, cell: &Cell) -> Outcome<()> {
     }
     waiting.append(&mut host.growing);
     host.growing = waiting;
-    if host.growing.is_empty() {
+    if host.growing.is_empty() && std::mem::take(&mut host.took_ids) {
         // What the builds left of their ids is for the next ones.
         let last = host.stage.index.keys().copied().max().unwrap_or(0);
         host.next_node = (last + 1).max(FIRST_NODE);

@@ -1105,6 +1105,7 @@ impl Behaviors {
             supplier: host.supplier.clone(),
             preparer: host.preparer.clone(),
             next_node: host.next_node,
+            took_ids: true,
             growing: std::mem::take(&mut host.growing),
             clips: std::mem::take(&mut host.clips),
             rest: std::mem::take(&mut host.rest),
@@ -1364,6 +1365,7 @@ fn run_phases(engine: &Engine, cell: &Cell, events: &[ScriptCall], running: bool
         });
         host.destroying.append(&mut due);
     }
+    lock(cell).tell_lost_values();
     let switches = std::mem::take(&mut lock(cell).stage.switches);
     for (node, active) in switches {
         let owed = {

@@ -43,6 +43,16 @@ impl ClipLoads {
         }
     }
 
+    /// The files read for an Animator now.
+    fn coming(&self, node: u32) -> impl Iterator<Item = &str> {
+        self.known
+            .iter()
+            .filter_map(move |(path, load)| match load {
+                Load::Loading(_, nodes) if nodes.contains(&node) => Some(path.as_str()),
+                _ => None,
+            })
+    }
+
     fn awaited(&self, node: u32) -> bool {
         self.known
             .values()
@@ -143,8 +153,14 @@ impl Host {
         }
         for (node, play) in std::mem::take(&mut self.clips.plays) {
             let action = AnimationAction::With(play.clone());
-            if !self.animate(node, action) && self.clips.awaited(node) {
+            if self.animate(node, action) {
+                continue;
+            }
+            if self.clips.awaited(node) {
                 self.clips.plays.push((node, play));
+            } else {
+                // It was none of those that were read.
+                self.unknown_clip(node, &play.clip);
             }
         }
     }
@@ -245,19 +261,57 @@ impl Host {
 
     /// Whether the clip plays now. One that is being read plays when it is
     /// there.
-    fn play_with(&mut self, node: u32, play: Play) -> bool {
+    /// Tell once of the objects clips change and that are not there.
+    pub(crate) fn tell_lost_values(&mut self) {
+        for (node, path) in std::mem::take(&mut self.stage.lost_values) {
+            if self.lost_values.len() >= 256 || !self.lost_values.insert((node, path.clone())) {
+                continue;
+            }
+            let index = self.stage.index.get(&node);
+            let name = index.map_or("", |at| self.stage.objects[*at].name.as_str());
+            let text = format!(
+                "a clip of {name} changes {path}, but there is no such object under it, or it lacks what the clip changes"
+            );
+            let kind = crate::behaviors::LogKind::Warning;
+            self.log.push_as(kind, None, &text);
+        }
+    }
+
+    /// Tell once that a clip may be on its way: it plays when it is there.
+    fn still_read(&mut self, node: u32, clip: &str) {
+        if self.awaited_clips.insert((node, clip.to_owned())) {
+            let paths: Vec<&str> = self.clips.coming(node).collect();
+            let text = format!(
+                "play_animation: the Animator has no clip {clip} yet, {} is still being read; it plays as soon as it is there",
+                paths.join(", ")
+            );
+            self.log
+                .push_as(crate::behaviors::LogKind::Info, None, &text);
+        }
+    }
+
+    pub(crate) fn play_with(&mut self, node: u32, play: Play) -> bool {
         self.clips
             .plays
             .retain(|(other, known)| *other != node || known.layer != play.layer);
         if self.animate(node, AnimationAction::With(play.clone())) {
             return true;
         }
+        self.play_later(node, play);
+        false
+    }
+
+    /// The Animator has no such clip: it plays once it is read, if it is one
+    /// of those that are being read.
+    pub(crate) fn play_later(&mut self, node: u32, play: Play) {
         if self.clips.awaited(node) {
+            self.still_read(node, &play.clip);
+            let same = |(other, known): &(u32, Play)| *other == node && known.layer == play.layer;
+            self.clips.plays.retain(|own| !same(own));
             self.clips.plays.push((node, play));
         } else {
             self.unknown_clip(node, &play.clip);
         }
-        false
     }
 }
 

@@ -294,6 +294,9 @@ impl AudioEffects {
         {
             return Err(Error("a scene can have only one Audio Listener".into()));
         }
+        if self.is_empty() {
+            return Ok(());
+        }
         let nodes = project.nodes_by_id();
         for (id, settings) in &self.components {
             if !nodes.contains_key(id) {

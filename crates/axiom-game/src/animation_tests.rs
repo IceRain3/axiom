@@ -1061,3 +1061,68 @@ fn update(ctx) {
         assert!(error.contains(wanted), "{code}: {error}");
     }
 }
+
+/// Objects scripts put under an Animator while the game runs are changed by
+/// its clips like the others; what is not there is told of, once.
+#[test]
+fn a_clip_finds_objects_that_came_later() {
+    let clips = vec![
+        clip("Idle", 1.0, 0.0),
+        changes(
+            "Show",
+            1.0,
+            &[
+                ("Bone/Gem", ClipValue::Color, &[(0.0, [0.0, 1.0, 0.0, 1.0])]),
+                (
+                    "Bone/Gem/Spark",
+                    ClipValue::Active,
+                    &[(0.0, one(0.0)), (0.5, one(1.0))],
+                ),
+                (
+                    "Bone/Nobody",
+                    ClipValue::Color,
+                    &[(0.0, [1.0, 0.0, 0.0, 1.0])],
+                ),
+            ],
+        ),
+    ];
+    let code = r#"
+fn start(ctx) { ctx.play_animation("Show"); }
+fn update(ctx) {
+    // They are here already; they come under the Animator now.
+    if ctx.frame == 5 {
+        let gem = ctx.find("Gem");
+        gem.parent = ctx.child("Bone");
+        let spark = ctx.find("Spark");
+        spark.parent = gem;
+    }
+}"#;
+    let files: Vec<String> = (0..clips.len()).map(|at| format!("{at}.aanim")).collect();
+    let settings = AnimatorSettings {
+        clips: files.clone(),
+        ..Default::default()
+    };
+    let loaded = files.into_iter().zip(clips.into_iter().map(Arc::new));
+    let loaded: BTreeMap<_, _> = loaded.collect();
+    let scene = scene(&[
+        (1, "Hero", None, [0.0; 3]),
+        (2, "Bone", Some(1), [0.0; 3]),
+        (3, "Gem", None, [0.0; 3]),
+        (4, "Spark", None, [0.0; 3]),
+    ]);
+    let mut game = Game::with_setup(&scene, &Rules::physics_only(Vec::new()), |setup| {
+        setup.set_animators(&BTreeMap::from([(1, settings.clone())]), &loaded)?;
+        setup.set_behaviors(&[script(1, "Hero", code)])
+    })
+    .unwrap();
+    steps(&mut game, 4);
+    assert!(game.look(3).and_then(|look| look.color).is_none());
+    steps(&mut game, 6);
+    assert_eq!(game.look(3).unwrap().color, Some([0.0, 1.0, 0.0]));
+    assert!(game.incarnation(4).is_none(), "switched off");
+    steps(&mut game, 30);
+    assert!(game.incarnation(4).is_some(), "and on again");
+    let logs = game.drain_script_logs();
+    let told = |what: &str| logs.iter().filter(|log| log.text.contains(what)).count();
+    assert_eq!(told("a clip of Hero changes Bone/Nobody"), 1, "{logs:?}");
+}

@@ -124,6 +124,11 @@ impl<T: Send + 'static> Job<T> {
         self.0.begun.load(Ordering::Acquire)
     }
 
+    /// Whether the result is there.
+    pub fn is_done(&self) -> bool {
+        held(&self.0.result).is_some()
+    }
+
     /// Wait until the result is there, for tools that count ticks faster
     /// than the clock.
     pub fn settle(&self) {

@@ -434,6 +434,11 @@ fn clips_are_added_while_the_game_runs() {
         assert!(told.contains(part), "{part}: {told}");
     }
     assert!(!told.contains("taken"), "{told}");
+    // Asked for before it was there: that is no mistake of the name.
+    let waits =
+        "has no clip Reload yet, Weapons/Broken.aanim, Weapons/Reload.aanim is still being read";
+    assert_eq!(told.matches(waits).count(), 1, "{told}");
+    assert!(!told.contains("has no clip Reload;"), "{told}");
     runtime.shutdown().unwrap();
     std::fs::remove_dir_all(&folder).unwrap();
 }

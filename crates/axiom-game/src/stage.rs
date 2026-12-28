@@ -2,6 +2,7 @@
 //! switches, the world holding their bodies and the runtimes of their
 //! components. [`crate::Game`] owns it; while scripts run it is lent to
 //! them, so what one script changes the next one sees.
+use crate::animators::ClipChange;
 use crate::{
     animators, constraints, events::PointerInput, media, navigation, physics_runtime, players, ui,
     ui_widgets,
@@ -464,6 +465,9 @@ pub(crate) struct Stage {
     pub navigation: Option<navigation::NavRuntime>,
     /// World matrices while nothing moves (see [`Stage::hold`]).
     pub(crate) held: Option<OnceLock<Matrices>>,
+    /// The matrices before those, and [`Stock::version`] then: their room is
+    /// used again once nobody reads them.
+    pub(crate) spare: std::sync::Mutex<Vec<(u64, Matrices)>>,
     /// Constraints applied to world matrices.
     pub constraints: Option<constraints::ConstraintComponents>,
     /// Joints, controllers, wheels, forces and cloth.
@@ -483,6 +487,9 @@ pub(crate) struct Stage {
     pub authored_looks: BTreeMap<u32, Look>,
     /// What clips change of objects now, with what it was before.
     pub driven: BTreeMap<(u32, ClipValue), [f32; 4]>,
+    /// Objects clips change and that are not there: by the Animator, their
+    /// paths.
+    pub lost_values: BTreeSet<(u32, String)>,
     /// Objects clips switched on or off; their scripts are told of it.
     pub switches: Vec<(u32, bool)>,
     /// What the Text Meshes say, and said at the start.
@@ -1125,6 +1132,7 @@ impl Stage {
         self.looks = self.authored_looks.clone();
         self.driven.clear();
         self.switches.clear();
+        self.lost_values.clear();
         self.lines.clear();
         self.cursor = Cursor::default();
         self.time = 0.0;
@@ -1217,6 +1225,15 @@ impl Stage {
         }
     }
 
+    /// The object at a path of names under another one.
+    fn below(&self, node: u32, path: &str) -> Option<usize> {
+        let start = self.index.get(&node).copied()?;
+        path.split('/').try_fold(start, |at, name| {
+            let mut children = self.objects[at].children.iter().copied();
+            children.find(|child| self.objects[*child].name == name && !self.destroyed(*child))
+        })
+    }
+
     /// Give objects the colours, lamps and shapes the clips have for them.
     /// What no clip has any more is as it was before.
     pub fn follow_clip_values(&mut self) {
@@ -1225,14 +1242,22 @@ impl Stage {
             return;
         }
         let mut gone = std::mem::take(&mut self.driven);
-        for (node, value, to, share) in wanted {
-            let Some(&index) = self.index.get(&node) else {
+        for change in wanted {
+            let ClipChange {
+                value, to, share, ..
+            } = change;
+            let index = match &change.holder {
+                Ok(node) => self.index.get(node).copied(),
+                Err(path) => self.below(change.animator, path),
+            };
+            let now = index.and_then(|index| self.clip_value(index, &value));
+            let (Some(index), Some(now)) = (index, now) else {
+                if let Err(path) = change.holder {
+                    self.lost_values.insert((change.animator, path));
+                }
                 continue;
             };
-            let Some(now) = self.clip_value(index, &value) else {
-                continue;
-            };
-            let key = (node, value);
+            let key = (self.objects[index].node, value);
             let was = gone.remove(&key).unwrap_or(now);
             let next = match &key.1 {
                 ClipValue::Active if share < 0.5 => was,
@@ -1357,16 +1382,45 @@ impl Stage {
         self.held = None;
     }
 
+    fn new_matrices(&self) -> Matrices {
+        let new = Arc::new(self.world_matrices());
+        let mut spare = self.spares();
+        if spare.len() >= 4 {
+            spare.remove(0);
+        }
+        spare.push((self.stock.version, new.clone()));
+        new
+    }
+
+    fn spares(&self) -> std::sync::MutexGuard<'_, Vec<(u64, Matrices)>> {
+        let spare = self.spare.lock();
+        spare.unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Matrices to write new ones over: where those that wait rest is right.
+    fn old_matrices(&self) -> Vec<Mat4> {
+        let mut spare = self.spares();
+        let fits = |(version, _): &(u64, Matrices)| *version == self.stock.version;
+        spare.retain(fits);
+        let free = |(_, old): &mut (u64, Matrices)| {
+            old.len() == self.objects.len() && Arc::get_mut(old).is_some()
+        };
+        let at = spare.iter_mut().position(free);
+        let old = at.map(|at| spare.swap_remove(at).1);
+        let old = old.and_then(|old| Arc::try_unwrap(old).ok());
+        old.unwrap_or_else(|| self.resting_places())
+    }
+
     /// Current world matrices of all objects.
     pub fn matrices(&self) -> Matrices {
         match &self.held {
             Some(held) => {
-                let known = held.get_or_init(|| Arc::new(self.world_matrices()));
+                let known = held.get_or_init(|| self.new_matrices());
                 // Something moved an object without holding again.
                 debug_assert_eq!(**known, self.world_matrices(), "stale world matrices");
                 known.clone()
             }
-            None => Arc::new(self.world_matrices()),
+            None => self.new_matrices(),
         }
     }
 
@@ -1439,7 +1493,7 @@ impl Stage {
             .column::<Body3d>(BODY_COMPONENT)
             .expect("initialized physics");
         // One without a place yet keeps the one it had.
-        let mut worlds = self.resting_places();
+        let mut worlds = self.old_matrices();
         let mut known = vec![false; self.objects.len()];
         let mut chain = Vec::new();
         for &start in self.awake().iter() {

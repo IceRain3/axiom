@@ -1229,7 +1229,7 @@ impl Viewport {
             Some(edit) => {
                 let values = edit.animators.clip_values().into_iter();
                 values
-                    .map(|(id, property, value, _)| ((id, property), value))
+                    .filter_map(|own| Some(((own.holder.ok()?, own.value), own.to)))
                     .collect()
             }
             None => session.animation_values(),

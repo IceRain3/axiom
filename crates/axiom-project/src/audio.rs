@@ -117,6 +117,9 @@ impl AudioSources {
                 "a scene can have at most {MAX_AUDIO_SOURCES} audio sources"
             )));
         }
+        if self.is_empty() {
+            return Ok(());
+        }
         let nodes = project.nodes_by_id();
         for (id, source) in &self.components {
             if !nodes.contains_key(id) {

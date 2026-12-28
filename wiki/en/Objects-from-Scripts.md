@@ -59,7 +59,7 @@ In place of the prefab there may be the id of any object: you get a copy of it. 
 
 Nothing has to be counted beforehand. The engine prepares some instances before the start and the others in the background when the stock runs low. A destroyed object goes back to the stock. A game holds up to 16,384 objects, the stock among them; when they are used up, `instantiate` returns `-1`.
 
-The first instance of a prefab that is named neither in a field, nor in quotes, nor in `fn prefabs()` is read from the disk in that very tick. With a large prefab that is a hitch. A hint prepares instances in the background:
+The first instance of a prefab that is named neither in a field, nor in quotes, nor in `fn prefabs()` is read from the disk in that very tick. With a large prefab that is a hitch. Of a prefab named in quotes 16 to 64 instances are ready before the start, by its size. When more are needed at once, a hint prepares them in the background:
 
 ```rust
 fn start(ctx) {

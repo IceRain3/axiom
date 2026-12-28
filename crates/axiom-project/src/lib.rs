@@ -900,6 +900,24 @@ impl Project {
         }
     }
 
+    /// [`Self::with_scene_audio`] for a scene that follows another one: it
+    /// goes on with the device that is open.
+    #[cfg(feature = "desktop-audio")]
+    pub fn with_sounds(
+        &self,
+        game: axiom_game::desktop::DesktopGame,
+    ) -> axiom_game::desktop::DesktopGame {
+        if self.audio.is_empty() && self.scripts.is_empty() {
+            return game;
+        }
+        let (paths, sources) = self.scene_sounds();
+        game.with_sounds(axiom_game::desktop::SceneSounds {
+            paths,
+            sources,
+            listener: self.scene_audio_listener(),
+        })
+    }
+
     /// Launch with an explicitly selected audio definition, using the same game.
     #[cfg(feature = "desktop-audio")]
     pub fn play_desktop_with_audio(

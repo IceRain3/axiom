@@ -149,6 +149,8 @@ Besides bones a clip can change of any object under the Animator, and of its own
 
 Between two clips and in layers values mix as poses do. Being on does not mix: the clip that counts for more than half decides. When no playing clip changes a value any more, it is again what it was before the clip. Scripts of an object a clip switches get `on_disable` and `on_enable` as always.
 
+Objects a script put under the Animator while the game runs are found by their names and changed the same way. It moves only those that were under the Animator from the start. When there is nobody at a path of the clip, the Console says so once.
+
 ## Another model on the same skeleton
 
 `model` puts clothes, armour or another character with the same bones on an object. The new model finds the bones by their names and moves instead of the old one; the clip goes on:
@@ -178,6 +180,6 @@ fn reload(ctx, weapon) {
 }
 ```
 
-A clip that is still being read plays by itself once it is there. One file takes memory once, however many objects have it. The number of clips is not limited; all together they take up to 1 GiB.
+A clip that is still being read plays by itself once it is there: the Console says once which file is being read. One file takes memory once, however many objects have it. The number of clips is not limited; all together they take up to 1 GiB.
 
 A build does not see a path put together from parts: name the folder `Weapons` in the build settings. See [[Building a Game|Building-a-Game]].

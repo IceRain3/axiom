@@ -310,7 +310,7 @@ Particles and lines are drawn in the world, with the usual angle: make a muzzle 
 
 ## A loading screen
 
-`ctx.load_scene` gets the scene ready in the background: this one goes on, and can show that something is loading. Calling it again with the same name changes nothing. If there is no such scene, the log has an error and `ctx.loading_scene` is `()` again.
+`ctx.load_scene` gets the scene ready in the background, with its pictures and meshes: this one goes on, and can show that something is loading. Calling it again with the same name changes nothing. If there is no such scene, the log has an error and `ctx.loading_scene` is `()` again.
 
 ```rust
 // On the root of the loading screen: inside it is the picture "Spinner"

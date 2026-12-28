@@ -700,6 +700,32 @@ impl DeviceSceneAudio {
         Ok(audio)
     }
 
+    /// [`Self::open_unread`] on the device another scene had. That one is
+    /// silent then.
+    pub fn go_on_unread(
+        mut self,
+        root: &std::path::Path,
+        paths: &[String],
+        sources: Vec<SceneSource>,
+        listener: SceneListener,
+    ) -> Result<Self> {
+        let (mixer, mut scene) = SceneAudio::prepare(Vec::new(), Vec::new())?;
+        scene.set_listener(listener.clone())?;
+        self.output.replace(mixer)?;
+        let mut scene = SceneAudio::unread(paths, sources)?;
+        scene.set_listener(listener)?;
+        Ok(Self {
+            output: self.output,
+            scene,
+            clock: std::time::Instant::now(),
+            root: root.to_owned(),
+            loading: Vec::new(),
+            read: Vec::new(),
+            clips: 0,
+            errors: Vec::new(),
+        })
+    }
+
     /// Where the files of clips are that are asked for later, and what the
     /// clips given at the start are called.
     pub fn with_files(mut self, root: &std::path::Path, paths: &[String]) -> Self {

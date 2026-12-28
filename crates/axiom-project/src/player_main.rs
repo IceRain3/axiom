@@ -46,6 +46,17 @@ impl Package {
         Ok((project, game))
     }
 
+    /// A loaded scene for the window of the one before, with its sound device
+    /// and its gamepads.
+    fn followed((project, game): (Project, LoadedGame)) -> DesktopGame {
+        let game = DesktopGame::from_loaded(game);
+        #[cfg(feature = "desktop-audio")]
+        let game = project.with_sounds(game);
+        #[cfg(not(feature = "desktop-audio"))]
+        let _ = project;
+        game
+    }
+
     /// A loaded scene with what belongs to the window: sound, gamepads.
     fn shown(&self, (project, game): (Project, LoadedGame)) -> Result<DesktopGame> {
         let game = DesktopGame::from_loaded(game);
@@ -98,8 +109,7 @@ fn play(package: &Package, scene: Started, saves: Option<PathBuf>) -> Result<Des
         .with_scene_loader(Arc::new(move |name| {
             let loaded = Project::load_named_scene(&others.root, name)?;
             let loaded = others.load(others.start(&loaded)?)?;
-            let package = others.clone();
-            Ok(Box::new(move || package.shown(loaded)))
+            Ok(Box::new(move || Ok(Package::followed(loaded))))
         }))
         .with_presentation(Presentation {
             camera: None,

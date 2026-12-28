@@ -144,7 +144,13 @@ pub(crate) struct Host {
     pub build_waits: u32,
     pub clips: crate::script_animation::ClipLoads,
     /// The first id for the objects of the next build.
+    /// Clips that were asked for while files were read, and objects clips
+    /// change that are not there: each is told of once.
+    pub awaited_clips: std::collections::BTreeSet<(u32, String)>,
+    pub lost_values: std::collections::BTreeSet<(u32, String)>,
     pub next_node: u32,
+    /// Builds took some since the last one was over.
+    pub took_ids: bool,
     /// Pools nothing more can be built for, once told about.
     pub barren: std::collections::BTreeSet<String>,
     pub rest: Vec<crate::growth::Rest>,
@@ -1453,7 +1459,7 @@ impl Host {
         let fade = crate::script_animation::seconds("play_animation", seconds)?;
         let node = self.node(index);
         if !self.animate(node, AnimationAction::CrossFade(clip.to_owned(), fade)) {
-            self.unknown_clip(node, clip);
+            self.play_later(node, crate::animators::Play::new(clip.to_owned(), fade));
         }
         Ok(())
     }
@@ -1483,7 +1489,7 @@ impl Host {
                     .filter(|name| name.chars().count() <= 128);
                 let name = want(key, "a clip name (text)", value, name)?;
                 if !name.is_empty() && !self.animate(node, AnimationAction::Play(name.clone())) {
-                    self.unknown_clip(node, &name);
+                    self.play_later(node, crate::animators::Play::new(name, 0.0));
                 }
                 return Ok(());
             }

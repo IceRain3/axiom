@@ -24,6 +24,9 @@ impl Particles {
                 "a scene can have at most {MAX_SYSTEMS} particle systems"
             )));
         }
+        if self.is_empty() {
+            return Ok(());
+        }
         let nodes = project.nodes_by_id();
         for (id, settings) in &self.components {
             if !nodes.contains_key(id) {

@@ -4,6 +4,7 @@
 use crate::clipboard::{ObjectClip, PasteTarget};
 use crate::components::Name;
 use crate::{Prefab, Project};
+use axiom_assets::cache::SharedFiles;
 use axiom_core::{Error, Result};
 use axiom_game::growth::{
     Change, Changed, Content, Kind, Part, Progress, Supplier, Wanted, IDS_PER_BUILD,
@@ -28,6 +29,10 @@ pub(crate) struct Parts {
     held: Mutex<BTreeMap<String, Vec<Arc<axiom_assets::Asset>>>>,
     /// A project with nothing in it, to begin parts with.
     empty: OnceLock<Project>,
+    /// Prefabs that were read, while their files stay as they were.
+    prefabs: SharedFiles<Prefab>,
+    /// The last ones of them, to have them again.
+    read: Mutex<BTreeMap<String, Arc<Prefab>>>,
 }
 
 impl Parts {
@@ -39,6 +44,8 @@ impl Parts {
             asleep: Default::default(),
             held: Default::default(),
             empty: OnceLock::new(),
+            prefabs: Default::default(),
+            read: Default::default(),
         }
     }
 
@@ -144,9 +151,23 @@ impl Parts {
         Ok(Some(spec))
     }
 
+    /// A prefab, read once: a wave of instances takes several builds.
+    fn prefab(&self, path: &str) -> Result<Arc<Prefab>> {
+        let file = Prefab::file(&self.root, path)?;
+        let load = || Ok((Prefab::load(&self.root, path)?, Vec::new()));
+        let prefab = self.prefabs.get(&file, load)?;
+        let read = self.read.lock();
+        let mut read = read.unwrap_or_else(PoisonError::into_inner);
+        if read.len() >= 64 {
+            read.clear();
+        }
+        read.insert(path.to_owned(), prefab.clone());
+        Ok(prefab)
+    }
+
     fn clip(&self, wanted: &Wanted) -> Result<ObjectClip> {
         match wanted {
-            Wanted::Prefab(path) => Ok(Prefab::load(&self.root, path)?.clip),
+            Wanted::Prefab(path) => Ok(self.prefab(path)?.clip.clone()),
             Wanted::Empty => {
                 let mut one = self.empty()?;
                 one.scene.nodes.push(Node {
@@ -188,7 +209,18 @@ impl Supplier for Parts {
         first: u32,
         progress: &Progress,
     ) -> Result<Part> {
-        let clip = self.clip(wanted)?;
+        let read;
+        let made;
+        let clip = match wanted {
+            Wanted::Prefab(path) => {
+                read = self.prefab(path)?;
+                &read.clip
+            }
+            _ => {
+                made = self.clip(wanted)?;
+                &made
+            }
+        };
         progress.set(0.2);
         let most = (IDS_PER_BUILD as usize / clip.objects.len().max(1))
             .min(axiom_scene::MAX_NODES / clip.objects.len().max(1));
@@ -196,7 +228,7 @@ impl Supplier for Parts {
         project.high_id = first;
         let mut roots = Vec::new();
         for _ in 0..count.clamp(1, most.max(1)) {
-            let pasted = project.paste_objects(&clip, PasteTarget::Under(None))?;
+            let pasted = project.paste_objects(clip, PasteTarget::Under(None))?;
             roots.extend(pasted.first());
         }
         project.settle_extras();
@@ -207,7 +239,6 @@ impl Supplier for Parts {
             path: wanted.pool(),
             roots,
         });
-        project.validated_scene()?;
         let held = project.held_assets(&self.root)?;
         // More of what was built before is as valid as that was.
         let known = self.hold(wanted.pool(), held) && matches!(wanted, Wanted::Prefab(_));
@@ -656,7 +687,9 @@ impl Project {
             }
         }
         let stays = |id: &u32| !gone.contains(id);
-        gone.iter().for_each(|id| drop(self.empty_nodes.remove(id)));
+        for id in gone {
+            self.empty_nodes.remove(id);
+        }
         out(&mut self.extras, gone);
         out(&mut self.cameras.components, gone);
         out(&mut self.lights.components, gone);
@@ -674,7 +707,9 @@ impl Project {
         out(&mut self.animators.components, gone);
         out(&mut self.animators.legacy, gone);
         out(&mut self.prefabs, gone);
-        gone.iter().for_each(|id| drop(self.inactive.remove(id)));
+        for id in gone {
+            self.inactive.remove(id);
+        }
         out(&mut self.tags, gone);
         out(&mut self.scripts, gone);
         out(&mut self.surfaces.assignments, gone);

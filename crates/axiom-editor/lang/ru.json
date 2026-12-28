@@ -453,5 +453,14 @@
   "the {} shapes of the mesh take {} MiB on the graphics card of at most {}: use fewer of them or a simpler mesh": "{} форм меша занимают в видеопамяти {} МиБ, а можно не больше {}: уменьшите их число или упростите меш",
   "Malformed morph targets were skipped.": "Повреждённые формы (morph targets) пропущены.",
   "the shader {} does not compile on this graphics card, its materials are drawn without it: {}": "шейдер {} не собрался на этой видеокарте, его материалы рисуются без него: {}",
-  "the shader {} does not compile on this graphics card: {}": "шейдер {} не собрался на этой видеокарте: {}"
+  "the shader {} does not compile on this graphics card: {}": "шейдер {} не собрался на этой видеокарте: {}",
+  "the speed of a body is at most {} metres a second along an axis, not {}: for a bullet use ctx.raycast, or make the world smaller": "скорость тела не больше {} метров в секунду вдоль оси, а задано {}: для пули возьмите ctx.raycast или уменьшите мир",
+  "{} of a body is from {} to {}, not {}": "{} тела от {} до {}, а задано {}",
+  "a sphere is as large every way": "у шара все размеры одинаковы",
+  "a capsule is as wide as deep, and at least as high": "у капсулы ширина равна глубине, а высота не меньше",
+  "a body of triangles does not move; one of a convex mesh does": "тело из треугольников не двигается, двигается выпуклый меш",
+  "the collider has no mesh": "у коллайдера нет меша",
+  "a body that does not move has no speed": "у неподвижного тела нет скорости",
+  "play_animation: the Animator has no clip {} yet, {} is still being read; it plays as soon as it is there": "play_animation: клипа {} у аниматора ещё нет, {} читается; он заиграет, как только будет готов",
+  "a clip of {} changes {}, but there is no such object under it, or it lacks what the clip changes": "клип объекта {} меняет {}, но такого объекта под ним нет или в нём нет того, что меняет клип"
 }

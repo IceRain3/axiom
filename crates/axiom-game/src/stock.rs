@@ -13,6 +13,8 @@ pub(crate) struct Stock {
     awake: OnceLock<Arc<Vec<usize>>>,
     /// Some began or ceased to wait since [`Stock::take_changed`].
     changed: bool,
+    /// Another number whenever some did.
+    pub version: u64,
 }
 
 impl Stock {
@@ -29,6 +31,7 @@ impl Stock {
         self.places[index] = place;
         self.awake = OnceLock::new();
         self.changed = true;
+        self.version += 1;
     }
 }
 
@@ -68,6 +71,7 @@ impl Stage {
         }
         self.stock.awake = OnceLock::new();
         self.stock.changed = true;
+        self.stock.version += 1;
     }
 
     /// Find out anew who waits: the objects or the pools are others.
@@ -77,6 +81,7 @@ impl Stage {
             places: self.objects.iter().map(|object| object.matrix).collect(),
             awake: OnceLock::new(),
             changed: true,
+            version: self.stock.version + 1,
         };
         for pool in &self.pools {
             for instance in &pool.free {

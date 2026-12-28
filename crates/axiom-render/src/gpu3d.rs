@@ -275,6 +275,7 @@ struct GpuPicture {
 /// Keeps a picture on the card for meshes that come later
 /// ([`Renderer3d::hold_picture`]).
 pub struct HeldPicture {
+    key: (u64, bool),
     _picture: Arc<GpuPicture>,
 }
 
@@ -282,14 +283,136 @@ pub struct HeldPicture {
 #[derive(Default)]
 struct GpuPictures {
     known: HashMap<(u64, bool), Weak<GpuPicture>>,
-    /// Bytes written and not yet handed to the card.
-    waiting: usize,
-    halver: mips::Halver,
+    way: PictureWay,
     /// How materials look at them.
     sampler: Option<wgpu::Sampler>,
     quality: u32,
     /// Triangles that are here before their meshes, by the place of the asset.
     coming: Vec<(usize, Weak<Mutex<Option<GpuTriangles>>>)>,
+}
+
+/// The way of pictures to the card.
+#[derive(Default)]
+struct PictureWay {
+    /// Bytes written and not yet handed to the card.
+    waiting: usize,
+    halver: mips::Halver,
+}
+
+impl PictureWay {
+    /// Memory the way to the card may take.
+    const MOST_WAITING: usize = 64 << 20;
+
+    fn picture(
+        &mut self,
+        context: &GpuContext,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        picture: &Arc<Picture>,
+        colors: bool,
+    ) -> Result<Arc<GpuPicture>> {
+        let pixels = picture.pixels()?;
+        pixels.validate()?;
+        let fitted = &*context.fit(&pixels);
+        let size = wgpu::Extent3d {
+            width: fitted.width,
+            height: fitted.height,
+            depth_or_array_layers: 1,
+        };
+        let levels = if picture.is_file() {
+            mips::levels(fitted.width, fitted.height)
+        } else {
+            1
+        };
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Axiom material picture"),
+            size,
+            // Those that films are written into have one size.
+            mip_level_count: levels,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: if colors {
+                wgpu::TextureFormat::Rgba8UnormSrgb
+            } else {
+                wgpu::TextureFormat::Rgba8Unorm
+            },
+            usage: wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST
+                | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &fitted.rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(fitted.width * 4),
+                rows_per_image: Some(fitted.height),
+            },
+            size,
+        );
+        // Each picture waits in a copy of its own until the next work.
+        self.waiting += fitted.rgba.len();
+        let smaller = (levels > 1).then(|| self.halver.fill(device, &texture));
+        if smaller.is_some() || self.waiting > Self::MOST_WAITING {
+            self.waiting = 0;
+            queue.submit(smaller);
+            device.poll(wgpu::Maintain::Poll);
+        }
+        picture.release();
+        let known = Arc::new(GpuPicture {
+            texture,
+            size: [pixels.width, pixels.height],
+            file: picture.is_file().then(|| picture.clone()),
+            shared: false.into(),
+        });
+        Ok(known)
+    }
+}
+
+/// Gives pictures and meshes to the card from another thread, for a renderer
+/// that has them later ([`Renderer3d::adopt_picture`]).
+pub struct Uploader {
+    context: GpuContext,
+    way: PictureWay,
+    made: HashMap<(u64, bool), Arc<GpuPicture>>,
+}
+
+impl Uploader {
+    pub fn picture(&mut self, picture: &Arc<Picture>, colors: bool) -> Result<HeldPicture> {
+        let key = (picture.id(), colors);
+        let made = match self.made.get(&key) {
+            Some(made) => {
+                made.shared.store(true, Relaxed);
+                made.clone()
+            }
+            None => {
+                let context = &self.context;
+                let (device, queue) = (&context.device, &context.queue);
+                let made = self.way.picture(context, device, queue, picture, colors)?;
+                self.made.insert(key, made.clone());
+                made
+            }
+        };
+        Ok(HeldPicture {
+            key,
+            _picture: made,
+        })
+    }
+
+    /// Each time is for one mesh: meshes change their vertices on their own.
+    pub fn mesh(&self, asset: &Arc<Asset>) -> Result<HeldMesh> {
+        let triangles = GpuTriangles::new(&self.context.device, Some(asset))?;
+        Ok(HeldMesh {
+            _triangles: Arc::new(Mutex::new(Some(triangles))),
+            _asset: asset.clone(),
+        })
+    }
 }
 
 impl GpuPictures {
@@ -310,9 +433,6 @@ impl GpuPictures {
         })
     }
 
-    /// Memory the way to the card may take.
-    const MOST_WAITING: usize = 64 << 20;
-
     fn get(
         &mut self,
         gpu: &GpuSurface,
@@ -324,66 +444,9 @@ impl GpuPictures {
             known.shared.store(true, Relaxed);
             return Ok(known);
         }
-        let pixels = picture.pixels()?;
-        pixels.validate()?;
-        let fitted = &*gpu.context.fit(&pixels);
-        let size = wgpu::Extent3d {
-            width: fitted.width,
-            height: fitted.height,
-            depth_or_array_layers: 1,
-        };
-        let levels = if picture.is_file() {
-            mips::levels(fitted.width, fitted.height)
-        } else {
-            1
-        };
-        let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("Axiom material picture"),
-            size,
-            // Those that films are written into have one size.
-            mip_level_count: levels,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: if colors {
-                wgpu::TextureFormat::Rgba8UnormSrgb
-            } else {
-                wgpu::TextureFormat::Rgba8Unorm
-            },
-            usage: wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::COPY_DST
-                | wgpu::TextureUsages::RENDER_ATTACHMENT,
-            view_formats: &[],
-        });
-        gpu.queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            &fitted.rgba,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(fitted.width * 4),
-                rows_per_image: Some(fitted.height),
-            },
-            size,
-        );
-        // Each picture waits in a copy of its own until the next work.
-        self.waiting += fitted.rgba.len();
-        let smaller = (levels > 1).then(|| self.halver.fill(&gpu.device, &texture));
-        if smaller.is_some() || self.waiting > Self::MOST_WAITING {
-            self.waiting = 0;
-            gpu.queue.submit(smaller);
-            gpu.device.poll(wgpu::Maintain::Poll);
-        }
-        picture.release();
-        let known = Arc::new(GpuPicture {
-            texture,
-            size: [pixels.width, pixels.height],
-            file: picture.is_file().then(|| picture.clone()),
-            shared: false.into(),
-        });
+        let known = self
+            .way
+            .picture(&gpu.context, &gpu.device, &gpu.queue, picture, colors)?;
         self.known.retain(|_, known| known.strong_count() > 0);
         self.known.insert(key, Arc::downgrade(&known));
         Ok(known)
@@ -1489,8 +1552,12 @@ impl Renderer3d {
     /// there, also after [`Self::start_over`], as long as it is held.
     /// `colors` is false for normals and other numbers.
     pub fn hold_picture(&mut self, picture: &Arc<Picture>, colors: bool) -> Result<HeldPicture> {
+        let key = (picture.id(), colors);
         let picture = self.pictures.get(&self.gpu, picture, colors)?;
-        Ok(HeldPicture { _picture: picture })
+        Ok(HeldPicture {
+            key,
+            _picture: picture,
+        })
     }
 
     /// Give the card the triangles of an asset before the mesh that shows
@@ -1506,6 +1573,38 @@ impl Renderer3d {
             _triangles: triangles,
             _asset: asset.clone(),
         })
+    }
+
+    /// For another thread, to give the card what comes later.
+    pub fn uploader(&self) -> Uploader {
+        let known = self.pictures.known.iter();
+        Uploader {
+            context: self.gpu.context.clone(),
+            way: PictureWay::default(),
+            // What is there need not be given again.
+            made: known
+                .filter_map(|(key, known)| Some((*key, known.upgrade()?)))
+                .collect(),
+        }
+    }
+
+    /// Meshes find a picture of an [`Uploader`] as long as it is held.
+    pub fn adopt_picture(&mut self, held: &HeldPicture) {
+        let known = &mut self.pictures.known;
+        if known
+            .get(&held.key)
+            .is_none_or(|own| own.strong_count() == 0)
+        {
+            known.insert(held.key, Arc::downgrade(&held._picture));
+        }
+    }
+
+    /// The same for the triangles of a mesh.
+    pub fn adopt_mesh(&mut self, held: &HeldMesh) {
+        let coming = &mut self.pictures.coming;
+        coming.retain(|(_, held)| held.strong_count() > 0);
+        let place = Arc::as_ptr(&held._asset) as usize;
+        coming.push((place, Arc::downgrade(&held._triangles)));
     }
 
     /// Forget the scene, for another one in the same window: its meshes,
@@ -3047,6 +3146,60 @@ mod tests {
             failed.flatten().collect()
         });
         assert!(failed.is_empty(), "{failed:#?}");
+    }
+
+    /// Pictures and meshes another thread gave the card are what a mesh takes
+    /// that comes later: nothing is given twice.
+    #[test]
+    fn another_thread_gives_the_card_what_comes_later() {
+        let Ok(context) = pollster::block_on(GpuContext::headless()) else {
+            eprintln!("no GPU adapter; skipped");
+            return;
+        };
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let mut renderer = pollster::block_on(Renderer3d::offscreen(&context, format)).unwrap();
+        let mut asset = axiom_assets::builtin::Primitive::Cube.asset().unwrap();
+        let red = Texture {
+            width: 2,
+            height: 2,
+            rgba: [255, 0, 0, 255].repeat(4),
+        };
+        asset.texture = Arc::new(Picture::from(red));
+        let asset = Arc::new(asset);
+        let mut uploader = renderer.uploader();
+        let given = asset.clone();
+        let (picture, again, mesh) = std::thread::spawn(move || {
+            let picture = uploader.picture(&given.texture, true).unwrap();
+            let again = uploader.picture(&given.texture, true).unwrap();
+            (picture, again, uploader.mesh(&given).unwrap())
+        })
+        .join()
+        .unwrap();
+        assert!(Arc::ptr_eq(&picture._picture, &again._picture), "once");
+        renderer.adopt_picture(&picture);
+        renderer.adopt_mesh(&mesh);
+        let handle = renderer.upload_asset_maps(&asset, [None, None]).unwrap();
+        let made = renderer.meshes.get(handle).unwrap();
+        assert!(Arc::ptr_eq(&made.base, &picture._picture));
+        assert!(mesh._triangles.lock().unwrap().is_none(), "taken");
+        let cube = [Instance3d {
+            model: Mat4::IDENTITY.to_cols_array_2d(),
+            color: [1.0; 4],
+            values: [0.0; 4],
+            glow: [0.0; 4],
+        }];
+        let camera = Camera3d {
+            eye: [0.0, 0.0, 4.0],
+            target: [0.0; 3],
+            ..Default::default()
+        };
+        let mut target = None;
+        renderer
+            .render_to(&mut target, [32, 32], &[(handle, &cube)], &camera)
+            .unwrap();
+        let pixels = context.read_pixels(target.unwrap().texture());
+        let middle = &pixels[(16 * 32 + 16) * 4..][..3];
+        assert!(middle[0] > middle[1] * 2, "{middle:?}");
     }
 
     /// What a shader drops is not there, and one the card cannot compile

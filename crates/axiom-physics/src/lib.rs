@@ -484,35 +484,53 @@ impl Body3d {
 
     pub fn validate(&self) -> Result<()> {
         self.collision.validate()?;
-        if self
-            .position
+        let within = |what: &str, values: &[f32], low: f32, high: f32| match values
             .iter()
-            .any(|v| !(-MAX_POSITION..=MAX_POSITION).contains(v))
-            || self
-                .velocity
-                .iter()
-                .any(|v| !(-MAX_SPEED..=MAX_SPEED).contains(v))
-            || self
-                .half_extents
-                .iter()
-                .any(|v| !(0.005..=500.0).contains(v))
-            || (self.shape == ColliderShape::Sphere
-                && self.half_extents != [self.half_extents[0]; 3])
-            || (self.shape == ColliderShape::Capsule
-                && (self.half_extents[2] != self.half_extents[0]
-                    || self.half_extents[1] < self.half_extents[0]))
-            || (shapes::is_mesh(self.shape) && self.inverse_mass != 0.0)
-            || ((shapes::is_mesh(self.shape) || self.shape == ColliderShape::Convex)
-                && self.mesh == 0)
-            || self.locks > 63
-            || !(0.0..=100.0).contains(&self.angular_damping)
-            || !(0.0..=1000.0).contains(&self.inverse_mass)
-            || !(0.0..=1.0).contains(&self.restitution)
-            || (self.inverse_mass == 0.0 && self.velocity != [0.0; 3])
-            || !(-10.0..=10.0).contains(&self.gravity_scale)
-            || !(0.0..=100.0).contains(&self.damping)
+            .find(|value| !(low..=high).contains(*value))
         {
-            return Err(Error("invalid body3d parameters".into()));
+            Some(value) => Err(Error(format!(
+                "{what} of a body is from {low} to {high}, not {value}"
+            ))),
+            None => Ok(()),
+        };
+        if let Some(speed) = self
+            .velocity
+            .iter()
+            .find(|v| !(-MAX_SPEED..=MAX_SPEED).contains(*v))
+        {
+            return Err(Error(format!(
+                "the speed of a body is at most {MAX_SPEED} metres a second along an axis, not {speed}: for a bullet use ctx.raycast, or make the world smaller"
+            )));
+        }
+        within("the place", &self.position, -MAX_POSITION, MAX_POSITION)?;
+        within("half the size", &self.half_extents, 0.005, 500.0)?;
+        within("angular_damping", &[self.angular_damping], 0.0, 100.0)?;
+        within("the inverse mass", &[self.inverse_mass], 0.0, 1000.0)?;
+        within("bounciness", &[self.restitution], 0.0, 1.0)?;
+        within("gravity_scale", &[self.gravity_scale], -10.0, 10.0)?;
+        within("damping", &[self.damping], 0.0, 100.0)?;
+        let half = self.half_extents;
+        if self.shape == ColliderShape::Sphere && half != [half[0]; 3] {
+            return Err(Error("a sphere is as large every way".into()));
+        }
+        if self.shape == ColliderShape::Capsule && (half[2] != half[0] || half[1] < half[0]) {
+            return Err(Error(
+                "a capsule is as wide as deep, and at least as high".into(),
+            ));
+        }
+        if shapes::is_mesh(self.shape) && self.inverse_mass != 0.0 {
+            return Err(Error(
+                "a body of triangles does not move; one of a convex mesh does".into(),
+            ));
+        }
+        if (shapes::is_mesh(self.shape) || self.shape == ColliderShape::Convex) && self.mesh == 0 {
+            return Err(Error("the collider has no mesh".into()));
+        }
+        if self.locks > 63 {
+            return Err(Error("unknown locks of a body".into()));
+        }
+        if self.inverse_mass == 0.0 && self.velocity != [0.0; 3] {
+            return Err(Error("a body that does not move has no speed".into()));
         }
         if self.weight.is_some_and(|weight| {
             let numbers = weight.centre.iter().chain(&weight.inverse);
@@ -879,6 +897,31 @@ mod tests {
         let id = world.spawn("box".into(), [0.0; 2], [0.0; 2]).unwrap();
         world.insert_component(id, BODY_COMPONENT, body).unwrap();
         id
+    }
+
+    #[test]
+    fn what_a_body_cannot_be_is_told_with_the_limit() {
+        let body = || Body3d::rotating_box([0.0; 3], [0.5; 3]);
+        let told = |change: &dyn Fn(&mut Body3d)| {
+            let mut body = body();
+            change(&mut body);
+            body.validate().unwrap_err().0
+        };
+        body().validate().unwrap();
+        let fast = told(&|body| body.velocity = [0.0, 300.0, 0.0]);
+        assert!(
+            fast.contains("at most 200") && fast.contains("not 300"),
+            "{fast}"
+        );
+        assert!(told(&|body| body.velocity[1] = f32::NAN).contains("not NaN"));
+        let far = told(&|body| body.position[2] = 3e6);
+        assert!(far.contains("1000000") && far.contains("3000000"), "{far}");
+        assert!(told(&|body| body.half_extents[0] = 0.001).contains("0.005 to 500, not 0.001"));
+        assert!(
+            told(&|body| body.restitution = 2.0).contains("bounciness of a body is from 0 to 1")
+        );
+        assert!(told(&|body| body.damping = -1.0).contains("not -1"));
+        assert!(told(&|body| body.shape = ColliderShape::Convex).contains("no mesh"));
     }
 
     #[test]

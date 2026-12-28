@@ -540,6 +540,14 @@ pub type SceneReady = Box<dyn FnOnce() -> Result<DesktopGame> + Send>;
 /// its own while the game goes on.
 pub type SceneLoader = Arc<dyn Fn(&str) -> Result<SceneReady> + Send + Sync>;
 
+/// What the Audio Sources of a scene are made of.
+#[cfg(feature = "device-audio")]
+pub struct SceneSounds {
+    pub paths: Vec<String>,
+    pub sources: Vec<crate::audio::SceneSource>,
+    pub listener: crate::audio::SceneListener,
+}
+
 /// A scene on its way.
 struct Coming {
     name: String,
@@ -551,16 +559,16 @@ struct Coming {
 
 struct Arrived {
     game: DesktopGame,
-    missing: Vec<(Arc<Picture>, bool)>,
-    held: Vec<axiom_render::gpu3d::HeldPicture>,
-    /// The same of the meshes.
-    missing_meshes: Vec<Arc<Asset>>,
-    held_meshes: Vec<axiom_render::gpu3d::HeldMesh>,
+    /// Its pictures and meshes, once the card has them: another thread gives
+    /// them to it, while this scene goes on. The card's interface is closed
+    /// as long as a frame is being shown, and would keep a tick waiting.
+    given: Option<std::sync::mpsc::Receiver<Result<Given>>>,
 }
 
-/// How long a frame may give the card pictures and meshes of the scene to
-/// come.
-const GIVEN_A_FRAME: Duration = Duration::from_millis(4);
+type Given = (
+    Vec<axiom_render::gpu3d::HeldPicture>,
+    Vec<axiom_render::gpu3d::HeldMesh>,
+);
 
 /// A scene that is read and started, with its meshes and pictures decoded:
 /// all that needs neither the window nor the graphics card.
@@ -666,6 +674,9 @@ pub struct DesktopGame {
     audio_synced: Option<(u64, u64)>,
     #[cfg(feature = "device-audio")]
     scene_audio: Option<crate::audio::DeviceSceneAudio>,
+    /// What this scene sounds like, for the device of the one before.
+    #[cfg(feature = "device-audio")]
+    sounds: Option<SceneSounds>,
 }
 
 /// How long a game goes on without a picture.
@@ -869,6 +880,8 @@ impl DesktopGame {
             audio_synced: None,
             #[cfg(feature = "device-audio")]
             scene_audio: None,
+            #[cfg(feature = "device-audio")]
+            sounds: None,
         }
     }
 
@@ -1063,6 +1076,15 @@ impl DesktopGame {
     }
 
     /// Play the scene's Audio Sources (listener: the rendered camera).
+    #[cfg(feature = "device-audio")]
+    /// The sound of a scene that comes after another one: it goes on with the
+    /// device that is open.
+    #[cfg(feature = "device-audio")]
+    pub fn with_sounds(mut self, sounds: SceneSounds) -> Self {
+        self.sounds = Some(sounds);
+        self
+    }
+
     #[cfg(feature = "device-audio")]
     pub fn with_scene_audio(mut self, audio: crate::audio::DeviceSceneAudio) -> Self {
         self.scene_audio = Some(audio);
@@ -1564,40 +1586,63 @@ impl DesktopGame {
                 }
             };
             let game = ready()?;
-            let missing = game.batches.values().flat_map(Batch::pictures).collect();
-            // Copies take the triangles of the batch they are like, if the
-            // card can share them.
-            let shares = self.renderer.as_ref().is_some_and(Renderer3d::can_skin);
-            let whole = |batch: &&Batch| !(shares && batch.like.is_some());
-            let meshes = game.batches.values().filter(whole);
-            let missing_meshes = meshes.filter_map(|batch| batch.asset.clone()).collect();
-            coming.here = Some(Box::new(Arrived {
-                game,
-                missing,
-                held: Vec::new(),
-                missing_meshes,
-                held_meshes: Vec::new(),
-            }));
+            let given = match &self.renderer {
+                Some(renderer) => Some(Self::give(&game, renderer)?),
+                None => None,
+            };
+            coming.here = Some(Box::new(Arrived { game, given }));
         }
         let here = coming.here.as_mut().expect("the scene is here");
-        if let Some(renderer) = &mut self.renderer {
-            let since = Instant::now();
-            while let Some((picture, colors)) = here.missing.pop() {
-                here.held.push(renderer.hold_picture(&picture, colors)?);
-                if since.elapsed() > GIVEN_A_FRAME {
-                    return Ok(false);
-                }
+        // Held until the scene has them.
+        let given = match here.given.as_ref().map(|given| given.try_recv()) {
+            None => None,
+            Some(Ok(given)) => Some(given?),
+            Some(Err(TryRecvError::Empty)) => return Ok(false),
+            Some(Err(TryRecvError::Disconnected)) => {
+                return Err(Error("the pictures could not be given to the card".into()))
             }
-            while let Some(asset) = here.missing_meshes.pop() {
-                here.held_meshes.push(renderer.hold_mesh(&asset)?);
-                if since.elapsed() > GIVEN_A_FRAME {
-                    return Ok(false);
-                }
-            }
+        };
+        if let (Some(renderer), Some((pictures, meshes))) = (&mut self.renderer, &given) {
+            pictures
+                .iter()
+                .for_each(|picture| renderer.adopt_picture(picture));
+            meshes.iter().for_each(|mesh| renderer.adopt_mesh(mesh));
         }
         let here = coming.here.take().expect("the scene is here");
         self.enter_scene(here.game)?;
         Ok(true)
+    }
+
+    /// Have a thread give the card what a scene needs.
+    fn give(
+        game: &DesktopGame,
+        renderer: &Renderer3d,
+    ) -> Result<std::sync::mpsc::Receiver<Result<Given>>> {
+        let pictures: Vec<_> = game.batches.values().flat_map(Batch::pictures).collect();
+        // Copies take the triangles of the batch they are like, if the card
+        // can share them.
+        let shares = renderer.can_skin();
+        let whole = |batch: &&Batch| !(shares && batch.like.is_some());
+        let meshes = game.batches.values().filter(whole);
+        let meshes: Vec<_> = meshes.filter_map(|batch| batch.asset.clone()).collect();
+        let mut uploader = renderer.uploader();
+        let (tell, given) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("axiom-upload".into())
+            .spawn(move || {
+                let mut give = || -> Result<Given> {
+                    let pictures = pictures.iter();
+                    let pictures =
+                        pictures.map(|(picture, colors)| uploader.picture(picture, *colors));
+                    let pictures = pictures.collect::<Result<_>>()?;
+                    let meshes = meshes.iter().map(|mesh| uploader.mesh(mesh));
+                    Ok((pictures, meshes.collect::<Result<_>>()?))
+                };
+                // Nobody listens when the game has ended.
+                let _ = tell.send(give());
+            })
+            .map_err(|error| Error(format!("the pictures need a thread: {error}")))?;
+        Ok(given)
     }
 
     /// Continue with another scene in the same window.
@@ -1622,6 +1667,30 @@ impl DesktopGame {
         #[cfg(feature = "gamepad")]
         {
             next.focused = self.focused;
+            // To look for gamepads anew would stop the frames.
+            if next.gamepads.is_none() {
+                next.gamepads = self.gamepads.take();
+            }
+        }
+        #[cfg(feature = "device-audio")]
+        if let Some(sounds) = next.sounds.take() {
+            let SceneSounds {
+                paths,
+                sources,
+                listener,
+            } = sounds;
+            let open = self.scene_audio.take().filter(|audio| !audio.failed());
+            let audio = match open {
+                Some(open) => open.go_on_unread(&next.root, &paths, sources, listener),
+                None => crate::audio::DeviceSceneAudio::open_unread(
+                    &next.root, &paths, sources, listener,
+                ),
+            };
+            match audio {
+                Ok(audio) => next.scene_audio = Some(audio),
+                Err(_) if paths.is_empty() => {}
+                Err(error) => eprintln!("AXIOM: playing without sound: {error}"),
+            }
         }
         // The renderer goes on with its compiled shaders.
         if let Some(mut renderer) = self.renderer.take() {

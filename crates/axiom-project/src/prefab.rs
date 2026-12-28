@@ -40,7 +40,7 @@ pub fn check_prefab_path(path: &str) -> Result<&Path> {
 }
 
 impl Prefab {
-    fn file(root: &Path, path: &str) -> Result<PathBuf> {
+    pub(crate) fn file(root: &Path, path: &str) -> Result<PathBuf> {
         let relative = check_prefab_path(path)?;
         let root = root
             .canonicalize()

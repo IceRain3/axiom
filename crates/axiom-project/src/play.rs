@@ -27,7 +27,8 @@ fn default_count(objects: usize) -> usize {
     match objects {
         0..=2 => 64,
         3..=8 => 32,
-        _ => 16,
+        // A wave comes in one tick; very large ones take room.
+        _ => (3000 / objects).clamp(16, 32),
     }
 }
 

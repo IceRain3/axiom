@@ -97,7 +97,8 @@ impl Project {
         let mut solids = Vec::new();
         for (node, matrix) in scene.iter() {
             let owner = self.owner_of(node.id);
-            if skip.contains(&node.id) || skip.contains(&owner) || under_canvas(node.id) {
+            let drawn = !self.ui.canvases.is_empty() && under_canvas(node.id);
+            if skip.contains(&node.id) || skip.contains(&owner) || drawn {
                 continue;
             }
             // The colliders under a Rigidbody move with it.

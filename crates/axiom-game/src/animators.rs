@@ -821,10 +821,22 @@ impl Animator {
         values.map(find).collect()
     }
 
+    /// The last object on a path the Animator knows.
+    fn above(&self, path: &str) -> usize {
+        let mut path = path;
+        while let Some((up, _)) = path.rsplit_once('/') {
+            if let Some(node) = self.rig.find_loose(up) {
+                return node;
+            }
+            path = up;
+        }
+        0
+    }
+
     /// What clips say of objects besides their places: the value of each,
     /// and how much of it counts, 0 to 1.
-    fn values(&self) -> BTreeMap<(usize, ClipValue), ([f32; 4], f32)> {
-        type Values = BTreeMap<(usize, ClipValue), ([f32; 4], f32)>;
+    fn values(&self) -> BTreeMap<(Holder, ClipValue), ([f32; 4], f32)> {
+        type Values = BTreeMap<(Holder, ClipValue), ([f32; 4], f32)>;
         let mut all = Values::new();
         if self.values.iter().all(Vec::is_empty) {
             return all;
@@ -835,10 +847,17 @@ impl Animator {
             for &(clip, time, share) in parts.iter().filter(|(.., share)| *share > 0.0) {
                 let channels = self.clips[clip].clip().values.iter();
                 for (channel, node) in channels.zip(&self.values[clip]) {
-                    let Some(node) = node.filter(|node| mask.is_none_or(|mask| mask[*node])) else {
+                    // One that joined later is of the part of the body the
+                    // known object above it is of.
+                    let near = node.unwrap_or_else(|| self.above(&channel.path));
+                    if mask.is_some_and(|mask| !mask[near]) {
                         continue;
+                    }
+                    let holder = match node {
+                        Some(node) => Holder::Node(*node),
+                        None => Holder::Path(channel.path.clone()),
                     };
-                    let key = (node, channel.property.clone());
+                    let key = (holder, channel.property.clone());
                     let (sum, whole) = found.entry(key).or_default();
                     let value = channel.at(time);
                     sum.iter_mut()
@@ -1225,6 +1244,28 @@ fn rig_under(
     Ok((Rig::new(rig)?, nodes))
 }
 
+/// Whose value a clip changes: one of the objects the Animator began with, or
+/// the path of another.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Holder {
+    Node(usize),
+    Path(String),
+}
+
+/// What clips say of an object besides its place.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClipChange {
+    /// The object with the Animator.
+    pub animator: u32,
+    /// The object; else the path under the Animator's of one it did not know
+    /// when it began.
+    pub holder: std::result::Result<u32, String>,
+    pub value: ClipValue,
+    pub to: [f32; 4],
+    /// How much of it counts, 0 to 1.
+    pub share: f32,
+}
+
 /// The Animators of a scene, built once for a fixed hierarchy.
 #[derive(Default)]
 pub struct SceneAnimators {
@@ -1517,14 +1558,23 @@ impl SceneAnimators {
         self.advance_where(seconds, |_| true);
     }
 
-    /// What the clips say of objects now besides their places: the value and
-    /// how much of it counts.
-    pub fn clip_values(&self) -> Vec<(u32, ClipValue, [f32; 4], f32)> {
+    /// What the clips say of objects now besides their places.
+    pub fn clip_values(&self) -> Vec<ClipChange> {
         let mut all = Vec::new();
         for animator in &self.animators {
             let values = animator.values().into_iter();
-            all.extend(values.map(|((node, property), (value, share))| {
-                (animator.nodes[node], property, value, share)
+            all.extend(values.map(|((holder, value), (to, share))| {
+                let holder = match holder {
+                    Holder::Node(node) => Ok(animator.nodes[node]),
+                    Holder::Path(path) => Err(path),
+                };
+                ClipChange {
+                    animator: animator.root,
+                    holder,
+                    value,
+                    to,
+                    share,
+                }
             }));
         }
         all
