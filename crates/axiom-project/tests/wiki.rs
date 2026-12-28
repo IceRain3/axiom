@@ -274,7 +274,12 @@ fn fill_fields(project: &mut Project, source: &str) -> axiom_core::Result<()> {
 /// about that.
 fn animate(root: &Path, project: &mut Project, source: &str) -> axiom_core::Result<()> {
     let led = source.contains("set_animation(");
-    if !led && !source.contains("set_animation_layer") && !source.contains("animation_speed") {
+    let reaches = source.contains("set_ik(");
+    if !led
+        && !reaches
+        && !source.contains("set_animation_layer")
+        && !source.contains("animation_speed")
+    {
         return Ok(());
     }
     let spine = project.high_id + 1;
@@ -285,6 +290,26 @@ fn animate(root: &Path, project: &mut Project, source: &str) -> axiom_core::Resu
     project.scene.nodes.push(bone);
     project.empty_nodes.insert(spine);
     project.high_id = spine;
+    // A body with a head and an arm of each side.
+    let limbs = ["Arm", "ForeArm", "Hand"];
+    let sides = ["Left", "Right"].map(|side| limbs.map(|limb| format!("{side}{limb}")));
+    let chains = sides
+        .into_iter()
+        .map(Vec::from)
+        .chain([vec!["Head".into()]]);
+    for chain in chains.filter(|_| reaches) {
+        let mut parent = spine;
+        for (at, name) in chain.into_iter().enumerate() {
+            let mut bone = project.scene.nodes.last().unwrap().clone();
+            project.high_id += 1;
+            let side = if name.starts_with("Left") { 0.3 } else { -0.3 };
+            bone.transform.translation = [side, if at == 0 { 0.4 } else { 0.0 }, 0.0];
+            (bone.id, bone.parent, bone.name) = (project.high_id, Some(parent), name);
+            parent = bone.id;
+            project.empty_nodes.insert(bone.id);
+            project.scene.nodes.push(bone);
+        }
+    }
     let mut settings = axiom_project::AnimatorSettings::default();
     for name in ["Idle", "Run", "Reload", "Shoot"] {
         let clip = serde_json::json!({ "version": 1, "name": name, "duration": 1.0, "channels": [{

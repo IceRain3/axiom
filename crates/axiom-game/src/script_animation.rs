@@ -1,10 +1,13 @@
 //! What scripts do with Animators besides `play_animation(clip, seconds)`:
 //! layers over the main clip, clips added while the game runs, speed.
-use crate::animators::{AnimationAction, AnimatorLayer, Play, MAX_ANIMATION_SPEED, MAX_CLIP_BYTES};
+use crate::animators::{
+    AnimationAction, AnimatorLayer, Goal, Hold, Play, MAX_ANIMATION_SPEED, MAX_CLIP_BYTES,
+};
 use crate::jobs::Job;
 use crate::script_host::{lock, want, Cell, Host};
-use crate::script_math::{fail, number, Outcome};
+use crate::script_math::{fail, number, rotation, vector, Outcome};
 use axiom_animation::controller::ParameterKind;
+use axiom_animation::ik::Part;
 use axiom_animation::model::ModelClip;
 use rhai::{Array, Dynamic, Engine, ImmutableString, Map, INT};
 use std::collections::{BTreeMap, BTreeSet};
@@ -164,6 +167,60 @@ impl Host {
         };
         self.stage.animators.set_parameter(node, name, value);
         Ok(())
+    }
+
+    /// `ctx.set_ik("left_hand", #{ target: grip })`: where a part of the body
+    /// is until that is changed; `()` lets it go.
+    fn set_ik(&mut self, node: u32, name: &str, value: &Dynamic) -> Outcome<()> {
+        let Some(part) = Part::named(name) else {
+            let names = Part::NAMES.map(|(name, _)| name).join(", ");
+            return fail(format!("set_ik knows {names}, not {name}"));
+        };
+        let hold = if value.is_unit() {
+            None
+        } else {
+            Some(self.ik_goal(value)?)
+        };
+        let held = self.stage.animators.hold(node, part, hold);
+        held.or_else(|error| fail(format!("set_ik: {}", error.0)))
+    }
+
+    fn ik_goal(&self, value: &Dynamic) -> Outcome<Hold> {
+        let options = value.read_lock::<Map>();
+        let options = want("set_ik", "a map or ()", value, options.as_deref().cloned())?;
+        let (mut goal, mut turn, mut weight) = (None, None, 1.0);
+        for (key, value) in &options {
+            match key.as_str() {
+                "position" => {
+                    let place = vector(value).filter(|place| place.is_finite());
+                    goal = Some(Goal::At(want("position", "vec3", value, place)?));
+                }
+                "target" => {
+                    let id = want("target", "an object", value, value.as_int().ok())?;
+                    goal = Some(Goal::Object(self.at(id).map(|at| self.node(at))?));
+                }
+                "rotation" => {
+                    let found = rotation(value).filter(|turn| turn.is_finite());
+                    turn = Some(want(
+                        "rotation",
+                        "angles vec3(x, y, z) or a quat",
+                        value,
+                        found,
+                    )?);
+                }
+                "weight" => {
+                    let found = number(value).filter(|weight| (0.0..=1.0).contains(weight));
+                    weight = want("weight", "0..1", value, found)?;
+                }
+                other => {
+                    return fail(format!(
+                        "set_ik knows position, target, rotation and weight, not {other}"
+                    ))
+                }
+            }
+        }
+        let goal = goal.map_or_else(|| fail("set_ik needs a position or a target"), Ok)?;
+        Ok(Hold { goal, turn, weight })
     }
 
     /// Told once, like a clip there is none of.
@@ -422,6 +479,15 @@ pub(crate) fn register<T: crate::script_api::Target>(engine: &mut Engine, cell: 
                 ParameterKind::Integer => Dynamic::from(value as INT),
                 ParameterKind::Flag | ParameterKind::Trigger => Dynamic::from(value != 0.0),
             })
+        },
+    );
+    let shared = cell.clone();
+    engine.register_fn(
+        "set_ik",
+        move |target: &mut T, part: ImmutableString, hold: Dynamic| -> Outcome<()> {
+            let mut host = lock(&shared);
+            let node = host.at(target.node()).map(|at| host.node(at))?;
+            host.set_ik(node, &part, &hold)
         },
     );
     let shared = cell.clone();

@@ -664,3 +664,162 @@ fn a_character_is_stopped_by_walls_on_the_way_of_its_clip() {
     let hero = at(&game, 1);
     assert!((1.7..2.5).contains(&hero.z), "in front of the wall: {hero}");
 }
+
+/// A body of bones that looks along +Z; its left is +X.
+const BODY: &[Place] = &[
+    (1, "Hero", None, [3.0, 0.0, 1.0]),
+    (2, "Hips", Some(1), [0.0, 1.0, 0.0]),
+    (3, "Spine", Some(2), [0.0, 0.2, 0.0]),
+    (4, "Neck", Some(3), [0.0, 0.3, 0.0]),
+    (5, "Head", Some(4), [0.0, 0.1, 0.0]),
+    (6, "LeftArm", Some(3), [0.2, 0.25, 0.0]),
+    (7, "LeftForeArm", Some(6), [0.3, 0.0, 0.0]),
+    (8, "LeftHand", Some(7), [0.3, 0.0, 0.0]),
+    (9, "RightArm", Some(3), [-0.2, 0.25, 0.0]),
+    (10, "RightForeArm", Some(9), [-0.3, 0.0, 0.0]),
+    (11, "RightHand", Some(10), [-0.3, 0.0, 0.0]),
+    (12, "LeftUpLeg", Some(2), [0.1, 0.0, 0.0]),
+    (13, "LeftLeg", Some(12), [0.0, -0.5, 0.02]),
+    (14, "LeftFoot", Some(13), [0.0, -0.5, -0.02]),
+    (15, "RightUpLeg", Some(2), [-0.1, 0.0, 0.0]),
+    (16, "RightLeg", Some(15), [0.0, -0.5, 0.02]),
+    (17, "RightFoot", Some(16), [0.0, -0.5, -0.02]),
+    (18, "Gun", Some(11), [0.0, 0.0, 0.05]),
+    (19, "Grip", Some(18), [0.05, 0.05, 0.25]),
+    (20, "Ball", None, [3.5, 1.4, 1.4]),
+];
+
+fn body_game(code: &str) -> Game {
+    use glam::Quat;
+    // The spine sways all the time.
+    let mut sway = clip("Sway", 1.0, 0.0);
+    sway.channels[0] = Channel {
+        path: "Hips/Spine".into(),
+        property: Property::Rotation,
+        interpolation: Interpolation::Linear,
+        times: vec![0.0, 0.5, 1.0],
+        values: [0.0, 0.3, 0.0]
+            .map(|angle| Quat::from_rotation_z(angle).to_array())
+            .to_vec(),
+    };
+    let clips = BTreeMap::from([("s.aanim".to_owned(), Arc::new(sway))]);
+    let settings = AnimatorSettings {
+        clips: vec!["s.aanim".into()],
+        ..Default::default()
+    };
+    Game::with_setup(&scene(BODY), &Rules::physics_only(Vec::new()), |setup| {
+        setup.set_animators(&BTreeMap::from([(1, settings)]), &clips)?;
+        setup.set_behaviors(&[script(1, "Hero", code)])
+    })
+    .unwrap()
+}
+
+#[test]
+fn hands_and_feet_reach_over_the_clip() {
+    let code = r#"
+fn update(ctx) {
+    let ball = ctx.find("Ball");
+    if ctx.frame == 5 { ctx.set_ik("left_hand", #{ target: ball }); }
+    if ctx.frame == 5 { ctx.set_ik("right_foot", #{ position: ctx.position + vec3(-0.1, 0.2, 0.3) }); }
+    // The body walks, the ball flies.
+    ctx.position += vec3(0.002, 0, 0.001);
+    ball.position += vec3(0, 0.001, 0);
+    if ctx.frame == 60 { ctx.set_ik("left_hand", #{ target: ball, weight: 0.5 }); }
+    if ctx.frame == 90 { ctx.set_ik("left_hand", ()); }
+    if ctx.frame == 100 { ctx.set_ik("left_hand", #{ position: ctx.position + vec3(9, 1, 0) }); }
+}"#;
+    let mut game = body_game(code);
+    steps(&mut game, 4);
+    let apart = |game: &Game| at(game, 8).distance(at(game, 20));
+    assert!(apart(&game) > 0.2);
+    steps(&mut game, 2);
+    let foot = Vec3::new(3.0 - 0.1, 0.2, 1.0 + 0.3) + Vec3::new(0.008, 0.0, 0.004);
+    for _ in 0..50 {
+        assert!(apart(&game) < 1e-3, "{}", apart(&game));
+        assert!(
+            at(&game, 17).distance(foot) < 2e-3,
+            "{} {foot}",
+            at(&game, 17)
+        );
+        // The bones are as long as they were.
+        let (upper, lower, hand) = (at(&game, 6), at(&game, 7), at(&game, 8));
+        assert!((upper.distance(lower) - 0.3).abs() < 1e-3);
+        assert!((lower.distance(hand) - 0.3).abs() < 1e-3);
+        steps(&mut game, 1);
+    }
+    steps(&mut game, 10);
+    let half = apart(&game);
+    assert!((0.05..0.4).contains(&half), "half way: {half}");
+    steps(&mut game, 30);
+    assert!(apart(&game) > 0.2, "let go: {}", apart(&game));
+    // Out of reach the arm is stretched towards it.
+    steps(&mut game, 10);
+    let long = at(&game, 6).distance(at(&game, 8));
+    assert!((0.59..0.601).contains(&long), "{long}");
+}
+
+#[test]
+fn a_hand_holds_a_gun_in_the_other_one_and_a_head_looks() {
+    let code = r#"
+fn update(ctx) {
+    ctx.set_ik("left_hand", #{ target: ctx.find("Grip") });
+    ctx.set_ik("right_hand", #{ position: ctx.position + vec3(-0.1, 1.4, 0.15), rotation: vec3(0, 0, 0) });
+    let to = if ctx.frame < 30 { vec3(3, 1.6, 9) } else if ctx.frame < 60 { vec3(9, 1.6, 1) } else { vec3(3, 1.6, -9) };
+    ctx.set_ik("head", #{ position: to });
+}"#;
+    let mut game = body_game(code);
+    let look = |game: &Game| {
+        let head = game.node_world(5).unwrap();
+        head.transform_vector3(Vec3::Z).normalize()
+    };
+    steps(&mut game, 20);
+    let wanted = Vec3::new(2.9, 1.4, 1.15);
+    assert!(at(&game, 11).distance(wanted) < 2e-3, "{}", at(&game, 11));
+    assert!(at(&game, 8).distance(at(&game, 19)) < 2e-3);
+    let gun = game
+        .node_world(11)
+        .unwrap()
+        .to_scale_rotation_translation()
+        .1;
+    assert!(gun.angle_between(glam::Quat::IDENTITY) < 0.01);
+    assert!(look(&game).z > 0.99, "{}", look(&game));
+    steps(&mut game, 25);
+    // To its left, as far as a neck goes.
+    let left = look(&game);
+    assert!(left.x > 0.95 && left.z > 0.1, "{left}");
+    steps(&mut game, 30);
+    // What is behind it does not see.
+    assert!(look(&game).z > 0.1, "{}", look(&game));
+}
+
+#[test]
+fn what_cannot_be_held_is_refused() {
+    for (call, told) in [
+        (
+            "ctx.set_ik(\"tail\", #{ position: vec3() })",
+            "knows left_hand",
+        ),
+        (
+            "ctx.set_ik(\"head\", #{ weight: 1.0 })",
+            "a position or a target",
+        ),
+        (
+            "ctx.set_ik(\"head\", #{ position: vec3(), weight: 2 })",
+            "0..1",
+        ),
+        ("ctx.set_ik(\"head\", #{ place: vec3() })", "not place"),
+        ("ctx.set_ik(\"head\", 5)", "a map or ()"),
+    ] {
+        let mut game = body_game(&format!("fn update(ctx) {{ {call}; }}"));
+        let error = game.step(Input::default()).unwrap_err().0;
+        assert!(error.contains(told), "{call}: {error}");
+    }
+    let code = "fn update(ctx) { ctx.set_ik(\"left_hand\", #{ position: vec3() }); }";
+    let mut game = animated(
+        vec![clip("Idle", 1.0, 0.0)],
+        AnimatorSettings::default(),
+        code,
+    );
+    let error = game.step(Input::default()).unwrap_err().0;
+    assert!(error.contains("avatar"), "{error}");
+}

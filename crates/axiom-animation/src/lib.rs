@@ -9,6 +9,7 @@ pub mod edit;
 #[cfg(feature = "gltf-skin")]
 pub mod gltf_skin;
 pub mod humanoid;
+pub mod ik;
 pub mod model;
 pub mod root_motion;
 mod runtime;

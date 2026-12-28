@@ -6,6 +6,7 @@ use super::*;
 use crate::project_commands::is_imported_clip;
 use axiom_animation::avatar::Avatar;
 use axiom_animation::edit::{self, Anchor, Change};
+use axiom_animation::ik::Body;
 use axiom_animation::model::{BoundClip, ClipEvent, ModelClip, Pose, Property, Rig};
 use axiom_project::AnimatorSettings;
 use glam::{Mat4, Quat, Vec3};
@@ -121,38 +122,6 @@ pub struct AnimationView {
 
 fn closed() -> Error {
     Error("no clip is open in the Animation window".into())
-}
-
-/// The arms and legs of a rig, by its avatar or the names of its bones.
-fn limbs(rig: &Rig, avatar: Option<&Avatar>) -> Vec<[usize; 3]> {
-    let named;
-    let parts = match avatar {
-        Some(avatar) => &avatar.parts,
-        None => {
-            named = Avatar::of(edit::skeleton(rig));
-            &named.parts
-        }
-    };
-    let of = |part: String| rig.find_loose(parts.get(&part)?);
-    let under = |node: usize, of: usize| {
-        let up = |node: &usize| rig.nodes()[*node].parent;
-        std::iter::successors(up(&node), up).any(|node| node == of)
-    };
-    let mut found = Vec::new();
-    for side in ["L", "R"] {
-        for limb in [
-            ["upper_arm", "lower_arm", "hand"],
-            ["upper_leg", "lower_leg", "foot"],
-        ] {
-            let [upper, lower, end] = limb.map(|part| of(format!("{side}.{part}")));
-            if let (Some(upper), Some(lower), Some(end)) = (upper, lower, end) {
-                if under(lower, upper) && under(end, lower) {
-                    found.push([upper, lower, end]);
-                }
-            }
-        }
-    }
-    found
 }
 
 fn turned(a: Quat, b: Quat) -> bool {
@@ -363,7 +332,7 @@ impl ProjectSession {
                     axiom_game::animators::rig(&self.project.scene, editor.root, &others)?;
                 Stage {
                     revision: self.revision,
-                    limbs: limbs(&rig, avatar.as_deref()),
+                    limbs: Body::of(&rig, avatar.as_deref()).limbs().collect(),
                     bound: BoundClip::bind_avatar(clip.clone(), &rig, avatar.as_deref()),
                     pose: Pose::new(&rig),
                     avatar,

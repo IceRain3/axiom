@@ -71,6 +71,44 @@ Usually a script moves the object and the clip walks on the spot. When the clip 
 
 It is off by default.
 
+## Hands, feet and the look: IK
+
+`set_ik` puts a hand or a foot at a place over any clip; the elbow and the knee bend by themselves. A head turns to a place, but not farther than a neck lets it.
+
+```rust
+fn start(ctx) {
+    ctx.state.grip = ctx.child("Gun/Grip");                      // an empty object on the handguard
+}
+
+fn update(ctx) {
+    let grip = ctx.state.grip;
+    if grip != -1 { ctx.set_ik("left_hand", #{ target: grip }); }  // holds it wherever the gun goes
+    let enemy = ctx.find("Enemy");
+    if enemy != -1 { ctx.set_ik("head", #{ target: enemy, weight: 0.8 }); }
+    if ctx.key_down("R") { ctx.set_ik("left_hand", ()); }        // let go while reloading
+}
+```
+
+- `target` is an object, the hand follows it by itself; `position` is a place in the world. `rotation` says how the hand is turned; without it that stays as in the clip.
+- `weight` is 0 to 1: change it little by little, so that the hand does not jump.
+- What was set stays until you change it or let go.
+- The bones come from the [[avatar|Avatar]] or by their names. Farther than the arm is long the hand does not reach, the arm stretches out towards the place.
+
+Feet on stairs while the character stands: a ray down from each foot, and the foot is put on what it finds.
+
+```rust
+fn late_update(ctx) {
+    for side in ["left_foot", "right_foot"] {
+        let foot = ctx.child(if side == "left_foot" { "Hips/LeftUpLeg/LeftLeg/LeftFoot" } else { "Hips/RightUpLeg/RightLeg/RightFoot" });
+        if foot == -1 { continue; }
+        let from = vec3(foot.position.x, ctx.position.y + 0.5, foot.position.z);
+        let hit = ctx.raycast(from, vec3(0, -1, 0), 1.0);
+        let stands = ctx.velocity.length < 0.2;
+        ctx.set_ik(side, if hit == () || !stands { () } else { #{ position: hit.point + vec3(0, 0.08, 0) } });
+    }
+}
+```
+
 ## Events on a frame: steps, a blow, a shell
 
 Put an event on the clip in the [[Animation window|Animation-Window]]: a name and, if you need one, a value. When the clip comes to it, `on_animation_event` is called in the scripts on the object of the Animator and on every object above it:

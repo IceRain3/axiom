@@ -2035,6 +2035,7 @@ impl Game {
             self.tick(direction, input, dt)?;
             self.stage.devices.consume();
         }
+        self.stage.aim_animators();
         self.stage.remember();
         Ok(())
     }

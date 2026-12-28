@@ -1072,6 +1072,23 @@ impl Stage {
         });
     }
 
+    /// Bring hands, feet and heads that are held somewhere there, now that
+    /// everything has moved.
+    pub fn aim_animators(&mut self) {
+        if !self.animators.holds() {
+            return;
+        }
+        self.release();
+        let mut animators = std::mem::take(&mut self.animators);
+        animators.aim(&|node| {
+            let index = self.index.get(&node).copied();
+            let index = index.filter(|index| self.alive(*index))?;
+            Some(self.world_of(index))
+        });
+        self.animators = animators;
+        self.refresh_animated();
+    }
+
     /// The transform of an undriven object relative to its parent.
     pub fn local_of(&self, index: usize) -> Mat4 {
         let object = &self.objects[index];

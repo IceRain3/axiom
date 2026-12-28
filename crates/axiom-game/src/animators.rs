@@ -6,13 +6,14 @@
 use crate::animator_machine::{Machine, MachineView};
 use axiom_animation::avatar::Avatar;
 use axiom_animation::controller::{Controller, ParameterKind};
+use axiom_animation::ik::{Body, Part, Place, Reach};
 use axiom_animation::model::{
     events_on, BoundClip, Clock, ModelClip, Pose, Property, Rig, RigNode, Wrap,
 };
 use axiom_animation::root_motion::{RootMotion, Way};
 use axiom_core::{Error, Result};
 use axiom_scene::Document;
-use glam::Mat4;
+use glam::{Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -297,6 +298,24 @@ pub struct AnimatorStatus {
     pub missing: usize,
     /// The clip was made for another humanoid and is retargeted.
     pub retargeted: bool,
+}
+
+/// Where a hand, a foot or the look of a head is to go.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Goal {
+    /// A place in the world.
+    At(Vec3),
+    /// An object, wherever it goes.
+    Object(u32),
+}
+
+/// What a part of a body is held at until that is changed.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Hold {
+    pub goal: Goal,
+    /// In the world; None: as the clip has it.
+    pub turn: Option<Quat>,
+    pub weight: f32,
 }
 
 /// An event of a clip an Animator has passed.
@@ -674,11 +693,21 @@ struct Animator {
     ways: Option<Ways>,
     /// Where they took it since it was asked for.
     gone: Way,
+    /// What scripts hold its hands, feet and look at.
+    holds: BTreeMap<Part, Hold>,
+    /// The same as of the last tick, seen from its object.
+    reaches: Vec<Reach>,
+    /// Found when something is held first.
+    body: Option<Body>,
+    /// The pose with that.
+    reached: Pose,
 }
 
 impl Animator {
     fn restart(&mut self) {
         self.speed = self.settings.speed;
+        self.holds.clear();
+        self.reaches.clear();
         // Layers scripts made or changed are those of the start again.
         let same = self.layers.len() == self.settings.layers.len()
             && self
@@ -741,16 +770,74 @@ impl Animator {
                 self.mixed.overlay(rig, pose, moves, amount);
             }
         }
+        self.reach();
+    }
+
+    /// The pose without what is held.
+    fn posed(&self) -> &Pose {
+        match self.layers.iter().any(Layer::shown) {
+            true => &self.mixed,
+            false => &self.base.pose,
+        }
+    }
+
+    fn reach(&mut self) {
+        let Some(body) = self.body.as_ref().filter(|_| !self.reaches.is_empty()) else {
+            return;
+        };
+        let mut pose = std::mem::take(&mut self.reached);
+        pose.copy_from(self.posed());
+        for reach in &self.reaches {
+            body.reach(&self.rig, &mut pose, reach);
+        }
+        self.reached = pose;
+    }
+
+    /// Look where the goals are now, by the places of the objects.
+    fn aim(&mut self, world: &dyn Fn(u32) -> Option<Mat4>) {
+        if self.holds.is_empty() && self.reaches.is_empty() {
+            return;
+        }
+        let Some(root) = world(self.root) else {
+            return;
+        };
+        let to_root = root.inverse();
+        if !to_root.is_finite() {
+            return;
+        }
+        let turned = root.to_scale_rotation_translation().1.inverse();
+        let holds = self.holds.iter().filter_map(|(part, hold)| {
+            let place = match hold.goal {
+                Goal::At(place) => Place::At(to_root.transform_point3(place)),
+                Goal::Object(node) => match self.nodes.iter().position(|own| *own == node) {
+                    Some(own) => Place::Node(own),
+                    None => Place::At(to_root.transform_point3(world(node)?.w_axis.truncate())),
+                },
+            };
+            Some(Reach {
+                part: *part,
+                place,
+                turn: hold.turn.map(|turn| turned * turn),
+                weight: hold.weight,
+            })
+        });
+        let mut reaches: Vec<Reach> = holds.collect();
+        // What hangs on another hand comes after that hand.
+        reaches.sort_by_key(|reach| matches!(reach.place, Place::Node(_)));
+        if reaches != self.reaches {
+            self.reaches = reaches;
+            self.changed = true;
+            self.reach();
+        }
     }
 
     /// The local matrix of a rig node, when something moves it.
     fn local(&self, rig: usize) -> Option<Mat4> {
-        let mut layers = self.layers.iter().filter(|layer| layer.shown()).peekable();
-        let pose = match layers.peek() {
-            Some(_) => &self.mixed,
-            None => &self.base.pose,
-        };
-        let moves = self.led || self.base.current.is_some() || layers.any(|layer| layer.moves[rig]);
+        let mut layers = self.layers.iter().filter(|layer| layer.shown());
+        let held = !self.reaches.is_empty();
+        let pose = if held { &self.reached } else { self.posed() };
+        let moves =
+            held || self.led || self.base.current.is_some() || layers.any(|layer| layer.moves[rig]);
         pose.local(rig).filter(|_| moves)
     }
 
@@ -765,7 +852,10 @@ impl Animator {
     }
 
     fn plays(&self) -> bool {
-        self.led || self.base.current.is_some() || self.layers.iter().any(Layer::shown)
+        self.led
+            || !self.reaches.is_empty()
+            || self.base.current.is_some()
+            || self.layers.iter().any(Layer::shown)
     }
 
     fn advance(&mut self, seconds: f32) {
@@ -1179,6 +1269,7 @@ impl SceneAnimators {
                 lookup.insert(node, (number, rig_index));
             }
             let base = Track::new(&rig);
+            let reached = base.pose.clone();
             let mut animator = Animator {
                 root,
                 nodes,
@@ -1198,6 +1289,10 @@ impl SceneAnimators {
                 passed: Vec::new(),
                 ways: None,
                 gone: Way::default(),
+                holds: BTreeMap::new(),
+                reaches: Vec::new(),
+                body: None,
+                reached,
             };
             animator.ways = settings
                 .root_motion
@@ -1514,6 +1609,38 @@ impl SceneAnimators {
         let owner = self.owner(node);
         let machine = owner.and_then(|owner| self.animators[owner].machine.as_mut());
         machine.is_some_and(|machine| machine.set(name, value))
+    }
+
+    /// Hold a part of the body of `node` somewhere, or let it go (None).
+    pub fn hold(&mut self, node: u32, part: Part, hold: Option<Hold>) -> Result<()> {
+        let animator = self.of(node)?;
+        let Some(hold) = hold else {
+            animator.holds.remove(&part);
+            return Ok(());
+        };
+        let (rig, avatar) = (&animator.rig, animator.avatar.as_deref());
+        let body = animator.body.get_or_insert_with(|| Body::of(rig, avatar));
+        if !body.has(part) {
+            let mut names = Part::NAMES.iter();
+            let name = names.find(|(_, own)| *own == part).map_or("", |own| own.0);
+            return Err(Error(format!(
+                "the bones of {name} were not found: name them in the avatar of the model"
+            )));
+        }
+        animator.holds.insert(part, hold);
+        Ok(())
+    }
+
+    /// Bring what is held to where its goals are now.
+    pub(crate) fn aim(&mut self, world: &dyn Fn(u32) -> Option<Mat4>) {
+        self.animators
+            .iter_mut()
+            .for_each(|animator| animator.aim(world));
+    }
+
+    pub(crate) fn holds(&self) -> bool {
+        let mut all = self.animators.iter();
+        all.any(|animator| !animator.holds.is_empty() || !animator.reaches.is_empty())
     }
 
     /// What the controller of `node` does, for its window.

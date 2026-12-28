@@ -1058,7 +1058,7 @@ impl BoundClip {
 }
 
 /// Local transforms and root-relative matrices of a rig.
-#[derive(Debug, Clone)]
+#[derive(Default, Debug, Clone)]
 pub struct Pose {
     translation: Vec<Vec3>,
     rotation: Vec<Quat>,
@@ -1116,7 +1116,7 @@ impl Pose {
     }
 
     /// Root-relative matrices of the local transforms.
-    fn place(&mut self, rig: &Rig) {
+    pub(crate) fn place(&mut self, rig: &Rig) {
         // The root's own transform is the scene's; the rig is root-relative.
         self.matrices[0] = Mat4::IDENTITY;
         for (index, node) in rig.nodes.iter().enumerate().skip(1) {
@@ -1127,6 +1127,14 @@ impl Pose {
             );
             let parent = self.matrices[node.parent.unwrap_or(0)];
             self.matrices[index] = parent * local;
+        }
+    }
+
+    /// Another local rotation of a node; [`Self::place`] works out where that
+    /// puts everything.
+    pub(crate) fn turn(&mut self, node: usize, turn: Quat) {
+        if turn.is_finite() {
+            self.rotation[node] = turn.normalize();
         }
     }
 
@@ -1282,7 +1290,8 @@ impl Pose {
             let ankle = self.matrices[leg.lower].transform_point3(leg.ankle);
             let moved = at(&self.source_matrices, leg.source_foot) - leg.rest[1];
             let goal = leg.rest[0] + moved * ratio;
-            let Some([first, second]) = crate::edit::bend([hip, knee, ankle], goal) else {
+            let Some([first, second]) = crate::edit::bend([hip, knee, ankle], goal, Vec3::ZERO)
+            else {
                 continue;
             };
             // Turn the thigh, the shin, and the foot back to where it looks.

@@ -437,5 +437,9 @@
   "a parameter needs a name": "параметру нужно имя",
   "the Animator has no controller: choose one or make a new one": "у аниматора нет контроллера: выберите или создайте",
   "no controller is open in the Animator window": "в окне «Аниматор» не открыт контроллер",
-  "the animator controller has {} bytes of at most {}: split it into several": "контроллер аниматора занимает {} байт, можно не больше {}: разделите его на несколько"
+  "the animator controller has {} bytes of at most {}: split it into several": "контроллер аниматора занимает {} байт, можно не больше {}: разделите его на несколько",
+  "set_ik: the bones of {} were not found: name them in the avatar of the model": "set_ik: кости для {} не найдены: назовите их в аватаре модели",
+  "set_ik knows {}, not {}": "set_ik знает {}, а не {}",
+  "set_ik needs a position or a target": "set_ik нужны position или target",
+  "set_ik: the object has no Animator": "set_ik: у объекта нет аниматора"
 }

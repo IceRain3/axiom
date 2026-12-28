@@ -79,6 +79,7 @@
 | `add_animation("Weapons/Reload.aanim")` | добавить аниматору клип из файла. Читается в фоне; `true`, когда клип есть |
 | `set_animation("speed", 2.0)`, `animation_value("speed")` | задать и прочитать параметр [[графа состояний\|Граф-состояний]] |
 | `ctx.animation` | что играет аниматор: `clip`, `state` (состояние графа или `()`), `time`, `duration`, `playing`, `fading` (идёт переход); `()` — аниматора нет |
+| `set_ik("left_hand", #{ target: grip })` | держать кисть или ступню в точке, голову — взглядом на неё: `position` или `target`, `rotation`, `weight` 0…1; `()` — отпустить. Части: `left_hand`, `right_hand`, `left_foot`, `right_foot`, `head` |
 | `on_animation_event(ctx, event)` | функция скрипта: клип дошёл до события. `event`: `name`, `value`, `clip`, `time`, `layer`, `object` |
 | `ctx.animation_speed` | скорость аниматора со всеми слоями, −10…10; читается и меняется |
 | `ctx.play_video`, `ctx.pause_video`, `ctx.stop_video` | видеоплеер. Видео на плоскости камеры видно от запуска до `stop_video`, на паузе и в конце стоит последний кадр; у выключенного объекта его нет |

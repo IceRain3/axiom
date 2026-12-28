@@ -219,8 +219,9 @@ pub fn key_times(clip: &ModelClip) -> Vec<f32> {
 
 /// How two bones turn so that their end comes to `goal`, as far as they
 /// reach: the turns of the upper and of the lower one in the space the places
-/// are in. The joint between them stays on its side.
-pub fn bend([upper, joint, end]: [Vec3; 3], goal: Vec3) -> Option<[Quat; 2]> {
+/// are in. The joint between them stays on its side; that of a straight limb
+/// goes towards `pole`.
+pub fn bend([upper, joint, end]: [Vec3; 3], goal: Vec3, pole: Vec3) -> Option<[Quat; 2]> {
     let line = (goal - upper).try_normalize()?;
     let (first, second) = (upper.distance(joint), joint.distance(end));
     if first < 1e-6 || second < 1e-6 || !goal.is_finite() {
@@ -235,9 +236,13 @@ pub fn bend([upper, joint, end]: [Vec3; 3], goal: Vec3) -> Option<[Quat; 2]> {
         None => Quat::IDENTITY,
     };
     let side = swing * (joint - upper);
-    let side = (side - line * side.dot(line))
-        .try_normalize()
-        .unwrap_or_else(|| line.any_orthonormal_vector());
+    let across = |way: Vec3| way - line * way.dot(line);
+    // What is left of a straight limb is only rounding.
+    let least = if pole == Vec3::ZERO { 1e-5 } else { 1e-3 };
+    let straight = across(side).length() < first * least;
+    let side = if straight { across(pole) } else { across(side) };
+    let side = Some(side).filter(|side| side.length() > 1e-6);
+    let side = side.map_or_else(|| line.any_orthonormal_vector(), Vec3::normalize);
     let along = (first * first + reach * reach - second * second) / (2.0 * reach);
     let out = (first * first - along * along).max(0.0).sqrt();
     let bent = upper + line * along + side * out;
@@ -253,13 +258,24 @@ pub fn bend([upper, joint, end]: [Vec3; 3], goal: Vec3) -> Option<[Quat; 2]> {
 /// one before) that bring the end to `goal`, a matrix from the root of the
 /// rig, and turn it like that.
 pub fn reach(rig: &Rig, pose: &Pose, limb: [usize; 3], goal: Mat4) -> Option<[Quat; 3]> {
+    reach_by(rig, pose, limb, goal, Vec3::ZERO)
+}
+
+/// [`reach`], with a way for the joint of a straight limb to go.
+pub fn reach_by(
+    rig: &Rig,
+    pose: &Pose,
+    limb: [usize; 3],
+    goal: Mat4,
+    pole: Vec3,
+) -> Option<[Quat; 3]> {
     let matrices = pose.matrices();
     let place = |bone: usize| matrices[bone].w_axis.truncate();
     let turned = |bone: usize| matrices[bone].to_scale_rotation_translation().1;
     let above = |bone: usize| turned(rig.nodes()[bone].parent.unwrap_or(0));
     let [upper, lower, end] = limb;
     let (_, look, to) = goal.to_scale_rotation_translation();
-    let [first, second] = bend(limb.map(place), to)?;
+    let [first, second] = bend(limb.map(place), to, pole)?;
     let turns = [
         above(upper).inverse() * first * turned(upper),
         (first * above(lower)).inverse() * second * turned(lower),
