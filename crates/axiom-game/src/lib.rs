@@ -4989,6 +4989,7 @@ mod tests {
                 }],
                 skeleton: Vec::new(),
                 avatar: None,
+                ..Default::default()
             })
         };
         let clips = BTreeMap::from([

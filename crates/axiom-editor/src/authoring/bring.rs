@@ -223,7 +223,7 @@ impl Copying<'_> {
             self.out.placed.push(prefab);
             return;
         }
-        match models::convert(self.root, model, None) {
+        match models::convert(self.root, model, Default::default()) {
             Ok(imported) => {
                 self.out.placed.push(imported.prefab.clone());
                 self.out.models.push(imported);

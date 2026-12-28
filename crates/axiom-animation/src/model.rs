@@ -56,12 +56,16 @@ pub struct Channel {
     pub values: Vec<[f32; 4]>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModelClip {
     pub version: u32,
     pub name: String,
     pub duration: f32,
+    /// Whether it repeats, unless it is played otherwise. None: as the
+    /// Animator that plays it is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub looping: Option<bool>,
     pub channels: Vec<Channel>,
     /// Rest pose of the model the clip was made for (parents first), used
     /// to retarget it onto other skeletons. Empty in hand-written clips.
@@ -1731,6 +1735,7 @@ mod tests {
             ],
             skeleton: Vec::new(),
             avatar: None,
+            ..Default::default()
         }
     }
 
@@ -1882,6 +1887,7 @@ mod tests {
             ],
             skeleton,
             avatar: None,
+            ..Default::default()
         };
         let mut nodes = vec![RigNode {
             name: "Hero".into(),

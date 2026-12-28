@@ -293,6 +293,12 @@ struct Track {
 
 type Clips = [Arc<BoundClip>];
 
+/// Whether a clip repeats: as it is set, else as who plays it is.
+fn repeats(clips: &Clips, clip: Option<usize>, player: bool) -> bool {
+    let clip = clip.and_then(|index| clips.get(index));
+    clip.and_then(|clip| clip.clip().looping).unwrap_or(player)
+}
+
 impl Track {
     fn new(rig: &Rig) -> Self {
         let pose = Pose::new(rig);
@@ -313,7 +319,7 @@ impl Track {
         }
     }
 
-    fn begin(&mut self, clip: Option<usize>, settings: &AnimatorSettings) {
+    fn begin(&mut self, clip: Option<usize>, settings: &AnimatorSettings, clips: &Clips) {
         self.fade = None;
         self.current = clip;
         self.ended = false;
@@ -321,7 +327,7 @@ impl Track {
         self.clock = Clock {
             time: 0.0,
             speed: settings.speed,
-            looping: settings.looping,
+            looping: repeats(clips, clip, settings.looping),
             playing: clip.is_some(),
             wrap: settings.wrap,
         };
@@ -437,9 +443,9 @@ impl Layer {
         }
     }
 
-    fn restart(&mut self, animator: &AnimatorSettings) {
-        self.track.begin(self.settings.clip, animator);
-        self.track.clock.looping = self.settings.looping;
+    fn restart(&mut self, animator: &AnimatorSettings, clips: &Clips) {
+        self.track.begin(self.settings.clip, animator, clips);
+        self.track.clock.looping = repeats(clips, self.settings.clip, self.settings.looping);
         self.track.clock.wrap = Wrap::Default;
         self.share = if self.settings.clip.is_some() {
             1.0
@@ -562,9 +568,10 @@ impl Animator {
     fn begin(&mut self) {
         let first = self.settings.clip.min(self.clips.len().saturating_sub(1));
         let plays = self.settings.play_on_start && !self.clips.is_empty();
-        self.base.begin(plays.then_some(first), &self.settings);
+        self.base
+            .begin(plays.then_some(first), &self.settings, &self.clips);
         for layer in &mut self.layers {
-            layer.restart(&self.settings);
+            layer.restart(&self.settings, &self.clips);
         }
         self.evaluate();
     }
@@ -622,6 +629,7 @@ impl Animator {
 
     fn play(&mut self, index: usize, restart: bool, fade: f32) {
         if self.base.play(index, restart, fade, &self.clips) {
+            self.base.clock.looping = repeats(&self.clips, Some(index), self.settings.looping);
             self.evaluate();
         }
     }
@@ -667,7 +675,9 @@ impl Animator {
         track.rate = speed;
         let clock = &mut track.clock;
         clock.speed = self.speed * speed;
-        let looping = play.looping.unwrap_or(looping);
+        let looping = play
+            .looping
+            .unwrap_or_else(|| repeats(&self.clips, Some(index), looping));
         // One that has ended and is to repeat now goes on.
         track.ended &= !looping;
         let begins = track.play(index, play.restart, within, &self.clips);
@@ -1299,7 +1309,18 @@ impl SceneAnimators {
                 }
             };
             for place in places {
-                animator.clips[place] = bound.clone();
+                let before = std::mem::replace(&mut animator.clips[place], bound.clone());
+                if before.clip().looping == clip.looping {
+                    continue;
+                }
+                let layers = animator.layers.iter_mut();
+                let layers = layers.map(|layer| (&mut layer.track, layer.settings.looping));
+                let base = (&mut animator.base, animator.settings.looping);
+                for (track, looping) in layers.chain([base]) {
+                    if track.current == Some(place) {
+                        track.clock.looping = clip.looping.unwrap_or(looping);
+                    }
+                }
             }
             animator.evaluate();
         }
@@ -1507,6 +1528,7 @@ mod tests {
                 }],
                 skeleton: Vec::new(),
                 avatar: None,
+                ..Default::default()
             })
         };
         BTreeMap::from([
@@ -1742,6 +1764,7 @@ mod tests {
                 channels: channels.collect(),
                 skeleton: Vec::new(),
                 avatar: None,
+                ..Default::default()
             })
         };
         let (hips, arm) = ("Armature/Hips", "Armature/Hips/Arm");
@@ -2001,6 +2024,7 @@ mod tests {
             }],
             skeleton: skeleton.clone(),
             avatar: None,
+            ..Default::default()
         });
         let start = |avatar: Option<&str>, known: bool| {
             let settings = AnimatorSettings {

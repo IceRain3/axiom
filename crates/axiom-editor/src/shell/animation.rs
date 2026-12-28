@@ -736,6 +736,15 @@ impl ProjectSession {
         self.one_step(|session| session.change_clip(&path, clip))
     }
 
+    /// Whether the open clip repeats; None: as the Animator is set.
+    pub fn set_animation_looping(&mut self, looping: Option<bool>) -> Result<()> {
+        let editor = self.animation.as_ref().ok_or_else(closed)?;
+        let path = editor.clip.clone();
+        let mut clip = (*self.clip(&path).map_err(Error)?).clone();
+        clip.looping = looping;
+        self.one_step(|session| session.change_clip(&path, clip))
+    }
+
     /// Take over another state of a clip, with a step to undo it.
     fn change_clip(&mut self, path: &str, clip: ModelClip) -> Result<()> {
         clip.validate()?;
@@ -988,6 +997,7 @@ impl ProjectSession {
             channels: Vec::new(),
             skeleton,
             avatar: None,
+            ..Default::default()
         };
         clip.validate()?;
         self.write_new_clip(&path, &clip)?;
@@ -1104,6 +1114,7 @@ impl ProjectSession {
             "clip_name": clip.name,
             "time": editor.time,
             "duration": clip.duration,
+            "looping": clip.looping,
             "rate": editor.rate,
             "playing": editor.playing,
             "recording": editor.recording,
@@ -1248,6 +1259,7 @@ mod tests {
                 channels: Vec::new(),
                 skeleton: edit::skeleton(&rig),
                 avatar: None,
+                ..Default::default()
             };
             for node in 1..rig.len() {
                 let path = rig.path(node);
@@ -1455,7 +1467,10 @@ mod tests {
         assert_eq!(count(&session), all - 1 + 2 + 67);
         session.set_animation_length(1.0).unwrap();
         assert_eq!(count(&session), all - 1);
-        for _ in 0..7 {
+        session.set_animation_looping(Some(false)).unwrap();
+        assert_eq!(session.animation_context()["looping"], false);
+        assert_eq!(json_of(&session, 0).looping, Some(false));
+        for _ in 0..8 {
             assert!(session.undo().unwrap());
         }
         assert_eq!(json_of(&session, 0), before);

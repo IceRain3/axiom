@@ -1480,5 +1480,9 @@
  "⟳ Перезапустить": "⟳ Restart",
  "🌐 Мировые оси": "🌐 Global",
  "🔍  Поиск: куб, свет, камера…": "🔍  Search: cube, light, camera…",
- "🔍 Поиск": "🔍 Search"
+ "🔍 Поиск": "🔍 Search",
+  "Как у аниматора": "As the Animator",
+  "Повтор клипов": "Clips repeat",
+  "Играет ли клип по кругу, если скрипт не сказал иначе": "Whether the clip plays round and round, unless a script says otherwise",
+  "Да": "Yes"
 }

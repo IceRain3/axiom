@@ -553,6 +553,12 @@ fn panel(context: &Value, fingers: bool) -> Ui {
     }
 }
 
+/// Whether the clips of a model repeat.
+const CLIPS: [(&str, &str); 3] = [
+    ("animator", "Как у аниматора"),
+    ("repeat", "Да"),
+    ("once", "Нет"),
+];
 const NORMALS: [(&str, &str); 2] = [("file", "Из файла"), ("computed", "Рассчитать")];
 
 /// The import settings of a model.
@@ -569,6 +575,8 @@ fn import_rows(import: &Value, imported: bool) -> Vec<Ui> {
     let current = NORMALS.iter().find(|(key, _)| settings["normals"] == *key);
     let current = current.map_or(NORMALS[0].1, |(_, label)| label);
     let options = NORMALS.map(|(_, label)| label.to_owned());
+    let clips = CLIPS.iter().find(|(key, _)| settings["clips"] == *key);
+    let clips = clips.map_or(CLIPS[0].1, |(_, label)| label);
     let mut rows = vec![
         Ui::property(
             "Масштаб",
@@ -585,6 +593,15 @@ fn import_rows(import: &Value, imported: bool) -> Vec<Ui> {
         ),
         toggle("Коллайдер меша", "mesh_collider"),
         toggle("Анимации", "animations"),
+        Ui::property(
+            "Повтор клипов",
+            [Ui::select(
+                "",
+                clips,
+                CLIPS.map(|(_, label)| label.to_owned()),
+                "import_set/clips",
+            )],
+        ),
         toggle("Материалы", "materials"),
     ];
     if let Some(error) = import["error"].as_str() {
@@ -680,6 +697,11 @@ impl AssetSection {
                     "normals" => {
                         let known = NORMALS.iter().find(|(_, label)| event.value == *label);
                         let known = known.ok_or_else(|| PluginError::invalid("unknown normals"))?;
+                        json!(known.0)
+                    }
+                    "clips" => {
+                        let known = CLIPS.iter().find(|(_, label)| event.value == *label);
+                        let known = known.ok_or_else(|| PluginError::invalid("unknown choice"))?;
                         json!(known.0)
                     }
                     "scale" | "mesh_collider" | "animations" | "materials" => event.value.clone(),
@@ -851,7 +873,7 @@ mod tests {
         let context = json!({"path": "Models/duck.glb", "kind": "model",
             "model_file": {"prefab": "Models/duck.aprefab", "imported": true},
             "import": {"pending": true, "settings": {"scale": 1.0, "normals": "file",
-                "mesh_collider": false, "animations": true, "materials": true}}});
+                "mesh_collider": false, "animations": true, "clips": "animator", "materials": true}}});
         let mut plugin = AssetSection::default();
         let text = show(&mut plugin, context.clone());
         assert!(text.contains("Масштаб") && text.contains("Переимпортировать"));

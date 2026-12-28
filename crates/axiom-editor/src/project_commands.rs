@@ -1503,7 +1503,7 @@ fn animation_window_commands(context: &mut PluginContext) -> Result<()> {
     use crate::shell::{AnimationView, KeyAction, KeyPlace};
     context.read_command(
         "animation_window",
-        "What the Animation window shows: {open, in_game, selected, selected_name, near: the Animator of the selection {id, name, clips} or null}; with an open clip also {id (the Animator's object), name, clips [{path, name, error, changed}], clip, clip_name, time, duration, rate, playing, recording, whole, ik, all_bones, also, changed (not saved), imported (an import of the model makes the file anew), foreign (of another skeleton: save a copy to edit it), moved (objects it moves), times (of all keys), rows [{id, name, times}] (of the selected bones, or all), ends [{id, name, held {id, name} or null}] (hands and feet)}.",
+        "What the Animation window shows: {open, in_game, selected, selected_name, near: the Animator of the selection {id, name, clips} or null}; with an open clip also {id (the Animator's object), name, clips [{path, name, error, changed}], clip, clip_name, time, duration, looping (null: as the Animator is set), rate, playing, recording, whole, ik, all_bones, also, changed (not saved), imported (an import of the model makes the file anew), foreign (of another skeleton: save a copy to edit it), moved (objects it moves), times (of all keys), rows [{id, name, times}] (of the selected bones, or all), ends [{id, name, held {id, name} or null}] (hands and feet)}.",
         json!({"type":"object","additionalProperties":false}),
         json!({"type":"object"}),
         |services, _| Ok(session(services)?.animation_context()),
@@ -1580,6 +1580,22 @@ fn animation_window_commands(context: &mut PluginContext) -> Result<()> {
             }
             let Length { duration } = parse(input)?;
             session_mut(services)?.set_animation_length(duration)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "set_animation_looping",
+        "Whether the open clip repeats: looping true, false, or null: as the Animator that plays it is set. play_animation(…, #{ looping: … }) goes before it. Undoable.",
+        json!({"type":"object","properties":{"looping":{"type":["boolean","null"]}},"required":["looping"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Looping {
+                looping: Option<bool>,
+            }
+            let Looping { looping } = parse(input)?;
+            session_mut(services)?.set_animation_looping(looping)?;
             Ok(Value::Null)
         },
     )?;
@@ -4047,7 +4063,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
     )?;
     context.command(
         "set_import_settings",
-        "Keep import settings for a model, in <file>.aimport beside it: settings {scale (times its size, 0.0001 to 10000), normals file|computed (smooth, with edges over 60 degrees), mesh_collider (on every object with a mesh without bones), animations, materials}; the ones left out are the usual. They are used by the next import: call reimport_model for a model that was imported already. project_session.asset shows them as import {settings, pending}.",
+        "Keep import settings for a model, in <file>.aimport beside it: settings {scale (times its size, 0.0001 to 10000), normals file|computed (smooth, with edges over 60 degrees), mesh_collider (on every object with a mesh without bones), animations, clips animator|repeat|once (whether the clips repeat; animator: as the Animator is set, or as it was chosen for a clip), materials}; the ones left out are the usual. They are used by the next import: call reimport_model for a model that was imported already. project_session.asset shows them as import {settings, pending}.",
         json!({"type":"object","properties":{"path":{"type":"string"},"settings":{"type":"object"}},"required":["path","settings"],"additionalProperties":false}),
         json!({"type":"null"}),
         |services, input| {

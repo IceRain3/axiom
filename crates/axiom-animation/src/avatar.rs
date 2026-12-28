@@ -413,6 +413,7 @@ mod tests {
             ],
             skeleton: bones.to_vec(),
             avatar: None,
+            ..Default::default()
         }
     }
 

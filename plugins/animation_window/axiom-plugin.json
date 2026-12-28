@@ -11,6 +11,7 @@
     "call:project_session.set_animation_view",
     "call:project_session.animation_keys",
     "call:project_session.set_animation_length",
+    "call:project_session.set_animation_looping",
     "call:project_session.pin_bone",
     "call:project_session.new_animation",
     "call:project_session.save_animation",

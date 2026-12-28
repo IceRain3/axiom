@@ -1045,6 +1045,7 @@ mod tests {
             }],
             skeleton: Vec::new(),
             avatar: None,
+            ..Default::default()
         });
         let settings = crate::animators::AnimatorSettings {
             clips: vec!["Bend.aanim".into()],

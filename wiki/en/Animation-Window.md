@@ -26,6 +26,8 @@ The scene shows the model on the chosen frame. The bones are drawn; a click on t
 
 The row All keys has the keys of all bones together: moving a key there moves the whole frame. Below are the rows of the selected bones, or, with **All bones** on, of every one. **Length** changes the duration; keys after the end are deleted.
 
+**Loop** says whether the clip plays round and round: Yes for walking, No for a death or a blow, As the Animator for what the Animator or the layer is set to, which all older clips do. `looping` in `play_animation` goes before it. Importing the model again keeps this.
+
 ## Changing the pose
 
 1. Turn **Record** on. Without it bones under the clip do not move, so that a pose does not get into the scene or the prefab by chance.

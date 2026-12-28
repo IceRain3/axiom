@@ -328,9 +328,11 @@ pub fn bake(rig: &Rig, clip: &BoundClip, rate: f32) -> ModelClip {
         version: crate::model::MODEL_CLIP_VERSION,
         name: clip.name().to_owned(),
         duration,
+        looping: clip.clip().looping,
         channels: Vec::new(),
         skeleton: skeleton(rig),
         avatar: None,
+        ..Default::default()
     };
     let driven: Vec<usize> = (1..rig.len()).filter(|node| clip.drives()[*node]).collect();
     let mut pose = Pose::new(rig);
@@ -429,6 +431,7 @@ mod tests {
             ],
             skeleton: Vec::new(),
             avatar: None,
+            ..Default::default()
         }
     }
 

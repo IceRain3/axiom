@@ -22,6 +22,18 @@ pub enum Normals {
     Computed,
 }
 
+/// Whether the clips of a model repeat.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClipLoop {
+    /// As the Animator that plays them is set, or as it was chosen for a clip
+    /// in the Animation window.
+    #[default]
+    Animator,
+    Repeat,
+    Once,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ImportOptions {
@@ -31,6 +43,7 @@ pub struct ImportOptions {
     /// A Mesh Collider on every object with a mesh without bones.
     pub mesh_collider: bool,
     pub animations: bool,
+    pub clips: ClipLoop,
     pub materials: bool,
 }
 
@@ -41,6 +54,7 @@ impl Default for ImportOptions {
             normals: Normals::File,
             mesh_collider: false,
             animations: true,
+            clips: ClipLoop::Animator,
             materials: true,
         }
     }
@@ -68,6 +82,13 @@ impl ImportOptions {
                 return Err(error(
                     "the file has only animations, and they are switched off in its import settings",
                 ));
+            }
+        }
+        if self.clips != ClipLoop::Animator {
+            for name in named(package, "anim-") {
+                let mut clip: Value = read(&package.files[&name])?;
+                clip["looping"] = (self.clips == ClipLoop::Repeat).into();
+                package.files.insert(name, write(&clip)?);
             }
         }
         if !self.materials {
@@ -399,6 +420,22 @@ mod tests {
             }
             let triangles = |package: &Package| package.report.triangles;
             assert_eq!(triangles(&usual), triangles(&large));
+        }
+    }
+
+    #[test]
+    fn clips_repeat_as_chosen() {
+        for (clips, wanted) in [
+            (ClipLoop::Animator, Value::Null),
+            (ClipLoop::Repeat, true.into()),
+            (ClipLoop::Once, false.into()),
+        ] {
+            let options = ImportOptions {
+                clips,
+                ..Default::default()
+            };
+            let package = converted("fbx/wave.fbx", options);
+            assert_eq!(json(&package, "anim-0.aanim")["looping"], wanted);
         }
     }
 

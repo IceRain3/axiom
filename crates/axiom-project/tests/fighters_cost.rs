@@ -155,6 +155,7 @@ fn files(root: &Path) {
             .collect(),
         skeleton: Vec::new(),
         avatar: None,
+        ..Default::default()
     };
     std::fs::write(root.join("Run.aanim"), clip.to_json().unwrap()).unwrap();
 }

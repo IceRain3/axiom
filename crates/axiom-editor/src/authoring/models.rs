@@ -5,7 +5,7 @@
 //! prefab (importing first when needed). Source files are never modified.
 use crate::shell::ProjectSession;
 use axiom_animation::avatar::{Avatar, AvatarKind, AVATAR_FILE};
-use axiom_animation::model::{ModelSkin, RestBone};
+use axiom_animation::model::{ModelClip, ModelSkin, RestBone};
 use axiom_assets::import_options::ImportOptions;
 use axiom_assets::Manifest;
 use axiom_core::{Error, Result};
@@ -63,7 +63,7 @@ pub fn reimport(session: &mut ProjectSession, path: &str) -> Result<Value> {
     let folder = prefab.trim_end_matches(".aprefab").to_owned();
     // Resolve inside the asset root before touching anything.
     crate::authoring::files::resolve(&root, path, false)?;
-    let before = read_avatar(&root, &folder);
+    let before = Kept::read(&root, &folder);
     let old = Old::read(session, &prefab, &folder);
     let backup = |name: &str| root.join(format!("{name}.reimport-backup"));
     let moved: Vec<&str> = [prefab.as_str(), folder.as_str()]
@@ -94,6 +94,50 @@ pub fn reimport(session: &mut ProjectSession, path: &str) -> Result<Value> {
         renew_placed(session, &prefab, old)?;
     }
     result
+}
+
+/// What was set in the files of a former import and is set in those of the
+/// next one too.
+#[derive(Default)]
+pub(crate) struct Kept {
+    avatar: Option<Avatar>,
+    /// By the name of the clip.
+    clips: BTreeMap<String, ModelClip>,
+}
+
+impl Kept {
+    fn read(root: &Path, folder: &str) -> Self {
+        let files = std::fs::read_dir(root.join(folder)).into_iter().flatten();
+        let clips = files.flatten().filter_map(|entry| {
+            let path = entry.path();
+            let clip = path.extension().is_some_and(|kind| kind == "aanim");
+            let mut clip = clip.then(|| ModelClip::load(&path).ok())??;
+            // Only what is set, not the keys.
+            clip.channels = Vec::new();
+            clip.skeleton = Vec::new();
+            Some((clip.name.clone(), clip))
+        });
+        Self {
+            avatar: read_avatar(root, folder),
+            clips: clips.collect(),
+        }
+    }
+
+    /// Set a new clip as the one of its name was.
+    fn give(&self, path: &Path) -> Result<()> {
+        if self.clips.is_empty() {
+            return Ok(());
+        }
+        let mut clip = ModelClip::load(path)?;
+        let Some(before) = self.clips.get(&clip.name) else {
+            return Ok(());
+        };
+        if clip.looping.is_some() || before.looping.is_none() {
+            return Ok(());
+        }
+        clip.looping = before.looping;
+        std::fs::write(path, clip.to_json()?).map_err(|error| Error(error.to_string()))
+    }
 }
 
 /// What an import had made before the next one.
@@ -249,15 +293,11 @@ pub fn prefab_path(path: &str) -> Option<String> {
 /// Convert `path` (a .gltf, .glb, .fbx or .obj under the asset root). Returns
 /// `{prefab, folder, nodes, meshes, triangles, warnings}`.
 pub fn import(session: &mut ProjectSession, path: &str) -> Result<Value> {
-    import_keeping(session, path, None)
+    import_keeping(session, path, Kept::default())
 }
 
 /// [`import`], with what was corrected in the avatar of a former one.
-fn import_keeping(
-    session: &mut ProjectSession,
-    path: &str,
-    before: Option<Avatar>,
-) -> Result<Value> {
+fn import_keeping(session: &mut ProjectSession, path: &str, before: Kept) -> Result<Value> {
     let root = session.root().to_path_buf();
     let imported = convert(&root, path, before);
     session.files_changed();
@@ -290,7 +330,7 @@ impl Imported {
 
 /// Convert a model of the asset root and write its folder and prefab. It
 /// needs no session, so that large ones are converted off the frame.
-pub(crate) fn convert(root: &Path, path: &str, before: Option<Avatar>) -> Result<Imported> {
+pub(crate) fn convert(root: &Path, path: &str, before: Kept) -> Result<Imported> {
     check_model(root, path)?;
     let source = crate::authoring::files::resolve(root, path, false)?;
     let prefab = prefab_path(path).ok_or_else(|| Error("bad model path".into()))?;
@@ -315,7 +355,7 @@ pub(crate) fn convert(root: &Path, path: &str, before: Option<Avatar>) -> Result
     settings.settings.apply(&mut package)?;
     package.write_new(&root.join(&folder))?;
     settings.applied = settings.settings;
-    let result = finish(root, &folder, &prefab, path, before.as_ref(), &settings)
+    let result = finish(root, &folder, &prefab, path, &before, &settings)
         .and_then(|counts| settings.save(root, path).map(|()| counts));
     if result.is_err() {
         let _ = std::fs::remove_dir_all(root.join(&folder));
@@ -362,7 +402,7 @@ fn finish(
     folder: &str,
     prefab: &str,
     source: &str,
-    before: Option<&Avatar>,
+    before: &Kept,
     settings: &ImportFile,
 ) -> Result<(usize, usize)> {
     let directory = root.join(folder);
@@ -378,6 +418,7 @@ fn finish(
             .and_then(|rest| rest.strip_suffix(".aanim"))
             .and_then(|number| number.parse::<usize>().ok())
         {
+            before.give(&entry.path())?;
             clips.push((number, prefixed(&name)));
             continue;
         }
@@ -429,7 +470,7 @@ fn finish(
         })
         .collect();
     if let Some(mut made) = avatar_of(root, &bones, !clips.is_empty())? {
-        if let Some(before) = before {
+        if let Some(before) = &before.avatar {
             made.keep(before);
         }
         let file = prefixed(AVATAR_FILE);
@@ -1067,8 +1108,15 @@ mod tests {
             };
             assert!(edit_avatar(&mut session, &bad).is_err(), "{path} {part}");
         }
-        // Another import keeps it; finding anew does not.
+        // Another import keeps it, and what was set for a clip; finding anew
+        // does not.
+        let clip_file = root.join("Models/a/anim-0.aanim");
+        let mut clip = ModelClip::load(&clip_file).unwrap();
+        (clip.looping, clip.duration) = (Some(false), 60.0);
+        std::fs::write(&clip_file, clip.to_json().unwrap()).unwrap();
         reimport(&mut session, "Models/a.gltf").unwrap();
+        let clip = ModelClip::load(&clip_file).unwrap();
+        assert!(clip.looping == Some(false) && clip.duration < 60.0);
         assert_eq!(avatar_context(&session, file), shown);
         let detect = AvatarEdit {
             detect: true,

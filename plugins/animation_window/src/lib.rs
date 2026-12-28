@@ -11,6 +11,19 @@ const CONTEXT: &str = "project_session.animation_window";
 const LINE: &str = "keys";
 const RATES: [&str; 4] = ["24", "30", "60", "120"];
 
+/// Whether a clip repeats.
+const LOOPS: [(Option<bool>, &str); 3] = [
+    (None, "Как у аниматора"),
+    (Some(true), "Да"),
+    (Some(false), "Нет"),
+];
+
+fn looping(value: &Value) -> &'static str {
+    let mut all = LOOPS.iter();
+    let known = all.find(|(looping, _)| *looping == value.as_bool());
+    known.map_or(LOOPS[0].1, |(_, label)| label)
+}
+
 #[derive(Default)]
 struct AnimationWindow {
     /// Object (that of the Animator: everything) and time.
@@ -157,6 +170,13 @@ impl AnimationWindow {
                 "length",
             ),
             Ui::select("", rate, RATES.map(str::to_owned), "rate"),
+            Ui::select(
+                "Повтор",
+                looping(&context["looping"]),
+                LOOPS.map(|(_, label)| label.to_owned()),
+                "looping",
+            )
+            .with_hint("Играет ли клип по кругу, если скрипт не сказал иначе"),
             Ui::button("Сохранить", "save").disabled(!changed),
             Ui::menu(
                 "Ещё",
@@ -315,6 +335,11 @@ impl AnimationWindow {
                 "set_animation_length",
                 json!({ "duration": expect()?.max(0.01) }),
             ),
+            "looping" => {
+                let known = LOOPS.iter().find(|(_, label)| event.value == *label);
+                let (looping, _) = known.ok_or_else(|| PluginError::invalid("unknown choice"))?;
+                call("set_animation_looping", json!({ "looping": looping }))
+            }
             "save" => call("save_animation", json!({})),
             "copy" => call("save_animation", json!({"copy": true, "replace": true})),
             "beside" => call("save_animation", json!({"copy": true, "replace": false})),
@@ -618,6 +643,15 @@ mod tests {
             "pin_bone",
             json!({"id": 8, "target": null}),
         );
+        for (label, looping) in [("Да", json!(true)), ("Как у аниматора", Value::Null)]
+        {
+            sends(
+                "looping",
+                json!(label),
+                "set_animation_looping",
+                json!({ "looping": looping }),
+            );
+        }
         let add = json!({"action": "add", "keys": [[7, 0.5]]});
         sends("add", Value::Null, "animation_keys", add);
         // Keys are picked, moved, copied and deleted.

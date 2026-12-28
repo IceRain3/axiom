@@ -21,6 +21,7 @@ pub(crate) fn clip(name: &str, seconds: f32, far: f32) -> ModelClip {
         }],
         skeleton: Vec::new(),
         avatar: None,
+        ..Default::default()
     }
 }
 
@@ -125,4 +126,69 @@ fn update(ctx) {
     assert_eq!(game.animator_status(1).unwrap().clip.unwrap(), "Idle");
     // A bone tells of the Animator that moves it.
     assert_eq!(text(&game, 1, "none"), "false");
+}
+
+#[test]
+fn a_clip_repeats_as_it_is_set() {
+    let once = ModelClip {
+        looping: Some(false),
+        ..clip("Hit", 0.5, 1.0)
+    };
+    let round = ModelClip {
+        looping: Some(true),
+        ..clip("Run", 0.5, 1.0)
+    };
+    let plain = clip("Idle", 0.5, 1.0);
+    let playing = |clip: &ModelClip, animator: bool, options: &str| {
+        let settings = AnimatorSettings {
+            looping: animator,
+            ..Default::default()
+        };
+        let code = format!("fn start(ctx) {{ {options} }}");
+        let mut game = animated(vec![clip.clone()], settings, &code);
+        steps(&mut game, 60);
+        game.animator_status(1).unwrap().playing
+    };
+    for (clip, animator, options, wanted) in [
+        // One that is not set does as the Animator says, like all before.
+        (&plain, true, "", true),
+        (&plain, false, "", false),
+        (&once, true, "", false),
+        (&round, false, "", true),
+        // What a script says goes before the clip.
+        (
+            &once,
+            true,
+            "ctx.play_animation(\"Hit\", 0, #{ looping: true });",
+            true,
+        ),
+        (
+            &round,
+            false,
+            "ctx.play_animation(\"Run\", 0, #{ looping: false });",
+            false,
+        ),
+    ] {
+        let name = &clip.name;
+        assert_eq!(playing(clip, animator, options), wanted, "{name} {options}");
+    }
+    // From one to the other, and on a layer, each as it is.
+    let code = r#"
+fn start(ctx) { ctx.set_animation_layer("Over", #{ bones: ["Bone"] }); }
+fn update(ctx) {
+    if ctx.frame == 5 {
+        ctx.play_animation("Hit");
+        ctx.play_animation("Run", 0, #{ layer: "Over" });
+    }
+    if ctx.frame == 60 { ctx.state.hit = ctx.animation.playing; ctx.play_animation("Run"); }
+    if ctx.frame == 120 {
+        ctx.state.run = ctx.animation.playing;
+        ctx.state.over = ctx.animation_layer("Over").playing;
+    }
+}"#;
+    let mut game = animated(vec![round, once], AnimatorSettings::default(), code);
+    steps(&mut game, 130);
+    for (key, wanted) in [("hit", "false"), ("run", "true"), ("over", "true")] {
+        assert_eq!(text(&game, 1, key), wanted, "{key}");
+    }
 }

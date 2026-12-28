@@ -51,7 +51,7 @@ fn update(ctx) {
 - `bones`: names of bones or paths to them. None for the whole body. A layer moves only the bones its clip has.
 - `weight`: from 0 to 1.
 - `additive: true`: the motion of the clip since its first frame is added to the pose below: recoil, breathing, leaning.
-- A clip of a layer plays once; then the bones go back smoothly to what is below, within the time that was given for the start. `looping: true` repeats it, `hold: true` keeps the last pose, `stop_animation("Upper", 0.2)` takes it away.
+- A clip of a layer plays once, unless **Loop** is on in the clip itself; then the bones go back smoothly to what is below, within the time that was given for the start. `looping: true` repeats it, `hold: true` keeps the last pose, `stop_animation("Upper", 0.2)` takes it away.
 - `restart: true` begins the clip again even while it plays: for a burst of shots. `time` is the second to begin at.
 
 An Animator has up to 32 layers. Layers made by a script are gone when the game restarts.

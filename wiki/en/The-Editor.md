@@ -49,6 +49,7 @@ Select a model in the Project window. The Inspector has:
 | Normals | from the file, or computed from the faces: smooth, with an edge where faces meet at more than 60° |
 | Mesh Collider | a Mesh Collider on every object of the model but for meshes with bones |
 | Animations, Materials | whether they are imported |
+| Clips repeat | repeat all clips of the model, play them once, or as the Animator is set; for one clip this is changed in [[the Animation window\|Animation-Window]] |
 
 For a model that was imported already press **Reimport**. The settings are kept beside the model in the file `name.fbx.aimport`; they are renamed and deleted with it.
 
