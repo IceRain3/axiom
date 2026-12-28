@@ -120,7 +120,14 @@ fn play(package: &Package, scene: Started, saves: Option<PathBuf>) -> Result<Des
         }))
 }
 
-fn main() -> Result<()> {
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("AXIOM: the game ends: {error}");
+        std::process::exit(1);
+    }
+}
+
+fn run() -> Result<()> {
     let exe = std::env::current_exe().map_err(|error| Error(error.to_string()))?;
     let directory = exe
         .parent()

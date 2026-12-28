@@ -73,3 +73,5 @@ At the top of the Inspector: a checkbox, whether the object is in the game from 
 | `.wav`, `.ogg`, `.mp3`, `.flac` | a sound |
 | `.png`, `.jpg` | a picture |
 | `ProjectSettings.json` | input and build settings |
+
+A converted model is kept in an `.obj` file. Another program may write one too. Vertices without a usable normal (none, or `0 0 0`) get one worked out from the faces, with a warning. When a file cannot be read, the error names it, the line and the reason: `House.obj: line 12: the face names vertex 90, up to here there are 84`.

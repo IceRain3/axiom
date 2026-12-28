@@ -1513,7 +1513,7 @@ impl Renderer3d {
     }
 
     /// Errors of custom shaders found while they were compiled apart, and
-    /// pictures that had to be made smaller.
+    /// pictures and models that had to be put right.
     pub fn take_shader_errors(&mut self) -> Vec<String> {
         let mut errors = self.gpu.context.take_notes();
         for worn in self.shaders.values_mut().filter(|worn| !worn.told) {
@@ -1578,6 +1578,7 @@ impl Renderer3d {
     pub fn post_settings(&self) -> PostSettings {
         self.post_settings
     }
+        errors.extend(axiom_assets::take_notes());
 
     pub fn set_post_settings(&mut self, settings: PostSettings) -> Result<()> {
         settings.validate()?;

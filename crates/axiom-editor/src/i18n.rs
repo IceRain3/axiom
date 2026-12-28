@@ -256,6 +256,11 @@ mod tests {
             "{told}"
         );
         assert!(told.contains("место: hunt (line 3)") && told.ends_with("перезапуска игры"));
+        let model = "the model Models/A.json: Models/A.obj: line 6: the face names vertex 9, up to here there are 3";
+        assert_eq!(
+            words.find(model, 0).unwrap(),
+            "модель Models/A.json: Models/A.obj: строка 6: грань называет вершину 9, а до этого места их 3"
+        );
         let picture = "a picture of 9000 × 64 pixels is drawn at 8192 × 58: this graphics card takes at most 8192 on a side";
         assert!(words
             .find(picture, 0)

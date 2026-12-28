@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-pub use import::{decode_mesh, decode_texture};
+pub use import::{decode_mesh, decode_mesh_noted, decode_texture};
 pub use picture::Picture;
 
 /// Longest side of a picture that is read: a gigabyte of pixels, as many as
@@ -331,6 +331,24 @@ pub struct Asset {
     pub material: Manifest,
 }
 
+static NOTES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Something wrong with a file that was put right.
+fn note(text: String) {
+    let mut notes = NOTES.lock().unwrap_or_else(|held| held.into_inner());
+    // Nobody may be asking.
+    if notes.len() < 256 && !notes.contains(&text) {
+        notes.push(text);
+    }
+}
+
+/// What was wrong with the files read since the last call and was put right,
+/// for hosts to tell.
+pub fn take_notes() -> Vec<String> {
+    let mut notes = NOTES.lock().unwrap_or_else(|held| held.into_inner());
+    std::mem::take(&mut notes)
+}
+
 #[derive(Debug, Serialize)]
 pub struct AssetInfo {
     pub id: u32,
@@ -560,7 +578,12 @@ impl AssetStore {
             }
             let mesh_path = import::resolve(root, Path::new(&material.mesh))?;
             let texture_path = import::resolve(root, Path::new(&material.texture))?;
-            let mesh = decode_mesh(&import::read(&mesh_path, MAX_MESH_BYTES as u64)?)?;
+            let named = |error: Error| Error(format!("{}: {}", material.mesh, error.0));
+            let bytes = import::read(&mesh_path, MAX_MESH_BYTES as u64).map_err(named)?;
+            let (mesh, notes) = decode_mesh_noted(&bytes).map_err(named)?;
+            for text in notes {
+                note(format!("{}: {text}", material.mesh));
+            }
             let texture = Picture::read(&texture_path)?;
             let mut files = vec![mesh_path, texture_path];
             let normal_texture = if let Some(normal) = &material.normal_map {
