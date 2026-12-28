@@ -1102,6 +1102,8 @@ mod tests {
     #[test]
     fn shapes_come_with_an_fbx() {
         let text = std::fs::read_to_string(sample("wave.fbx")).unwrap();
+        // Git gives it other line ends on Windows.
+        let text = text.replace("\r\n", "\n");
         let objects = "	Geometry: 7000, \"Geometry::Smile\", \"Shape\" {
 		Version: 100
 		Indexes: *1 {
