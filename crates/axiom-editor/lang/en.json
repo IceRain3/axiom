@@ -1209,7 +1209,7 @@
  "Стирать": "Erase",
  "Стоимость": "Cost",
  "Столбцов": "Columns",
- "Столкновения по треугольникам меша объекта (для неподвижных уровней и сложных форм). С компонентом «Физическое тело» коллайдер должен быть Выпуклым — тогда он сталкивается как коробка вокруг меша (настоящая выпуклая оболочка пока не поддерживается).": "Collides with the triangles of the object's mesh (for still levels and complex shapes). With a Rigidbody the collider must be Convex: then it collides as a box around the mesh (a true convex hull is not supported yet).",
+ "Столкновения по треугольникам меша объекта (для неподвижных уровней и сложных форм). У объекта с компонентом «Физическое тело», и у детей такого объекта, коллайдер — выпуклая оболочка меша: ямы и дыры в ней закрыты, граней не больше 255. Подробному мешу дайте отдельный простой меш или соберите форму из нескольких коллайдеров.": "Collides with the triangles of the object's mesh (for still levels and complex shapes). With a Rigidbody on the object, or on one above it, the collider is the convex hull of the mesh: pits and holes in it are closed, and it has at most 255 faces. For a detailed mesh give it a simple one of its own, or put the shape together of several colliders.",
  "Столкновения с рельефом этого объекта (сетка высот, толкает вверх по склону). Меняется вместе с компонентом «Ландшафт».": "Collides with the relief of this object (a grid of heights that pushes up along the slope). Changes together with the Terrain.",
  "Стоп": "Stop",
  "Стороны": "Sides",

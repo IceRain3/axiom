@@ -64,7 +64,11 @@ impl Solid {
         let turn = body.orientation();
         let (a, b, radius) = axiom_physics::shapes::round(body);
         Self {
-            shape: body.shape,
+            // Cloth lies on the box around a hull.
+            shape: match body.shape {
+                ColliderShape::Convex => ColliderShape::Box,
+                shape => shape,
+            },
             center: Vec3::from_array(body.position),
             turn,
             back: turn.conjugate(),
@@ -255,7 +259,10 @@ impl ClothSim {
                     !body.trigger
                         && matches!(
                             body.shape,
-                            ColliderShape::Sphere | ColliderShape::Capsule | ColliderShape::Box
+                            ColliderShape::Sphere
+                                | ColliderShape::Capsule
+                                | ColliderShape::Box
+                                | ColliderShape::Convex
                         )
                         && {
                             let c = Vec3::from_array(body.position);

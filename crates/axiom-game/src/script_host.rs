@@ -566,7 +566,10 @@ impl Host {
                         let round = ratio.x.max(ratio.z);
                         Vec3::new(round, ratio.y, round)
                     }
-                    ColliderShape::Mesh | ColliderShape::Terrain | ColliderShape::None => Vec3::ONE,
+                    ColliderShape::Mesh
+                    | ColliderShape::Terrain
+                    | ColliderShape::Convex
+                    | ColliderShape::None => Vec3::ONE,
                 };
                 body.half_extents = (Vec3::from_array(body.half_extents) * by).to_array();
             }))?;

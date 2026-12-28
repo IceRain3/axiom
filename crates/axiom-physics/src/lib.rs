@@ -4,8 +4,10 @@
 mod ccd;
 pub mod character;
 pub mod contacts;
+mod convex;
 mod geometry;
 pub mod guard;
+pub mod hull;
 mod index;
 pub mod joint3d;
 pub mod joints;
@@ -29,7 +31,8 @@ pub const MAX_ANGULAR_SPEED: f32 = 200.0;
 
 /// Boxes (oriented with angular state), spheres (extents equal the radius),
 /// capsules (radius in X and Z, half the total height in Y, along local Y)
-/// and static triangle meshes (Mesh and Terrain, see [`shapes`]).
+/// convex hulls (inside a box of `half_extents`) and static triangle meshes
+/// (Mesh and Terrain, see [`shapes`]).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ColliderShape {
@@ -39,6 +42,8 @@ pub enum ColliderShape {
     Capsule,
     Mesh,
     Terrain,
+    /// The convex hull of a mesh (see [`hull`]): moves and turns.
+    Convex,
     /// Nothing: a body without a collider of its own, which touches only
     /// with its [`parts`].
     None,
@@ -410,7 +415,9 @@ impl Body3d {
             || (self.shape == ColliderShape::Capsule
                 && (self.half_extents[2] != self.half_extents[0]
                     || self.half_extents[1] < self.half_extents[0]))
-            || (shapes::is_mesh(self.shape) && (self.inverse_mass != 0.0 || self.mesh == 0))
+            || (shapes::is_mesh(self.shape) && self.inverse_mass != 0.0)
+            || ((shapes::is_mesh(self.shape) || self.shape == ColliderShape::Convex)
+                && self.mesh == 0)
             || self.locks > 63
             || !(0.0..=100.0).contains(&self.angular_damping)
             || !(0.0..=1000.0).contains(&self.inverse_mass)
@@ -526,7 +533,7 @@ impl Body3d {
                 "position": vector(-MAX_POSITION, MAX_POSITION),
                 "velocity": vector(-MAX_SPEED, MAX_SPEED),
                 "half_extents": vector(0.005, 500.0),
-                "shape": {"type": "string", "enum": ["box", "sphere", "capsule", "mesh", "terrain", "none"], "default": "box", "description": "Sphere requires all half_extents equal to its radius; a capsule has radius X = Z and half height Y >= radius along local Y; mesh and terrain are static and name their triangles' entity in mesh; none touches nothing."},
+                "shape": {"type": "string", "enum": ["box", "sphere", "capsule", "mesh", "terrain", "convex", "none"], "default": "box", "description": "Sphere requires all half_extents equal to its radius; a capsule has radius X = Z and half height Y >= radius along local Y; mesh and terrain are static and name their triangles' entity in mesh; convex is the hull of such, and moves; none touches nothing."},
                 "angular": {"anyOf": [{"type":"null"}, {"type":"object", "additionalProperties":false, "required":["orientation","velocity"], "properties":{"orientation":{"type":"array","minItems":4,"maxItems":4,"items":{"type":"number","minimum":-1.001,"maximum":1.001}}, "velocity":vector(-MAX_ANGULAR_SPEED, MAX_ANGULAR_SPEED)}}], "description":"Optional rotation for dynamic spheres/boxes and fixed orientation for static boxes; quaternion XYZW must be unit length."},
                 "ccd": {"type":"boolean","default":false,"description":"Sweep dynamic spheres against static boxes."},
                 "collision": CollisionFilter::schema(),

@@ -328,6 +328,8 @@ pub struct GameSetup<'a> {
     extras: &'a mut BTreeMap<u32, u32>,
     physics: &'a mut Option<physics_runtime::PhysicsRuntime>,
     media: &'a mut Option<media::MediaRuntime>,
+    /// Told on the console once the game runs.
+    warnings: &'a mut Vec<String>,
     scene_setup: &'a mut SceneSetup,
 }
 
@@ -412,26 +414,36 @@ impl GameSetup<'_> {
         Ok(())
     }
 
-    /// Whether the node's collider moves with a Rigidbody.
-    fn on_rigidbody(&self, node: u32) -> bool {
-        self.extras
-            .get(&node)
-            .and_then(|owner| self.entities.get(owner))
-            .is_some_and(|&entity| {
-                self.world
-                    .components()
-                    .column::<Body3d>(BODY_COMPONENT)
-                    .is_ok_and(|bodies| {
-                        bodies
-                            .get(entity)
-                            .is_some_and(|body| body.inverse_mass > 0.0)
-                    })
-            })
+    /// Whether the node's collider moves with a Rigidbody: its own, or the
+    /// nearest above it.
+    fn on_rigidbody(&self, node: u32, parents: &BTreeMap<u32, u32>) -> bool {
+        let bodies = self.world.components();
+        let Ok(bodies) = bodies.column::<Body3d>(BODY_COMPONENT) else {
+            return false;
+        };
+        let above = |node: &u32| parents.get(node).copied();
+        for node in std::iter::successors(above(&node), above).take(256) {
+            if let Some(spec) = self.pending_meshes.get(&node).filter(|spec| spec.dynamic) {
+                return !spec.physics.kinematic;
+            }
+            let entity = self.entities.get(&node);
+            if let Some(body) = entity.and_then(|entity| bodies.get(*entity)) {
+                if body.inverse_mass > 0.0 || body.kinematic {
+                    return body.inverse_mass > 0.0;
+                }
+            }
+        }
+        false
     }
 
     /// Give Mesh and Terrain colliders their triangles (world space). A
-    /// Mesh Collider on a Rigidbody (convex) collides as its bounds' box.
+    /// Mesh Collider that moves with a Rigidbody is the convex hull of its
+    /// mesh.
     pub fn set_collider_meshes(&mut self, meshes: BTreeMap<u32, ColliderMesh>) -> Result<()> {
+        let nodes = self.scene.document().nodes.iter();
+        let parents: BTreeMap<u32, u32> = nodes
+            .filter_map(|node| Some((node.id, node.parent?)))
+            .collect();
         for (node, mesh) in meshes {
             let Some(spec) = self.pending_meshes.remove(&node) else {
                 continue;
@@ -442,10 +454,13 @@ impl GameSetup<'_> {
                 .ok_or_else(|| Error("unknown mesh collider object".into()))?;
             let origin = self.scene.world_matrix(node)?;
             let (_, rotation, translation) = origin.to_scale_rotation_translation();
-            // Triangles stay where they are; the box around those of a moving
-            // body turns with its object.
-            let boxed = spec.dynamic && !spec.physics.kinematic || self.on_rigidbody(node);
-            let turn = if boxed { rotation } else { Quat::IDENTITY };
+            // Triangles stay where they are; a hull turns with its object.
+            let moves = if spec.dynamic {
+                !spec.physics.kinematic
+            } else {
+                self.on_rigidbody(node, &parents)
+            };
+            let turn = if moves { rotation } else { Quat::IDENTITY };
             let (mut lo, mut hi) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
             for vertex in &mesh.vertices {
                 let vertex = turn.conjugate() * Vec3::from_array(*vertex);
@@ -469,32 +484,49 @@ impl GameSetup<'_> {
             body.kinematic = spec.dynamic && spec.physics.kinematic;
             body.collision = spec.collision;
             spec.physics.validate()?;
-            stage::orient(&mut body, turn);
-            spec.physics.apply(&mut body);
-            if stage::freeze(&mut body, spec.physics.rotate) {
-                self.frozen.insert(entity);
-            }
-            if !boxed {
-                // Static: the triangles themselves.
-                axiom_physics::shapes::initialize(self.world)?;
-                let relative = mesh
-                    .vertices
-                    .iter()
-                    .map(|v| (Vec3::from_array(*v) - center).to_array())
-                    .collect();
-                let shape =
-                    axiom_physics::shapes::TriMesh::new(relative, mesh.triangles, mesh.one_sided)?;
-                self.world.insert_component(
-                    entity,
-                    axiom_physics::shapes::MESH_COMPONENT,
-                    axiom_physics::shapes::MeshShape(std::sync::Arc::new(shape)),
-                )?;
+            axiom_physics::shapes::initialize(self.world)?;
+            let back = turn.conjugate();
+            let relative = mesh
+                .vertices
+                .iter()
+                .map(|v| back * (Vec3::from_array(*v) - center));
+            let shape = if moves {
+                body.shape = ColliderShape::Convex;
+                let points: Vec<Vec3> = relative.collect();
+                axiom_physics::shapes::TriMesh::convex(&points)
+                    .map_err(|error| Error(format!("object {node}: {error}")))?
+            } else {
                 body.shape = if spec.shape == ColliderShape::Terrain {
                     ColliderShape::Terrain
                 } else {
                     ColliderShape::Mesh
                 };
-                body.mesh = entity;
+                let relative = relative.map(|v| v.to_array()).collect();
+                axiom_physics::shapes::TriMesh::new(relative, mesh.triangles, mesh.one_sided)?
+            };
+            if let Some(hull) = shape.hull() {
+                let left = hull.left_out();
+                if left > half.max_element() * 0.015 {
+                    let mut nodes = self.scene.document().nodes.iter();
+                    let name = nodes.find(|own| own.id == node);
+                    let name = name.map_or("?", |own| own.name.as_str());
+                    self.warnings.push(format!(
+                        "the convex collider of \"{name}\" is simpler than its mesh: a hull has at most {} faces, so details up to {left:.2} m were left out ({} vertices in the mesh); give it a simpler mesh or several colliders",
+                        axiom_physics::hull::MAX_FACES,
+                        mesh.vertices.len(),
+                    ));
+                }
+            }
+            body.mesh = entity;
+            self.world.insert_component(
+                entity,
+                axiom_physics::shapes::MESH_COMPONENT,
+                axiom_physics::shapes::MeshShape(std::sync::Arc::new(shape)),
+            )?;
+            stage::orient(&mut body, turn);
+            spec.physics.apply(&mut body);
+            if stage::freeze(&mut body, spec.physics.rotate) {
+                self.frozen.insert(entity);
             }
             body.validate()?;
             self.world.insert_component(entity, BODY_COMPONENT, body)?;
@@ -1160,6 +1192,7 @@ impl Game {
         let mut physics = None;
         let mut media = None;
         let mut scene_setup = SceneSetup::default();
+        let mut warnings = Vec::new();
         configure(&mut GameSetup {
             world: &mut world,
             entities: &entities,
@@ -1185,6 +1218,7 @@ impl Game {
             extras: &mut extras,
             physics: &mut physics,
             media: &mut media,
+            warnings: &mut warnings,
             scene_setup: &mut scene_setup,
         })?;
         // Mesh colliders whose triangles were not given (rule checks without
@@ -1323,6 +1357,9 @@ impl Game {
             event_particles: Default::default(),
         };
         game.stage.refresh_animated();
+        for text in warnings {
+            game.warn(text);
+        }
         Ok(game)
     }
 
@@ -2102,15 +2139,20 @@ impl Game {
     /// Clips that lost movements on the way to other bones.
     fn tell_of_clips(&mut self) {
         for text in self.stage.animators.take_notes() {
-            let warning = behaviors::ScriptLog {
-                kind: behaviors::LogKind::Warning,
-                path: String::new(),
-                line: None,
-                text,
-            };
-            if let Ok(mut faults) = self.faults.lock() {
-                faults.push(warning);
-            }
+            self.warn(text);
+        }
+    }
+
+    /// Say something on the console.
+    fn warn(&self, text: String) {
+        let warning = behaviors::ScriptLog {
+            kind: behaviors::LogKind::Warning,
+            path: String::new(),
+            line: None,
+            text,
+        };
+        if let Ok(mut faults) = self.faults.lock() {
+            faults.push(warning);
         }
     }
 

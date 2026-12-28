@@ -6,7 +6,7 @@ use crate::memory::{self, Held, Memory, AWAKE};
 use crate::parts::{self, Links};
 use crate::shapes::{self, Shapes};
 use crate::{
-    ccd, joint3d, Body3d, ColliderShape, ASLEEP, GRAVITY, MAX_ANGULAR_SPEED, MAX_POSITION,
+    ccd, convex, joint3d, Body3d, ColliderShape, ASLEEP, GRAVITY, MAX_ANGULAR_SPEED, MAX_POSITION,
     MAX_SPEED,
 };
 use glam::{Mat3, Quat, Vec2, Vec3};
@@ -83,7 +83,7 @@ pub(crate) fn step_full(
         parts,
     } = ties;
     let links = Links::new(parts, bodies.len());
-    links.weigh(bodies);
+    links.weigh(bodies, shapes);
     let mut heap_of = memory.begin(ids, bodies, shapes);
     // Bodies moved from outside begin the step where they were, so that
     // what lies on them goes with them, and end it where they were put.
@@ -762,11 +762,11 @@ fn resolve_general(
         shapes::mesh_candidates(shape, mesh_body, mesh, 0.0, scratch);
         for &triangle in scratch.iter() {
             let Some(contact) =
-                shapes::mesh_triangle_contact(shape, mesh_body, mesh, triangle, 0.0)
+                shapes::mesh_triangle_contact(shape, mesh_body, mesh, triangle, (0.0, shapes))
             else {
                 continue;
             };
-            let slop = if shape.shape == ColliderShape::Box {
+            let slop = if shapes::is_flat(shape.shape) {
                 SLOP
             } else {
                 0.0
@@ -776,7 +776,7 @@ fn resolve_general(
             }
             met = true;
             // Normal from the mesh toward the shape: the mesh is "a".
-            if shape.shape == ColliderShape::Box {
+            if shapes::is_flat(shape.shape) {
                 // Its speed is solved in `settle`.
                 move_apart(
                     &mut fixed,
@@ -791,7 +791,12 @@ fn resolve_general(
         return met;
     }
     if let Some(contact) = shapes::contact(a, b, shapes, 0.0) {
-        if contact.depth > 0.0 {
+        if shapes::is_flat(a.shape) && shapes::is_flat(b.shape) {
+            if contact.depth > SLOP {
+                met = true;
+                move_apart(a, b, contact.normal * way_out(contact.depth), mass);
+            }
+        } else if contact.depth > 0.0 {
             met = true;
             apply_contact(a, b, contact, mass);
         }
@@ -1409,7 +1414,7 @@ fn settle(
         let (left, right) = (a.min(b), a.max(b));
         let (first, second) = (links.owner(left), links.owner(right));
         let (own_a, own_b) = (&bodies[left], &bodies[right]);
-        let solid = |body: &Body3d| body.shape == ColliderShape::Box || shapes::is_mesh(body.shape);
+        let solid = |body: &Body3d| shapes::is_flat(body.shape) || shapes::is_mesh(body.shape);
         // Round bodies that do not turn: only what holds them on a slope.
         let upright = |body: &Body3d| {
             !solid(body)
@@ -1423,6 +1428,8 @@ fn settle(
             || !(round
                 || own_a.oriented_box()
                 || own_b.oriented_box()
+                || own_a.shape == ColliderShape::Convex
+                || own_b.shape == ColliderShape::Convex
                 || shapes::is_mesh(own_a.shape)
                 || shapes::is_mesh(own_b.shape))
             || own_a.trigger
@@ -1441,7 +1448,7 @@ fn settle(
         }
         (body_a.friction, body_b.friction) = (own_a.friction, own_b.friction);
         (body_a.restitution, body_b.restitution) = (own_a.restitution, own_b.restitution);
-        let boxes = own_a.shape == ColliderShape::Box && own_b.shape == ColliderShape::Box;
+        let boxes = shapes::is_flat(own_a.shape) && shapes::is_flat(own_b.shape);
         let turns = (
             inertias.of(first, &bodies[first]),
             inertias.of(second, &bodies[second]),
@@ -1484,9 +1491,13 @@ fn settle(
             // Triangles of one plane are one contact.
             let mut planes: Vec<Plane> = Vec::new();
             for &triangle in scratch.iter() {
-                let Some(contact) =
-                    shapes::mesh_triangle_contact(shape, mesh_body, mesh, triangle, CONTACT_GAP)
-                else {
+                let Some(contact) = shapes::mesh_triangle_contact(
+                    shape,
+                    mesh_body,
+                    mesh,
+                    triangle,
+                    (CONTACT_GAP, shapes),
+                ) else {
                     continue;
                 };
                 let known = planes
@@ -1506,7 +1517,7 @@ fn settle(
                     mesh,
                     triangle,
                     &contact,
-                    CONTACT_GAP,
+                    (CONTACT_GAP, shapes),
                     &mut planes[at].points,
                 );
             }
@@ -1514,6 +1525,13 @@ fn settle(
             for mut plane in planes {
                 outermost(plane.normal, &mut plane.points);
                 keep(plane.normal * sign, &plane.points);
+            }
+        } else if own_a.shape == ColliderShape::Convex || own_b.shape == ColliderShape::Convex {
+            let one = convex::Placed::new(own_a, shapes);
+            if let (Some((one, _)), Some((other, _))) = (one, convex::Placed::new(own_b, shapes)) {
+                if let Some(touch) = convex::touch(&one, &other, CONTACT_GAP) {
+                    keep(touch.normal, &touch.points);
+                }
             }
         } else if let Some((normal, depth)) = geometry::oriented_contact(own_a, own_b, CONTACT_GAP)
         {
@@ -1750,7 +1768,7 @@ fn fixed_boxes(
 }
 
 /// Leave the outermost of many points of a plane, as many as a contact has.
-fn outermost(normal: Vec3, points: &mut Vec<(Vec3, f32)>) {
+pub(crate) fn outermost(normal: Vec3, points: &mut Vec<(Vec3, f32)>) {
     if points.len() <= geometry::MAX_POINTS {
         return;
     }

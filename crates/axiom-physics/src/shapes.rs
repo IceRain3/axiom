@@ -5,7 +5,8 @@
 //! capsule/capsule, capsule/box and round/triangle pairs share one path.
 //! Triangle meshes are static, stored relative to their body's position
 //! and indexed by a uniform XZ grid.
-use crate::{Body3d, ColliderShape};
+use crate::hull::Hull;
+use crate::{convex, Body3d, ColliderShape};
 use axiom_core::{Error, Result};
 use axiom_runtime::Components;
 use glam::{Quat, Vec3};
@@ -57,9 +58,23 @@ pub struct TriMesh {
     max: Vec3,
     tree: Vec<Branch>,
     items: Vec<u32>,
+    hull: Option<Hull>,
 }
 
 impl TriMesh {
+    /// The convex hull of the points.
+    pub fn convex(points: &[Vec3]) -> Result<Self> {
+        let hull = Hull::new(points)?;
+        let corners = hull.points().iter().map(|point| point.to_array());
+        let mut mesh = Self::new(corners.collect(), hull.triangles().to_vec(), false)?;
+        mesh.hull = Some(hull);
+        Ok(mesh)
+    }
+
+    pub fn hull(&self) -> Option<&Hull> {
+        self.hull.as_ref()
+    }
+
     /// The corners of every triangle, around the middle of the mesh.
     pub fn corners(&self) -> impl Iterator<Item = [Vec3; 3]> + '_ {
         let triangles = self.triangles.iter();
@@ -110,6 +125,7 @@ impl TriMesh {
             max,
             tree: Vec::new(),
             items: Vec::new(),
+            hull: None,
         };
         let boxes: Vec<(Vec3, Vec3)> = (0..mesh.triangles.len())
             .map(|index| mesh.triangle_bounds(index))
@@ -284,6 +300,8 @@ struct MeshData {
     triangles: Vec<[u32; 3]>,
     #[serde(default)]
     one_sided: bool,
+    #[serde(default)]
+    convex: bool,
 }
 
 impl Serialize for MeshShape {
@@ -292,6 +310,7 @@ impl Serialize for MeshShape {
             vertices: self.0.vertices.iter().map(|v| v.to_array()).collect(),
             triangles: self.0.triangles.clone(),
             one_sided: self.0.one_sided,
+            convex: self.0.hull.is_some(),
         }
         .serialize(serializer)
     }
@@ -300,8 +319,13 @@ impl Serialize for MeshShape {
 impl<'de> Deserialize<'de> for MeshShape {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
         let data = MeshData::deserialize(deserializer)?;
-        TriMesh::new(data.vertices, data.triangles, data.one_sided)
-            .map(|mesh| Self(Arc::new(mesh)))
+        let made = if data.convex {
+            let points = data.vertices.iter().map(|v| Vec3::from_array(*v));
+            TriMesh::convex(&points.collect::<Vec<_>>())
+        } else {
+            TriMesh::new(data.vertices, data.triangles, data.one_sided)
+        };
+        made.map(|mesh| Self(Arc::new(mesh)))
             .map_err(|error| serde::de::Error::custom(error.0))
     }
 }
@@ -315,7 +339,8 @@ impl MeshShape {
         serde_json::json!({"type":"object","additionalProperties":false,"required":["vertices","triangles"],"properties":{
             "vertices":{"type":"array","items":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"number"}}},
             "triangles":{"type":"array","items":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"integer","minimum":0}}},
-            "one_sided":{"type":"boolean","default":false}
+            "one_sided":{"type":"boolean","default":false},
+            "convex":{"type":"boolean","default":false}
         }})
     }
 }
@@ -376,10 +401,19 @@ pub(crate) fn is_mesh(shape: ColliderShape) -> bool {
     matches!(shape, ColliderShape::Mesh | ColliderShape::Terrain)
 }
 
+/// Whether it lies on faces: such pairs are solved together, by all of the
+/// points they touch at.
+pub(crate) fn is_flat(shape: ColliderShape) -> bool {
+    matches!(shape, ColliderShape::Box | ColliderShape::Convex)
+}
+
 /// Whether a pair goes through this module rather than the original
 /// box/sphere narrowphase.
 pub(crate) fn general(a: &Body3d, b: &Body3d) -> bool {
-    let special = |body: &Body3d| body.shape == ColliderShape::Capsule || is_mesh(body.shape);
+    let special = |body: &Body3d| {
+        let own = matches!(body.shape, ColliderShape::Capsule | ColliderShape::Convex);
+        own || is_mesh(body.shape)
+    };
     special(a) || special(b)
 }
 
@@ -754,7 +788,7 @@ fn box_triangle(
 }
 
 /// Keep the part of a polygon on the inner side of a plane.
-fn clip(polygon: &mut Vec<Vec3>, outward: Vec3, limit: f32) {
+pub(crate) fn clip(polygon: &mut Vec<Vec3>, outward: Vec3, limit: f32) {
     let mut kept = Vec::with_capacity(polygon.len() + 1);
     for (index, &p) in polygon.iter().enumerate() {
         let q = polygon[(index + 1) % polygon.len()];
@@ -779,11 +813,16 @@ pub(crate) fn box_triangle_points(
     mesh: &TriMesh,
     triangle: u32,
     contact: &Contact,
-    gap: f32,
+    (gap, shapes): (f32, &Shapes),
     out: &mut Vec<(Vec3, f32)>,
 ) {
     let origin = Vec3::from_array(mesh_body.position);
     let corners = mesh.triangle(triangle as usize).map(|v| v + origin);
+    if body.shape == ColliderShape::Convex {
+        let touch = convex::on_triangle(body, corners, mesh.one_sided, shapes, gap);
+        out.extend(touch.into_iter().flat_map(|touch| touch.points));
+        return;
+    }
     let [a, b, c] = corners;
     let normal = contact.normal;
     let face = (b - a).cross(c - a).normalize_or_zero();
@@ -864,12 +903,15 @@ pub(crate) fn mesh_triangle_contact(
     mesh_body: &Body3d,
     mesh: &TriMesh,
     triangle: u32,
-    tolerance: f32,
+    (tolerance, shapes): (f32, &Shapes),
 ) -> Option<Contact> {
     let origin = Vec3::from_array(mesh_body.position);
     let triangle = mesh.triangle(triangle as usize).map(|v| v + origin);
     if shape.shape == ColliderShape::Box {
         box_triangle(shape, triangle, mesh.one_sided, tolerance)
+    } else if shape.shape == ColliderShape::Convex {
+        convex::on_triangle(shape, triangle, mesh.one_sided, shapes, tolerance)
+            .map(|touch| touch.contact())
     } else {
         let (p, q, r) = round(shape);
         round_triangle(p, q, r, triangle, mesh.one_sided, tolerance)
@@ -890,6 +932,9 @@ pub(crate) fn contact(a: &Body3d, b: &Body3d, shapes: &Shapes, tolerance: f32) -
         (true, true) => None,
         (true, false) => deepest_mesh(b, a, shapes, tolerance),
         (false, true) => deepest_mesh(a, b, shapes, tolerance).map(flip),
+        (false, false) if [a.shape, b.shape].contains(&ColliderShape::Convex) => {
+            convex::contact(a, b, shapes, tolerance)
+        }
         (false, false) => match (a.shape == ColliderShape::Box, b.shape == ColliderShape::Box) {
             (true, true) => {
                 crate::geometry::oriented_contact(a, b, tolerance).map(|(normal, depth)| Contact {
@@ -948,7 +993,9 @@ fn deepest_mesh(
     // Normals from the mesh toward the shape (mesh is "a" here).
     scratch
         .iter()
-        .filter_map(|&triangle| mesh_triangle_contact(shape, mesh_body, mesh, triangle, tolerance))
+        .filter_map(|&triangle| {
+            mesh_triangle_contact(shape, mesh_body, mesh, triangle, (tolerance, shapes))
+        })
         .max_by(|x, y| x.depth.total_cmp(&y.depth))
 }
 

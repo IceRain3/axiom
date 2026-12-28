@@ -161,7 +161,7 @@ fn overlaps(origin: DVec3, radius: f64, body: &Body3d, shapes: &Shapes) -> bool 
             let closest = shapes::closest_on_segment(p, q, point);
             f64::from(closest.distance(point)) <= radius + f64::from(r)
         }
-        ColliderShape::Mesh | ColliderShape::Terrain => {
+        ColliderShape::Mesh | ColliderShape::Terrain | ColliderShape::Convex => {
             let probe =
                 Body3d::dynamic_sphere(origin.as_vec3().to_array(), radius.max(1e-4) as f32);
             shapes::contact(body, &probe, shapes, 0.0).is_some()
@@ -270,11 +270,13 @@ fn mesh_cast(
     radius: f64,
 ) -> Option<(f64, DVec3)> {
     let mesh = shapes.get(body.mesh)?;
-    let local = (origin - center(body)).as_vec3();
     if radius == 0.0 {
+        // Hulls turn, triangles do not.
+        let turn = body.orientation().as_dquat();
+        let local = (turn.conjugate() * (origin - center(body))).as_vec3();
         return mesh
-            .raycast(local, dir.as_vec3(), distance)
-            .map(|(t, n)| (f64::from(t), n.as_dvec3()));
+            .raycast(local, (turn.conjugate() * dir).as_vec3(), distance)
+            .map(|(t, n)| (f64::from(t), turn * n.as_dvec3()));
     }
     let probe = |t: f64| {
         let at = origin + dir * t;
@@ -369,7 +371,7 @@ fn cast_each(
                         radius + f64::from(r),
                     )
                 }
-                ColliderShape::Mesh | ColliderShape::Terrain => {
+                ColliderShape::Mesh | ColliderShape::Terrain | ColliderShape::Convex => {
                     mesh_cast(&shapes, body, origin, dir, distance, radius)
                 }
                 ColliderShape::None => None,

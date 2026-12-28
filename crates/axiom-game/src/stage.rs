@@ -9,7 +9,7 @@ use crate::{
 use axiom_animation::RuntimePose;
 use axiom_core::{Error, Result};
 use axiom_physics::parts::{self, ColliderPart};
-use axiom_physics::{Body3d, BODY_COMPONENT};
+use axiom_physics::{Body3d, ColliderShape, BODY_COMPONENT};
 use axiom_runtime::World;
 use glam::{Mat4, Quat, Vec3};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -74,13 +74,13 @@ pub(crate) struct Object {
     pub authored: Authored,
 }
 
-/// Turn a box or a capsule; one that stands straight needs no angular state.
+/// Turn a box, a capsule or a hull; one that stands straight needs no angular state.
 pub(crate) fn orient(body: &mut Body3d, turn: Quat) {
-    use axiom_physics::ColliderShape::{Box, Capsule};
+    use axiom_physics::ColliderShape::{Box, Capsule, Convex};
     let turn = turn.normalize();
     if let Some(angular) = &mut body.angular {
         angular.orientation = turn.to_array();
-    } else if matches!(body.shape, Box | Capsule) && turn.w.abs() < 0.999_999_9 {
+    } else if matches!(body.shape, Box | Capsule | Convex) && turn.w.abs() < 0.999_999_9 {
         body.angular = Some(axiom_physics::AngularMotion {
             orientation: turn.to_array(),
             velocity: [0.0; 3],
@@ -1468,6 +1468,9 @@ impl Stage {
             let owner = above.and_then(|index| self.rigidbody_of(index));
             let owner = owner.map(|at| self.objects[at].entity);
             let owned = owner.and_then(|owner| Some((owner, bodies.get(owner)?)));
+            // Triangles do not turn with anything.
+            let fixed = matches!(body.shape, ColliderShape::Mesh | ColliderShape::Terrain);
+            let owned = owned.filter(|(_, above)| !fixed || above.inverse_mass == 0.0);
             if let Some((owner, above)) = owned {
                 let back = above.orientation().conjugate();
                 let link = ColliderPart {

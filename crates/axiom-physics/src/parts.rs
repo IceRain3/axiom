@@ -134,7 +134,10 @@ pub fn attach(world: &mut World, part: u32, owner: u32) -> Result<()> {
             .normalize()
             .to_array(),
     };
-    let turns = matches!(shape.shape, ColliderShape::Box | ColliderShape::Capsule);
+    let turns = matches!(
+        shape.shape,
+        ColliderShape::Box | ColliderShape::Capsule | ColliderShape::Convex
+    );
     if moving && turns && shape.angular.is_none() {
         // Holds the orientation the owner gives it (a sphere needs none).
         shape.angular = Some(Default::default());
@@ -256,22 +259,22 @@ impl Links {
     }
 
     /// Spread the mass of every body over its colliders.
-    pub(crate) fn weigh(&self, bodies: &mut [Body3d]) {
+    pub(crate) fn weigh(&self, bodies: &mut [Body3d], shapes: &Shapes) {
         for body in bodies.iter_mut().filter(|body| body.weight.is_some()) {
             body.weight = None;
         }
         let mut sums: BTreeMap<usize, Sum> = BTreeMap::new();
         for part in &self.parts {
-            let sum = sums.entry(part.owner).or_insert_with(|| {
-                let mut sum = Sum {
-                    mass: 0.0,
-                    centre: Vec3::ZERO,
-                    inertia: Mat3::ZERO,
-                };
-                sum.add(&bodies[part.owner], Vec3::ZERO, Quat::IDENTITY);
-                sum
-            });
-            sum.add(&bodies[part.index], part.position, part.rotation);
+            let sum = sums
+                .entry(part.owner)
+                .or_insert_with(|| Sum::of(&bodies[part.owner], shapes));
+            sum.add(&bodies[part.index], part.position, part.rotation, shapes);
+        }
+        // A hull alone is seldom in the middle of its box either.
+        for (at, body) in bodies.iter().enumerate() {
+            if body.shape == ColliderShape::Convex && body.inverse_mass > 0.0 {
+                sums.entry(at).or_insert_with(|| Sum::of(body, shapes));
+            }
         }
         for (owner, sum) in sums {
             bodies[owner].weight = sum.weight();
@@ -332,10 +335,14 @@ impl Links {
                     } else {
                         self.shape(left, &own_a, &a)
                     };
-                    let Some(contact) =
-                        shapes::mesh_triangle_contact(&shape, &mesh_body, mesh, triangle, 0.0)
-                            .filter(|contact| contact.depth > 0.0)
-                    else {
+                    let Some(contact) = shapes::mesh_triangle_contact(
+                        &shape,
+                        &mesh_body,
+                        mesh,
+                        triangle,
+                        (0.0, shapes),
+                    )
+                    .filter(|contact| contact.depth > 0.0) else {
                         continue;
                     };
                     met = true;
@@ -352,7 +359,7 @@ impl Links {
             if let Some(contact) = shapes::contact(&shape_a, &shape_b, shapes, 0.0)
                 .filter(|contact| contact.depth > 0.0)
             {
-                if (shape_a.shape, shape_b.shape) == (ColliderShape::Box, ColliderShape::Box) {
+                if shapes::is_flat(shape_a.shape) && shapes::is_flat(shape_b.shape) {
                     let deep = crate::solver::way_out(contact.depth);
                     met = deep > 0.0;
                     crate::solver::move_apart(&mut a, &mut b, contact.normal * deep, mass);
@@ -385,7 +392,17 @@ fn point_inertia(mass: f32, away: Vec3) -> Mat3 {
 }
 
 impl Sum {
-    fn add(&mut self, body: &Body3d, position: Vec3, rotation: Quat) {
+    fn of(body: &Body3d, shapes: &Shapes) -> Self {
+        let mut sum = Self {
+            mass: 0.0,
+            centre: Vec3::ZERO,
+            inertia: Mat3::ZERO,
+        };
+        sum.add(body, Vec3::ZERO, Quat::IDENTITY, shapes);
+        sum
+    }
+
+    fn add(&mut self, body: &Body3d, position: Vec3, rotation: Quat, shapes: &Shapes) {
         if body.trigger {
             return;
         }
@@ -413,6 +430,18 @@ impl Sum {
                 let across = tube * (r2 / 4.0 + half * half / 3.0)
                     + ball * (0.4 * r2 + half * half + 0.75 * half * e.x);
                 (tube + ball, Vec3::new(across, along, across))
+            }
+            ColliderShape::Convex => {
+                let Some(hull) = shapes.get(body.mesh).and_then(|mesh| mesh.hull()) else {
+                    return;
+                };
+                let (mass, centre, inertia) = hull.mass();
+                let turn = Mat3::from_quat(rotation);
+                let place = position + rotation * centre;
+                self.mass += mass;
+                self.centre += place * mass;
+                self.inertia += turn * inertia * turn.transpose() + point_inertia(mass, place);
+                return;
             }
             ColliderShape::Mesh | ColliderShape::Terrain | ColliderShape::None => return,
         };

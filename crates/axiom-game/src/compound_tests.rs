@@ -224,3 +224,107 @@ fn hit_zones_on_bones_leave_a_character_alone() {
     );
     assert!((chest - hero - Vec3::Y * 0.3).length() < 1e-3);
 }
+
+fn mesh_spec(node: u32, dynamic: bool) -> BodySpec {
+    let mut spec = sized(node, dynamic, [0.5; 3]);
+    spec.shape = ColliderShape::Mesh;
+    spec
+}
+
+/// A slope from the left down to the right, `size` wide, in the world.
+fn slope(at: Vec3, size: f32) -> ColliderMesh {
+    let mut vertices = Vec::new();
+    for z in [-0.5, 0.5] {
+        for (x, y) in [(-0.5, 0.0), (0.5, 0.0), (-0.5, 0.5)] {
+            vertices.push((at + Vec3::new(x, y, z) * size).to_array());
+        }
+    }
+    ColliderMesh {
+        vertices,
+        triangles: vec![
+            [0, 2, 1],
+            [3, 4, 5],
+            [0, 1, 4],
+            [0, 4, 3],
+            [1, 2, 5],
+            [1, 5, 4],
+            [2, 0, 3],
+            [2, 3, 5],
+        ],
+        one_sided: false,
+    }
+}
+
+/// A mesh on a moving body is its hull, also on a child of the body: a ball
+/// goes down its slope, where the box around it would be flat on top.
+#[test]
+fn a_moving_mesh_collider_is_its_convex_hull() {
+    for child in [false, true] {
+        let ramp = Vec3::new(0.0, 0.02, 0.0);
+        let mut heavy = if child { bare(1) } else { mesh_spec(1, true) };
+        heavy.physics.mass = 500.0;
+        let mut bodies = vec![floor(), heavy];
+        if child {
+            bodies.push(mesh_spec(2, false));
+        }
+        let mut ball = sized(3, true, [0.2; 3]);
+        ball.shape = ColliderShape::Sphere;
+        bodies.push(ball);
+        let mesh = slope(ramp, 3.0);
+        let mut game = game_with(
+            &scene(&[
+                FLOOR,
+                (1, "Ramp", None, ramp.to_array()),
+                (2, "Shape", Some(1), [0.0; 3]),
+                (3, "Ball", None, [-1.0, 2.0, 0.0]),
+            ]),
+            bodies,
+            &[],
+            |setup| {
+                let node = if child { 2 } else { 1 };
+                setup.set_collider_meshes(BTreeMap::from([(node, mesh.clone())]))
+            },
+        );
+        steps(&mut game, 150);
+        let ball = at(&game, 3);
+        assert!(ball.x > 1.6 && ball.y < 0.3, "{child}: {ball}");
+        assert!((at(&game, 1) - ramp).length() < 0.1);
+        assert!(lines(&game).is_empty());
+    }
+}
+
+/// More faces than a hull may have: the console tells the limit, and how
+/// much was left out.
+#[test]
+fn a_hull_of_a_very_fine_mesh_is_told_about() {
+    let mut points = Vec::new();
+    for at in 0..600 {
+        let up = 1.0 - 2.0 * (at as f32 + 0.5) / 600.0;
+        let round = at as f32 * 2.399_963;
+        let side = (1.0 - up * up).sqrt();
+        points.push([side * round.cos(), up, side * round.sin()]);
+    }
+    let triangles = (0..598).map(|at| [at, at + 1, at + 2]).collect();
+    let mesh = ColliderMesh {
+        vertices: points,
+        triangles,
+        one_sided: false,
+    };
+    let mut spiky = mesh_spec(1, true);
+    spiky.physics.gravity_scale = 0.0;
+    let game = game_with(
+        &scene(&[(1, "Hedgehog", None, [0.0; 3])]),
+        vec![spiky],
+        &[],
+        |setup| setup.set_collider_meshes(BTreeMap::from([(1, mesh.clone())])),
+    );
+    let told = lines(&game);
+    let limit = axiom_physics::hull::MAX_FACES.to_string();
+    assert_eq!(told.len(), 1);
+    assert!(
+        told[0].contains("Hedgehog") && told[0].contains(&limit),
+        "{told:?}"
+    );
+    let body = game.stage.body(0).unwrap();
+    assert_eq!(body.shape, ColliderShape::Convex);
+}

@@ -17,7 +17,7 @@ pub(crate) fn world_extents(body: &Body3d) -> Vec3 {
         let axis = body.orientation() * Vec3::Y * (e.y - radius).max(0.0);
         return axis.abs() + Vec3::splat(radius);
     }
-    if !body.oriented_box() {
+    if !body.oriented_box() && body.shape != ColliderShape::Convex {
         return e;
     }
     let [x, y, z] = axes(body);
