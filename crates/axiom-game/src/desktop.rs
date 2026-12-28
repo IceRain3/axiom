@@ -1279,6 +1279,8 @@ impl DesktopGame {
                         audio.grow(&paths, sources)?;
                     }
                 }
+                // Nothing one sees or hears.
+                Growth::Body(_) => {}
                 Growth::Changed {
                     node,
                     content,

@@ -519,6 +519,40 @@ pub(crate) struct Stage {
 /// World matrices of all objects, by index.
 pub(crate) type Matrices = Arc<Vec<Mat4>>;
 
+/// The body of a collider that needs no triangles, for an object at `matrix`;
+/// where the object is seen from it, and whether it never turns.
+pub(crate) fn body_of(
+    spec: &crate::BodySpec,
+    matrix: &Mat4,
+) -> Result<(Body3d, (Vec3, Quat), bool)> {
+    let (_, rotation, _) = matrix.to_scale_rotation_translation();
+    // The centre is in the object's axes, like its picture.
+    let center = rotation * Vec3::from_array(spec.collider.center);
+    let position = (matrix.w_axis.truncate() + center).to_array();
+    let mut body = if spec.dynamic && !spec.physics.kinematic {
+        Body3d::dynamic(position, spec.half_extents)
+    } else {
+        Body3d::fixed(position, spec.half_extents)
+    };
+    body.kinematic = spec.dynamic && spec.physics.kinematic;
+    body.shape = spec.shape;
+    body.collision = spec.collision;
+    spec.physics.validate()?;
+    let turn = match spec.shape {
+        ColliderShape::Capsule => {
+            rotation * axiom_physics::shapes::axis_rotation(spec.collider.direction.index())
+        }
+        ColliderShape::Box => rotation,
+        _ => Quat::IDENTITY,
+    };
+    orient(&mut body, turn);
+    spec.physics.apply(&mut body);
+    let frozen = freeze(&mut body, spec.physics.rotate);
+    let q0 = body.orientation();
+    let frame = (q0.conjugate() * center, q0.conjugate() * rotation);
+    Ok((body, frame, frozen))
+}
+
 impl constraints::Placement for Stage {
     fn count(&self) -> usize {
         self.objects.len()

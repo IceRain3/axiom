@@ -618,17 +618,30 @@ impl Host {
                 .looks
                 .get(&node)
                 .and_then(|look| look.model.as_deref()),
+            alone: stage.objects[index].parent.is_none()
+                && stage.objects[index].children.is_empty(),
             place: &place,
         };
         let changed = supplier
             .change(&change)
             .or_else(|error| fail(format!("{name}: {}", error.0)))?;
+        if let Some(spec) = &changed.body {
+            self.stage
+                .put_body(index, spec)
+                .or_else(|error| fail(format!("{name}: {}", error.0)))?;
+            self.stage.retire_copies(node);
+            self.growth.push(Growth::Body(node));
+            return Ok(Vec::new());
+        }
+        let Some(content) = changed.content else {
+            return fail(format!("{name}: nothing was made"));
+        };
         let mut calls = Vec::new();
         let mut ready = None;
         if let Some(mut game) = changed.game {
             if let Some(prepare) = &self.preparer {
                 ready = Some(
-                    prepare(&game, &changed.content)
+                    prepare(&game, &content)
                         .or_else(|error| fail(format!("{name}: {}", error.0)))?,
                 );
             }
@@ -693,7 +706,7 @@ impl Host {
         }
         self.growth.push(Growth::Changed {
             node,
-            content: changed.content,
+            content,
             ready,
             sound: changed.kind == Kind::Sound,
         });

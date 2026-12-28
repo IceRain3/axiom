@@ -973,6 +973,11 @@ impl Behaviors {
         std::mem::take(&mut lock(&self.cell).growth)
     }
 
+    pub(crate) fn content_of(&self, nodes: &BTreeSet<u32>) -> Option<crate::growth::Content> {
+        let supplier = lock(&self.cell).supplier.clone()?;
+        supplier.content(nodes)
+    }
+
     pub(crate) fn take_rest(&self) -> Vec<crate::growth::Rest> {
         std::mem::take(&mut lock(&self.cell).rest)
     }

@@ -752,10 +752,11 @@ impl UiComponents {
     }
 
     pub fn objects(&self) -> BTreeSet<u32> {
-        UiComponentKind::ALL
-            .into_iter()
-            .flat_map(|kind| self.ids(kind))
-            .collect()
+        let mut all = BTreeSet::new();
+        for kind in UiComponentKind::ALL {
+            all.extend(self.ids(kind));
+        }
+        all
     }
 
     fn ids(&self, kind: UiComponentKind) -> Vec<u32> {
@@ -1023,13 +1024,17 @@ impl UiComponents {
     /// Unity's rules: a Canvas Scaler beside a Canvas, one layout group per
     /// object, settings in range, known objects.
     pub fn validate(&self, known: impl Fn(u32) -> bool) -> Result<()> {
-        let objects = self.objects().len();
+        let all = self.objects();
+        if all.is_empty() {
+            return Ok(());
+        }
+        let objects = all.len();
         if objects > MAX_UI_OBJECTS {
             return Err(Error(format!(
                 "a scene can have at most {MAX_UI_OBJECTS} UI objects, this one has {objects}"
             )));
         }
-        if self.objects().into_iter().any(|id| !known(id)) {
+        if all.into_iter().any(|id| !known(id)) {
             return Err(Error("layout component on an unknown object".into()));
         }
         if self

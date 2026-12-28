@@ -6,6 +6,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::any::Any;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::sync::{Mutex, PoisonError};
 
 pub const MAX_COMPONENT_TYPES: usize = 32;
@@ -435,7 +436,7 @@ impl<T: Component> Storage for Column<T> {
 }
 
 struct Entry {
-    schema: Value,
+    schema: Arc<Value>,
     storage: Box<dyn Storage>,
 }
 
@@ -551,7 +552,7 @@ impl Components {
     pub fn register<T: Component>(
         &mut self,
         name: &str,
-        schema: Value,
+        schema: impl Into<Arc<Value>>,
         validate: fn(&T) -> Result<()>,
     ) -> Result<()> {
         if !valid_name(name) || builtin(name) || self.entries.contains_key(name) {
@@ -563,7 +564,7 @@ impl Components {
         self.entries.insert(
             name.into(),
             Entry {
-                schema,
+                schema: schema.into(),
                 storage: Box::new(Column::<T>::new(validate)),
             },
         );
@@ -668,7 +669,7 @@ impl Components {
     pub(crate) fn descriptors(&self) -> Vec<Value> {
         self.entries
             .iter()
-            .map(|(name, entry)| json!({"name": name, "schema": entry.schema}))
+            .map(|(name, entry)| json!({"name": name, "schema": *entry.schema}))
             .collect()
     }
 
@@ -710,7 +711,7 @@ impl Components {
             .map(|(name, entry)| {
                 Ok(ColumnState {
                     name: name.clone(),
-                    schema: entry.schema.clone(),
+                    schema: (*entry.schema).clone(),
                     values: entry.storage.export_values(&mut remaining)?,
                 })
             })
@@ -730,7 +731,7 @@ impl Components {
         let mut result = Self::default();
         let mut remaining = MAX_STATE_VALUES;
         for ((name, registered), saved) in self.entries.iter().zip(columns) {
-            if *name != saved.name || registered.schema != saved.schema {
+            if *name != saved.name || *registered.schema != saved.schema {
                 return Err(Error("world state component schema mismatch".into()));
             }
             if saved.values.len() > remaining || saved.values.len() > entities.len() {

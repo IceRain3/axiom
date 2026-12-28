@@ -1721,8 +1721,12 @@ impl Viewport {
         if news.is_empty() {
             return Ok(());
         }
+        let mut bodies = std::collections::BTreeSet::new();
         for change in news {
             match change {
+                Growth::Body(node) => {
+                    bodies.insert(node);
+                }
                 Growth::Joined(content, _) => {
                     let Ok(project) = content.downcast::<axiom_project::Project>() else {
                         continue;
@@ -1756,6 +1760,11 @@ impl Viewport {
                     session.leave_play(&gone);
                 }
             }
+        }
+        let preview = self.preview.as_ref().filter(|_| !bodies.is_empty());
+        let content = preview.and_then(|preview| preview.runtime.game().content_of(&bodies));
+        if let Some(Ok(project)) = content.map(|own| own.downcast::<axiom_project::Project>()) {
+            session.join_play(project);
         }
         self.library = Arc::new(session.shown_project().surfaces.clone());
         self.particles

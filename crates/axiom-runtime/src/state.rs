@@ -222,7 +222,7 @@ impl World {
     pub fn register_component_system<T: Component>(
         &mut self,
         name: &str,
-        schema: Value,
+        schema: impl Into<std::sync::Arc<Value>>,
         validate: fn(&T) -> Result<()>,
         system: &str,
         run: SystemFn,

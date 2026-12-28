@@ -11,9 +11,10 @@ use axiom_game::growth::{
 use axiom_game::{ColliderShape, Game, Pool};
 use axiom_scene::{Document, Node, Scene, Transform};
 use glam::Mat4;
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 /// The project of a running game, with everything that joined it.
 pub(crate) struct Parts {
@@ -25,6 +26,8 @@ pub(crate) struct Parts {
     asleep: Mutex<BTreeMap<u32, Vec<(Name, serde_json::Value)>>>,
     /// The models of what was built last of each kind, for the next time.
     held: Mutex<BTreeMap<String, Vec<Arc<axiom_assets::Asset>>>>,
+    /// A project with nothing in it, to begin parts with.
+    empty: OnceLock<Project>,
 }
 
 impl Parts {
@@ -35,6 +38,7 @@ impl Parts {
             first: Default::default(),
             asleep: Default::default(),
             held: Default::default(),
+            empty: OnceLock::new(),
         }
     }
 
@@ -70,9 +74,74 @@ impl Parts {
     }
 
     fn empty(&self) -> Result<Project> {
+        if let Some(empty) = self.empty.get() {
+            return Ok(empty.clone());
+        }
         let nodes = Vec::new();
         let scene = Scene::new(Document { version: 1, nodes })?;
-        Project::from_scene(&self.root, &scene, None, None)
+        let empty = Project::from_scene(&self.root, &scene, None, None)?;
+        Ok(self.empty.get_or_init(|| empty).clone())
+    }
+
+    /// The short way for what games make the most of: a simple collider or a
+    /// Rigidbody on an object by itself. None: it has to go the long way.
+    fn plain_body(
+        &self,
+        whole: &mut Project,
+        change: &Change<'_>,
+        name: &Name,
+    ) -> Result<Option<axiom_game::BodySpec>> {
+        let node = change.node;
+        let simple = |shape: ColliderShape| {
+            use ColliderShape::{Box, Capsule, None, Sphere};
+            matches!(shape, Box | Sphere | Capsule | None)
+        };
+        let fits = match name {
+            Name::Collider(shape) => simple(*shape),
+            Name::Rigidbody => true,
+            _ => false,
+        };
+        let asleep = |all: &Vec<(Name, serde_json::Value)>| !all.is_empty();
+        let mut kinds = axiom_game::physics::PhysicsKind::ALL.iter();
+        if !fits
+            || !change.alone
+            || change.keep
+            || change.settings.is_none()
+            || self.asleep().get(&node).is_some_and(asleep)
+            || kinds.any(|kind| whole.physics.has(node, *kind))
+            || whole.collider(node).is_some_and(|spec| !simple(spec.shape))
+        {
+            return Ok(None);
+        }
+        // New objects are at the end.
+        let mut nodes = whole.scene.nodes.iter().rev();
+        let Some(own) = nodes.find(|own| own.id == node) else {
+            return Ok(None);
+        };
+        let mut object = self.empty()?;
+        let mut own = own.clone();
+        own.parent = None;
+        if let Some((_, world)) = (change.place)(node) {
+            // As large as scripts have made it.
+            own.transform.scale = world.to_scale_rotation_translation().0.to_array();
+        }
+        object.scene.nodes.push(own);
+        object.put_body(whole.collider(node).cloned(), node);
+        let seen = change.model.is_some() || whole.is_seen(node);
+        if !seen {
+            object.empty_nodes.insert(node);
+        }
+        object.set_component(node, name, change.settings.as_ref(), seen)?;
+        let Some(spec) = object.collider(node).cloned() else {
+            return Ok(None);
+        };
+        if let Entry::Vacant(first) = self.first().entry(node) {
+            let mut before = self.empty()?;
+            before.take(whole, &BTreeSet::from([node]));
+            first.insert(before);
+        }
+        whole.put_body(Some(spec.clone()), node);
+        Ok(Some(spec))
     }
 
     fn clip(&self, wanted: &Wanted) -> Result<ObjectClip> {
@@ -145,7 +214,10 @@ impl Supplier for Parts {
         progress.set(0.4);
         let game = project.configured_valid(&self.root, known, |scene, rules, setup_scene| {
             progress.set(0.7);
-            Game::with_setup(scene, rules, |setup| setup_scene(setup))
+            Game::with_setup(scene, rules, |setup| {
+                setup.as_part();
+                setup_scene(setup)
+            })
         })?;
         progress.set(0.9);
         // Copies may be made of these too.
@@ -161,6 +233,15 @@ impl Supplier for Parts {
         let name = Name::parse(change.name)?;
         let node = change.node;
         let mut whole = self.project();
+        if let Some(body) = self.plain_body(&mut whole, change, &name)? {
+            return Ok(Changed {
+                kind: Kind::Body,
+                game: None,
+                body: Some(body),
+                content: None,
+                bare: false,
+            });
+        }
         let mut object = self.empty()?;
         object.take(&whole, &BTreeSet::from([node]));
         let before = object.clone();
@@ -187,7 +268,8 @@ impl Supplier for Parts {
             return Ok(Changed {
                 kind: Kind::Shown,
                 game: None,
-                content: Arc::new(object),
+                body: None,
+                content: Some(Arc::new(object)),
                 bare: false,
             });
         }
@@ -236,7 +318,10 @@ impl Supplier for Parts {
             }
             part.tie(&whole, node, kind, change.place)?;
             Some(part.configured(&self.root, |scene, rules, setup_scene| {
-                Game::with_setup(scene, rules, |setup| setup_scene(setup))
+                Game::with_setup(scene, rules, |setup| {
+                    setup.as_part();
+                    setup_scene(setup)
+                })
             })?)
         };
         self.first().entry(node).or_insert(before);
@@ -244,7 +329,8 @@ impl Supplier for Parts {
         Ok(Changed {
             kind,
             game,
-            content: Arc::new(object),
+            body: None,
+            content: Some(Arc::new(object)),
             bare,
         })
     }
@@ -261,6 +347,12 @@ impl Supplier for Parts {
     fn enabled(&self, node: u32, name: &str) -> Result<bool> {
         let name = Name::parse(name)?;
         Ok(self.project().component(node, &name).is_some())
+    }
+
+    fn content(&self, nodes: &BTreeSet<u32>) -> Option<Content> {
+        let mut object = self.empty().ok()?;
+        object.take(&self.project(), nodes);
+        Some(Arc::new(object))
     }
 
     fn restore(&self, node: u32) -> Option<Content> {
@@ -491,7 +583,12 @@ impl Project {
         self.high_id = self.high_id.max(whole.high_id);
         let own = self.scene.nodes.pop();
         let own = own.ok_or_else(|| Error("the changed object is not there".into()))?;
-        let known = whole.nodes_by_id();
+        let wanted: BTreeSet<u32> = nodes.iter().map(|(node, _)| *node).collect();
+        let known = whole.scene.nodes.iter();
+        let known: BTreeMap<u32, &Node> = known
+            .filter(|node| wanted.contains(&node.id))
+            .map(|node| (node.id, node))
+            .collect();
         for (node, body) in nodes {
             let Some((parent, world)) = place(node) else {
                 return Err(Error(format!("object {node} is not in the game")));
@@ -550,14 +647,22 @@ impl Project {
 
     /// Take the components off objects.
     fn undress(&mut self, gone: &BTreeSet<u32>) {
+        /// Few objects of many are looked up one by one.
+        fn out<T>(from: &mut BTreeMap<u32, T>, gone: &BTreeSet<u32>) {
+            if gone.len() * 8 < from.len() {
+                gone.iter().for_each(|id| drop(from.remove(id)));
+            } else {
+                from.retain(|id, _| !gone.contains(id));
+            }
+        }
         let stays = |id: &u32| !gone.contains(id);
-        self.empty_nodes.retain(stays);
-        self.extras.retain(|id, _| stays(id));
-        self.cameras.components.retain(|id, _| stays(id));
-        self.lights.components.retain(|id, _| stays(id));
-        self.audio.components.retain(|id, _| stays(id));
-        self.audio_effects.components.retain(|id, _| stays(id));
-        self.particles.components.retain(|id, _| stays(id));
+        gone.iter().for_each(|id| drop(self.empty_nodes.remove(id)));
+        out(&mut self.extras, gone);
+        out(&mut self.cameras.components, gone);
+        out(&mut self.lights.components, gone);
+        out(&mut self.audio.components, gone);
+        out(&mut self.audio_effects.components, gone);
+        out(&mut self.particles.components, gone);
         self.effects.retain(|id| stays(&id));
         self.events.retain(|id| stays(&id));
         self.players.retain(|id| stays(&id));
@@ -566,13 +671,13 @@ impl Project {
         self.navigation.retain(|id| stays(&id));
         self.constraints.retain(|id| stays(&id));
         self.physics.retain(|id| stays(&id));
-        self.animators.components.retain(|id, _| stays(id));
-        self.animators.legacy.retain(|id, _| stays(id));
-        self.prefabs.retain(|id, _| stays(id));
-        self.inactive.retain(stays);
-        self.tags.retain(|id, _| stays(id));
-        self.scripts.retain(|id, _| stays(id));
-        self.surfaces.assignments.retain(|id, _| stays(id));
+        out(&mut self.animators.components, gone);
+        out(&mut self.animators.legacy, gone);
+        out(&mut self.prefabs, gone);
+        gone.iter().for_each(|id| drop(self.inactive.remove(id)));
+        out(&mut self.tags, gone);
+        out(&mut self.scripts, gone);
+        out(&mut self.surfaces.assignments, gone);
         if let Some(rules) = &mut self.rules {
             rules.bodies.retain(|body| stays(&body.node));
         }

@@ -922,3 +922,82 @@ fn a_rigidbody_without_a_collider_falls_through() {
         assert!((turns[1].as_f64().unwrap() - 0.05).abs() < 1e-6, "{turns}");
     }
 }
+
+/// Colliders and Rigidbodies put on by scripts one after another: what they
+/// are given, that they are read back, taken off, and are copied with it all.
+#[test]
+fn simple_bodies_take_the_short_way_and_are_whole() {
+    let bench = Bench::new("simple");
+    let mut game = bench.play(
+        r#"
+        fn start(ctx) {
+            let floor = ctx.create_object("Floor", vec3(0, -0.5, 0));
+            floor.add_component("Box Collider", #{ size: [60.0, 1.0, 60.0] });
+            let ball = ctx.create_object("Ball", vec3(0, 3, 0));
+            ball.add_component("Sphere Collider", #{ radius: 0.25, bounciness: 0.1 });
+            ball.add_component("Rigidbody", #{ mass: 2.0 });
+            ball.velocity = vec3(-1, 0, 0);
+            ball.set_component("Rigidbody", #{ mass: 4.0 });
+            ctx.save("speed", -ball.velocity.x);
+            ctx.save("mass", ball.mass);
+            ctx.save("radius", ball.component_settings("Sphere Collider").radius);
+            let big = ctx.create_object("Big", vec3(15, 3, 0));
+            big.scale = vec3(2, 4, 2);
+            big.model = "Cube";
+            big.add_component("Box Collider");
+            big.add_component("Rigidbody");
+            let copy = ctx.instantiate(ball, vec3(0, 3, 9));
+            ctx.state.copy = copy;
+            // Under another object it is a part of its body.
+            let part = ctx.create_object("Part", vec3(15, 6, 0));
+            part.parent = big;
+            part.add_component("Sphere Collider", #{ radius: 0.2 });
+            let gone = ctx.create_object("Gone", vec3(9, 3, 0));
+            gone.add_component("Capsule Collider");
+            gone.add_component("Rigidbody");
+            gone.remove_component("Rigidbody");
+            ctx.save("gone", [gone.has_component("Rigidbody"), gone.has_component("Capsule Collider"), gone.y]);
+            for wrong in ["small", "raduis"] {
+                try { gone.add_component("Sphere Collider", if wrong == "small" { #{ radius: -1.0 } } else { #{ raduis: 1.0 } }); }
+                catch (error) { ctx.save(wrong, `${error}`); }
+            }
+            ctx.after(2.0, "over");
+        }
+        fn over(ctx) {
+            ctx.save("heights", [ctx.find("Ball").y, ctx.find("Big").y, ctx.state.copy.y, ctx.find("Gone").y]);
+            ctx.save("over", true);
+        }"#,
+    );
+    let seen = until(&mut game, "over", json!(true));
+    let near = |value: &Value, wanted: f64, within: f64| {
+        let value = value.as_f64().unwrap_or_else(|| panic!("{seen:?}"));
+        assert!(
+            (value - wanted).abs() <= within,
+            "{value} {wanted}: {seen:?}"
+        );
+    };
+    near(&seen["speed"], 1.0, 1e-5);
+    near(&seen["mass"], 4.0, 1e-5);
+    near(&seen["radius"], 0.25, 1e-5);
+    assert_eq!(seen["gone"], json!([false, true, 3.0]));
+    let heights = &seen["heights"];
+    near(&heights[0], 0.25, 0.03);
+    near(&heights[1], 2.0, 0.05);
+    near(&heights[2], 0.25, 0.03);
+    near(&heights[3], 3.0, 1e-5);
+    assert!(seen["small"].as_str().unwrap().contains("out of range"));
+    assert!(seen["raduis"].as_str().unwrap().contains("unknown field"));
+    let game = game.game();
+    // Hosts hear of the bodies, and get all of an object at once.
+    let news = game.drain_growth();
+    let bodies = news.iter().filter_map(|news| match news {
+        axiom_game::growth::Growth::Body(node) => Some(*node),
+        _ => None,
+    });
+    let bodies: std::collections::BTreeSet<u32> = bodies.collect();
+    assert!(bodies.len() >= 4, "{bodies:?}");
+    let content = game.content_of(&bodies).unwrap();
+    let content = content.downcast::<axiom_project::Project>().unwrap();
+    assert_eq!(content.scene.nodes.len(), bodies.len());
+    assert!(bodies.iter().all(|id| content.collider(*id).is_some()));
+}

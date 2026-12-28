@@ -331,12 +331,16 @@ impl Project {
         Ok(())
     }
 
-    fn put_body(&mut self, spec: Option<BodySpec>, id: u32) {
+    pub(crate) fn put_body(&mut self, spec: Option<BodySpec>, id: u32) {
         let rules = self
             .rules
             .get_or_insert_with(|| axiom_game::Rules::physics_only(Vec::new()));
-        rules.bodies.retain(|body| body.node != id);
-        rules.bodies.extend(spec);
+        // New ones are at the end.
+        match (rules.bodies.iter().rposition(|body| body.node == id), spec) {
+            (Some(at), Some(spec)) => rules.bodies[at] = spec,
+            (Some(at), None) => drop(rules.bodies.remove(at)),
+            (None, spec) => rules.bodies.extend(spec),
+        }
     }
 
     /// Half the size of the object: its scale, a metre when it has none.

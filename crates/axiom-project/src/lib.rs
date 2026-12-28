@@ -375,6 +375,12 @@ impl Project {
     /// Validate structural references before any asset loading. Game and
     /// animation definitions must instantiate against the authored scene.
     pub fn validated_scene(&self) -> Result<Scene> {
+        self.checked_scene(true)
+    }
+
+    /// [`Self::validated_scene`]; without `game` nobody tries whether a game
+    /// can be made of it, as whoever asks makes one at once.
+    fn checked_scene(&self, game: bool) -> Result<Scene> {
         if self.version != 1 {
             return Err(Error(format!(
                 "the scene is of version {}, this engine reads version 1",
@@ -459,14 +465,14 @@ impl Project {
         self.validate_switches()?;
         self.validate_script_bindings()?;
         self.validate_surfaces()?;
-        if let Some(rules) = &self.rules {
+        if let Some(rules) = self.rules.as_ref().filter(|_| game) {
             Game::with_setup(&scene, rules, |setup| {
                 if let Some(clip) = &self.animation {
                     setup.set_animation(clip.clone())?;
                 }
                 Ok(())
             })?;
-        } else if let Some(clip) = &self.animation {
+        } else if let Some(clip) = self.animation.as_ref().filter(|_| game) {
             Player::new(clip.clone(), &scene)?;
         }
         Ok(scene)
@@ -523,6 +529,10 @@ impl Project {
 
     pub fn validate_assets(&self, root: &Path) -> Result<BTreeMap<String, bool>> {
         self.validated_scene()?;
+        self.checked_assets(root)
+    }
+
+    fn checked_assets(&self, root: &Path) -> Result<BTreeMap<String, bool>> {
         self.load_script_sources(root)?;
         let mut store = AssetStore::default();
         let mut assets = BTreeMap::new();
@@ -652,12 +662,13 @@ impl Project {
         let animators = self.animators.with_graphs(root)?;
         let held = self.held_assets(root)?;
         let shapes = self.known_shapes(root, &held)?;
+        let scene = self.checked_scene(false)?;
         if !valid {
-            self.validate_assets(root)?;
+            self.checked_assets(root)?;
         }
         let sources = self.load_script_sources(root)?;
         let modules = resources::load_modules(root, &sources)?;
-        make(&self.validated_scene()?, rules, &|setup| {
+        make(&scene, rules, &|setup| {
             if matches!(rules.version, 3 | 4) {
                 for path in self.visual.materials.keys() {
                     setup.allow_spawn_asset(path)?;

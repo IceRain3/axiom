@@ -61,6 +61,8 @@ pub struct Change<'a> {
     /// The model a script gave the object instead of its own: a file, or
     /// the name of a simple shape.
     pub model: Option<&'a str>,
+    /// The object has neither a parent nor children.
+    pub alone: bool,
     /// Parent and place in the world of an object now.
     pub place: &'a dyn Fn(u32) -> Option<(Option<u32>, Mat4)>,
 }
@@ -71,7 +73,10 @@ pub struct Changed {
     /// A game of the object and what it is tied to; None when only hosts
     /// have the component.
     pub game: Option<Game>,
-    pub content: Content,
+    /// Instead of that: its only physics is this collider or Rigidbody, and
+    /// hosts ask for the content themselves.
+    pub body: Option<crate::BodySpec>,
+    pub content: Option<Content>,
     /// It is a Mesh Collider without a mesh.
     pub bare: bool,
 }
@@ -158,6 +163,11 @@ pub trait Supplier: Send + Sync {
     /// Whether a component there is works.
     fn enabled(&self, node: u32, name: &str) -> Result<bool>;
 
+    /// What hosts need of objects as they are now.
+    fn content(&self, _nodes: &BTreeSet<u32>) -> Option<Content> {
+        None
+    }
+
     /// An object has the components it was built with again. Returns what
     /// hosts need of it, None when nothing was changed.
     fn restore(&self, node: u32) -> Option<Content>;
@@ -198,6 +208,9 @@ pub(crate) struct PartRest {
 pub enum Growth {
     /// Objects joined.
     Joined(Content, Option<Ready>),
+    /// The collider or Rigidbody of an object is another one: nothing that is
+    /// drawn or heard. [`crate::Game::content_of`] has all of it.
+    Body(u32),
     /// An object has other components now, `sound` among them.
     Changed {
         node: u32,
@@ -447,6 +460,40 @@ impl Stage {
         for (owner, joint) in held {
             joint3d::attach(&mut self.world, owner, joint)?;
         }
+        if waits {
+            self.world.park(entity)?;
+        }
+        Ok(())
+    }
+
+    /// [`Self::graft`] of a body that is tied to nothing.
+    pub(crate) fn put_body(&mut self, index: usize, spec: &crate::BodySpec) -> Result<()> {
+        let (body, (offset, rotation), frozen) =
+            crate::stage::body_of(spec, &self.world_of(index))?;
+        body.validate()?;
+        let (node, entity) = (self.objects[index].node, self.objects[index].entity);
+        // One that is switched off waits outside the world.
+        let waits = self.world.is_parked(entity);
+        if waits {
+            self.world.unpark(entity)?;
+        }
+        let new = Pieces::Body {
+            physics: PhysicsRuntime::default(),
+            body: Some(Box::new(body)),
+            mesh: None,
+            hold: Hold {
+                offset,
+                rotation,
+                frozen,
+                rotates: spec.physics.rotate || !frozen && body.angular.is_some(),
+                mass: spec.physics.mass,
+            },
+            driven: false,
+        };
+        let old = self.pull(index, Kind::Body)?;
+        let new = self.kept(index, &old, new);
+        self.changed.entry((node, Kind::Body)).or_insert(old);
+        self.push(index, new, &|entity| entity)?;
         if waits {
             self.world.park(entity)?;
         }
@@ -919,6 +966,11 @@ impl Game {
             .as_ref()
             .map(crate::behaviors::Behaviors::drain_growth)
             .unwrap_or_default()
+    }
+
+    /// What hosts need of objects as they are now (see [`Growth::Body`]).
+    pub fn content_of(&self, nodes: &BTreeSet<u32>) -> Option<Content> {
+        self.behaviors.as_ref()?.content_of(nodes)
     }
 
     /// Prepare new objects for the host where they are built, not on the

@@ -74,14 +74,18 @@ pub(crate) fn allow_asset(assets: &mut BTreeSet<String>, path: &str) -> Result<(
 }
 
 pub(crate) fn register_visuals(world: &mut World) -> Result<()> {
-    world.components_mut().register(
-        RUNTIME_VISUAL,
-        serde_json::json!({"type":"object","additionalProperties":false,"required":["asset","transform","tint"],"properties":{
-            "asset":{"type":["string","null"]},"transform":{"type":"object"},
-            "tint":{"type":"array","minItems":4,"maxItems":4,"items":{"type":"number","minimum":0,"maximum":1}}
-        }}),
-        RuntimeVisual::validate,
-    )
+    use std::sync::{Arc, LazyLock};
+    static SCHEMA: LazyLock<Arc<serde_json::Value>> = LazyLock::new(|| {
+        Arc::new(
+            serde_json::json!({"type":"object","additionalProperties":false,"required":["asset","transform","tint"],"properties":{
+                "asset":{"type":["string","null"]},"transform":{"type":"object"},
+                "tint":{"type":"array","minItems":4,"maxItems":4,"items":{"type":"number","minimum":0,"maximum":1}}
+            }}),
+        )
+    });
+    world
+        .components_mut()
+        .register(RUNTIME_VISUAL, SCHEMA.clone(), RuntimeVisual::validate)
 }
 
 pub type NativeHook = fn(&mut NativeTick<'_>) -> Result<()>;

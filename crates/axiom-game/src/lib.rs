@@ -371,6 +371,8 @@ pub struct GameSetup<'a> {
 /// Object settings installed after the setup.
 #[derive(Default)]
 struct SceneSetup {
+    /// See [`GameSetup::as_part`].
+    part: bool,
     nav_sources: BTreeMap<u32, navigation::NavSolid>,
     pools: Vec<Pool>,
     inactive: BTreeSet<u32>,
@@ -423,6 +425,11 @@ impl GameSetup<'_> {
     }
 
     /// The lights, cameras and sounds scripts may change, as authored.
+    /// The game is only made to join another one: it never starts over.
+    pub fn as_part(&mut self) {
+        self.scene_setup.part = true;
+    }
+
     pub fn set_looks(&mut self, looks: BTreeMap<u32, Look>) -> Result<()> {
         if looks.keys().any(|node| !self.entities.contains_key(node)) {
             return Err(Error("a look of an unknown object".into()));
@@ -1136,35 +1143,11 @@ impl Game {
                     // Created with its triangles (GameSetup::set_collider_meshes).
                     pending_meshes.insert(node.id, (*spec).clone());
                 } else {
-                    // The centre is in the object's axes, like its picture.
-                    let center = authored_rotation * Vec3::from_array(spec.collider.center);
-                    let position = (matrix.w_axis.truncate() + center).to_array();
-                    let mut body = if spec.dynamic && !spec.physics.kinematic {
-                        Body3d::dynamic(position, spec.half_extents)
-                    } else {
-                        Body3d::fixed(position, spec.half_extents)
-                    };
-                    body.kinematic = spec.dynamic && spec.physics.kinematic;
-                    body.shape = spec.shape;
-                    body.collision = spec.collision;
-                    spec.physics.validate()?;
-                    let turn = match spec.shape {
-                        ColliderShape::Capsule => {
-                            authored_rotation
-                                * axiom_physics::shapes::axis_rotation(
-                                    spec.collider.direction.index(),
-                                )
-                        }
-                        ColliderShape::Box => authored_rotation,
-                        _ => Quat::IDENTITY,
-                    };
-                    stage::orient(&mut body, turn);
-                    spec.physics.apply(&mut body);
-                    if stage::freeze(&mut body, spec.physics.rotate) {
+                    let (body, own, stiff) = stage::body_of(spec, matrix)?;
+                    if stiff {
                         frozen.insert(entity);
                     }
-                    let q0 = body.orientation();
-                    frame = (q0.conjugate() * center, q0.conjugate() * authored_rotation);
+                    frame = own;
                     world.insert_component(entity, BODY_COMPONENT, body)?;
                 }
             }
@@ -1364,7 +1347,9 @@ impl Game {
         stage.set_pools(&scene_setup.pools)?;
         // Colliders are told whose they are before anybody asks.
         stage.carry_static_children()?;
-        stage.checkpoint = stage.world.checkpoint()?;
+        if !scene_setup.part {
+            stage.checkpoint = stage.world.checkpoint()?;
+        }
         let mut game = Self {
             stage,
             player,

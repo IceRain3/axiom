@@ -23,6 +23,7 @@ use axiom_runtime::{Components, Entity, World};
 use glam::{Mat3, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::sync::{Arc, LazyLock};
 
 pub const BODY_COMPONENT: &str = "body3d";
 pub const GRAVITY: f32 = -9.81;
@@ -734,9 +735,11 @@ pub fn renumber(world: &mut World, id: impl Fn(u32) -> u32) {
 }
 
 pub fn initialize(world: &mut World) -> Result<()> {
+    // Every small game a component is made in asks for it.
+    static SCHEMA: LazyLock<Arc<Value>> = LazyLock::new(|| Body3d::schema().into());
     world.register_component_system(
         BODY_COMPONENT,
-        Body3d::schema(),
+        SCHEMA.clone(),
         Body3d::validate,
         "physics3d",
         physics_system,
