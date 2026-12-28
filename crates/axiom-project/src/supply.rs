@@ -188,7 +188,7 @@ impl Supplier for Parts {
             sleeping.extend(object.component(node, &name).map(|all| (name.clone(), all)));
         }
         drop(asleep);
-        object.set_component(node, &name, settings.as_ref())?;
+        object.set_component(node, &name, settings.as_ref(), change.model.is_some())?;
         let walks = object.physics.character_controllers.contains_key(&node);
         if walks && object.collider(node).is_some() {
             return Err(Error(

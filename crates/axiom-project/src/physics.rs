@@ -116,6 +116,12 @@ impl Project {
         nodes.get(&self.owner_of(body.node))?.asset.clone()
     }
 
+    /// Whether the object itself has a mesh (the first scenes had cubes
+    /// without a file) or a Terrain.
+    pub fn is_seen(&self, id: u32) -> bool {
+        !self.empty_nodes.contains(&id) || self.terrain_of(id).is_some()
+    }
+
     /// Whether an object has a Mesh Collider that finds no mesh.
     pub fn has_bare_collider(&self, id: u32) -> bool {
         self.collider(id).is_some_and(|body| {

@@ -489,7 +489,10 @@ fn the_mesh_examples_do_what_they_say() {
                     .insert("brick".into(), brick);
             }
             if agent {
-                project = project.stage_collider(2, None).unwrap();
+                // The collider, then the Rigidbody.
+                for _ in 0..2 {
+                    project = project.stage_collider(2, None).unwrap();
+                }
                 let settings: axiom_game::navigation::NavMeshAgentSettings =
                     serde_json::from_value(serde_json::json!({"radius": 0.3, "speed": 8.0}))
                         .unwrap();

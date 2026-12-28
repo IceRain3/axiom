@@ -76,6 +76,7 @@ pub use axiom_physics::joint3d::Motion;
 pub use cameras::{CameraClear, CameraRig, CameraSettings};
 pub use check::{scene_files, CheckMessage, SceneCheck, MAX_CHECK_SECONDS};
 pub use clipboard::{ClipCollider, ClipObject, ObjectClip, PasteTarget, CLIP_VERSION};
+pub use colliders::on_rigidbody;
 pub use data_assets::{check_data_path, DataAsset, DATA_EXTENSION, MAX_DATA_BYTES};
 pub use deletion::DeletionImpact;
 pub use extras::{Extra, Repeatable, MAX_EXTRAS_PER_OBJECT};

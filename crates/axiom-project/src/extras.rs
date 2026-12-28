@@ -167,7 +167,7 @@ impl Project {
     /// Whether the object itself has a component of this kind.
     pub fn has_component(&self, id: u32, kind: Repeatable) -> bool {
         match kind {
-            Repeatable::Collider => self.collider(id).is_some(),
+            Repeatable::Collider => self.has_collider(id),
             Repeatable::Audio => self.audio.components.contains_key(&id),
             Repeatable::Particles => self.particles.components.contains_key(&id),
             Repeatable::Light => self.lights.components.contains_key(&id),
@@ -290,9 +290,15 @@ impl Project {
         };
         match kind {
             Repeatable::Collider => {
-                for body in self.rules.iter_mut().flat_map(|rules| &mut rules.bodies) {
-                    if body.node == from {
-                        body.node = to;
+                if let Some(mut body) = self.collider(from).cloned() {
+                    body.node = to;
+                    if let Some(own) = self.collider(to) {
+                        body = crate::colliders::on_rigidbody(body, own);
+                    }
+                    if let Some(rules) = &mut self.rules {
+                        let others = |node: u32| node != from && node != to;
+                        rules.bodies.retain(|body| others(body.node));
+                        rules.bodies.push(body);
                     }
                 }
             }

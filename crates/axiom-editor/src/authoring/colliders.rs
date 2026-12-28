@@ -108,7 +108,7 @@ pub(crate) fn add(session: &mut ProjectSession, id: u32, shape: ColliderShape) -
         return Err(Error(reason.into()));
     }
     let project = session.project();
-    if project.collider(id).is_some() {
+    if project.has_collider(id) {
         return Err(Error("The object already has a collider.".into()));
     }
     match shape {
@@ -134,6 +134,10 @@ pub(crate) fn add(session: &mut ProjectSession, id: u32, shape: ColliderShape) -
         dynamic: false,
     };
     fit(session, &mut spec)?;
+    if let Some(body) = session.project().collider(id) {
+        // A Rigidbody was waiting for it.
+        spec = axiom_project::on_rigidbody(spec, body);
+    }
     session.set_collider(id, spec)
 }
 
@@ -148,8 +152,8 @@ pub(crate) fn rigidbody_reason(session: &ProjectSession, id: u32) -> Option<&'st
     }
 }
 
-/// Make the object a dynamic body; an object without a collider gets a box
-/// fitted to its mesh in the same undo step.
+/// Make the object a dynamic body; an object with a mesh and without a
+/// collider gets a box fitted to the mesh in the same undo step.
 pub(crate) fn add_rigidbody(session: &mut ProjectSession, id: u32) -> Result<()> {
     if let Some(reason) = rigidbody_reason(session, id) {
         return Err(Error(reason.into()));
@@ -159,7 +163,8 @@ pub(crate) fn add_rigidbody(session: &mut ProjectSession, id: u32) -> Result<()>
 }
 
 /// The body an object gets with a Rigidbody: its collider made dynamic, the
-/// capsule of its Character Controller, or a box fitted to its mesh.
+/// capsule of its Character Controller, or a box fitted to its mesh. With
+/// nothing to be seen it touches nothing, unless its children do.
 pub(crate) fn rigidbody_spec(session: &ProjectSession, id: u32) -> Result<BodySpec> {
     let spec = match session.project().collider(id) {
         Some(spec) => BodySpec {
@@ -184,7 +189,8 @@ pub(crate) fn rigidbody_spec(session: &ProjectSession, id: u32) -> Result<BodySp
                     spec.half_extents = capsule.half_extents();
                     spec.collider.center = capsule.center;
                 }
-                None => fit(session, &mut spec)?,
+                None if session.project().is_seen(id) => fit(session, &mut spec)?,
+                None => spec.shape = ColliderShape::None,
             }
             spec
         }
@@ -199,6 +205,10 @@ pub(crate) fn remove_rigidbody(session: &mut ProjectSession, id: u32) -> Result<
         .collider(id)
         .filter(|spec| spec.dynamic)
         .ok_or_else(|| Error(format!("object {id} has no Rigidbody")))?;
+    if spec.shape == ColliderShape::None {
+        let (generation, revision) = (session.document_generation(), session.revision());
+        return session.remove_collider(id, generation, revision);
+    }
     let defaults = axiom_game::BodyPhysics::default();
     let spec = BodySpec {
         dynamic: false,
@@ -245,6 +255,7 @@ fn outline(spec: &BodySpec) -> Wireframe {
             }
         };
     match spec.shape {
+        ColliderShape::None => Vec::new(),
         ColliderShape::Sphere => {
             let mut lines = Vec::with_capacity(STEPS * 3);
             for (a, b) in [(Vec3::X, Vec3::Y), (Vec3::X, Vec3::Z), (Vec3::Y, Vec3::Z)] {
@@ -344,6 +355,43 @@ mod tests {
         assert!(add_all(&mut session, &[id], ColliderShape::Terrain).is_err());
         assert_eq!(session.revision(), revision);
         assert_eq!(session.project().extras.len(), 1);
+    }
+
+    /// A Rigidbody on an object without a mesh has no collider; one added
+    /// later is its own, and it stays when that goes.
+    #[test]
+    fn a_rigidbody_of_an_empty_object_waits_for_a_collider() {
+        use crate::object_catalog::ObjectType;
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata");
+        let mut session = ProjectSession::new(&root).unwrap();
+        let request = crate::object_catalog::AddRequest {
+            parent: None,
+            generation: session.document_generation(),
+        };
+        let id = session.add_object(request, ObjectType::Empty).unwrap();
+        add_rigidbody(&mut session, id).unwrap();
+        let body = |session: &ProjectSession| session.project().collider(id).cloned();
+        let bare = body(&session).unwrap();
+        assert!(bare.dynamic && bare.shape == ColliderShape::None);
+        assert!(wireframe(&bare, Vec3::ZERO, Quat::IDENTITY).is_empty());
+        let mut heavy = bare;
+        heavy.physics.mass = 9.0;
+        session.set_collider(id, heavy).unwrap();
+        add_all(&mut session, &[id], ColliderShape::Sphere).unwrap();
+        let with = body(&session).unwrap();
+        assert!(with.dynamic && with.shape == ColliderShape::Sphere);
+        assert_eq!(with.physics.mass, 9.0);
+        assert!(session.project().extras.is_empty());
+        // Another one goes beside it, and takes its place.
+        add_all(&mut session, &[id], ColliderShape::Box).unwrap();
+        for shape in [ColliderShape::Box, ColliderShape::None] {
+            let (generation, revision) = (session.document_generation(), session.revision());
+            session.remove_collider(id, generation, revision).unwrap();
+            let left = body(&session).unwrap();
+            assert!(left.dynamic && left.shape == shape && left.physics.mass == 9.0);
+        }
+        remove_rigidbody(&mut session, id).unwrap();
+        assert!(body(&session).is_none());
     }
 
     /// A turned object: the box is fitted along its own axes, drawn where

@@ -1147,7 +1147,7 @@ Input: `effects` (object), `id` (integer).
 
 ### set_collider
 
-*change* — Add or replace an object's collider; spec is {node, half_extents, shape, collision, dynamic, physics?: {mass, gravity_scale, damping, friction, bounciness, rotate, trigger}}.
+*change* — Add or replace an object's collider; spec is {node, half_extents, shape, collision, dynamic, physics?: {mass, gravity_scale, damping, friction (0..100), bounciness (0..1), friction_combine and bounce_combine (average, minimum, multiply, maximum; old for scenes saved before there was a choice), rotate, trigger}}.
 
 Input: `id` (integer), `spec` (object).
 

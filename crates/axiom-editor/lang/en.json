@@ -1308,6 +1308,7 @@
  "Произведение": "Multiply",
  "Большее": "Maximum",
  "Если у двух коллайдеров выбрано разное, действует то, что ниже в списке.": "If the two colliders are set differently, the one lower in the list counts.",
+ "Своего коллайдера нет: тело касается других только коллайдерами детей, а без них проваливается сквозь всё.": "It has no collider of its own: the body touches others only with the colliders of its children, and without those it falls through everything.",
  "Упругость": "Bounciness",
  "Уровни детализации: пока высота группы на экране (доля высоты кадра, «Размер» — её мировой размер) не меньше порога уровня, видны его объекты, а объекты остальных уровней скрыты; ниже последнего порога скрыто всё. Объекты — сам объект и его потомки.": "Levels of detail: while the group's height on screen (a share of the frame's height; Size is its size in the world) is not less than a level's threshold, that level's objects are seen and those of the other levels are hidden; below the last threshold everything is hidden. The objects are the object itself and its descendants.",
  "Ускорение": "Acceleration",

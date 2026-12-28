@@ -1,9 +1,52 @@
 //! Collider authoring uses the existing serialized body specification.
 use super::Project;
 use axiom_core::{Error, Result};
-use axiom_game::{BodySpec, Rules};
+use axiom_game::{BodySpec, ColliderShape, Rules};
+
+/// A Rigidbody without a collider.
+pub fn bare(body: &BodySpec) -> BodySpec {
+    let material = axiom_game::BodyPhysics::fresh();
+    BodySpec {
+        node: body.node,
+        half_extents: [0.5; 3],
+        shape: ColliderShape::None,
+        collision: Default::default(),
+        dynamic: body.dynamic,
+        physics: axiom_game::BodyPhysics {
+            friction: material.friction,
+            bounciness: material.bounciness,
+            friction_combine: material.friction_combine,
+            bounce_combine: material.bounce_combine,
+            trigger: false,
+            ..body.physics
+        },
+        collider: Default::default(),
+    }
+}
+
+/// A collider on an object with a Rigidbody: both together.
+pub fn on_rigidbody(mut collider: BodySpec, body: &BodySpec) -> BodySpec {
+    collider.dynamic = body.dynamic;
+    collider.physics = axiom_game::BodyPhysics {
+        friction: collider.physics.friction,
+        bounciness: collider.physics.bounciness,
+        friction_combine: collider.physics.friction_combine,
+        bounce_combine: collider.physics.bounce_combine,
+        trigger: collider.physics.trigger,
+        ..body.physics
+    };
+    collider
+}
 
 impl Project {
+    /// Whether the object has a collider, not only a Rigidbody.
+    pub fn has_collider(&self, id: u32) -> bool {
+        self.collider(id)
+            .is_some_and(|body| body.shape != ColliderShape::None)
+    }
+
+    /// The collider of an object with its Rigidbody. A Rigidbody alone has
+    /// no shape ([`ColliderShape::None`]).
     pub fn collider(&self, id: u32) -> Option<&BodySpec> {
         self.rules
             .as_ref()?
@@ -59,15 +102,7 @@ impl Project {
                 let node = next.node;
                 let mut spec = next.clone();
                 spec.node = id;
-                spec.dynamic = old.dynamic;
-                spec.physics = axiom_game::BodyPhysics {
-                    friction: next.physics.friction,
-                    bounciness: next.physics.bounciness,
-                    friction_combine: next.physics.friction_combine,
-                    bounce_combine: next.physics.bounce_combine,
-                    trigger: next.physics.trigger,
-                    ..old.physics
-                };
+                let spec = on_rigidbody(spec, &old);
                 rules
                     .bodies
                     .retain(|body| body.node != id && body.node != node);
@@ -77,6 +112,10 @@ impl Project {
                 return Ok(candidate);
             }
             rules.bodies.retain(|body| body.node != id);
+            if old.dynamic && old.shape != ColliderShape::None && rules.player != id {
+                // The Rigidbody stays by itself.
+                rules.bodies.push(bare(&old));
+            }
             if rules.player == id {
                 if matches!(rules.version, 1 | 2) {
                     // Confirmed by the caller: preserve unrelated physics, not
@@ -95,7 +134,28 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axiom_game::{ColliderShape, CollisionFilter};
+    use axiom_game::CollisionFilter;
+
+    #[test]
+    fn a_rigidbody_stays_without_its_collider() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata");
+        let project = Project::load(&root.join("projects/orb-run.ascene")).unwrap();
+        let mut spec = project.collider(7).unwrap().clone();
+        spec.dynamic = true;
+        spec.physics.mass = 7.0;
+        let with = project.stage_collider(7, Some(spec)).unwrap();
+        let bare = with.stage_collider(7, None).unwrap();
+        let body = bare.collider(7).unwrap();
+        assert!(body.dynamic && body.physics.mass == 7.0);
+        assert_eq!(body.shape, ColliderShape::None);
+        assert!(!bare.has_collider(7));
+        let text = serde_json::to_string(&bare).unwrap();
+        let read: Project = serde_json::from_str(&text).unwrap();
+        assert_eq!(read.collider(7), Some(body));
+        read.start_portable_game(&root).unwrap().shutdown().unwrap();
+        // Taken away as well it leaves nothing.
+        assert!(bare.stage_collider(7, None).unwrap().collider(7).is_none());
+    }
 
     #[test]
     fn sample_collider_edit_and_removal_preserve_objects_and_other_bodies() {

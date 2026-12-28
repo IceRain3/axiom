@@ -206,12 +206,13 @@ impl Project {
 
     /// Give an object a component, change the settings named in `changes`
     /// of the one it has, or take it away (None). Nothing but the values is
-    /// checked here.
+    /// checked here. `seen`: scripts gave it a model.
     pub(crate) fn set_component(
         &mut self,
         id: u32,
         name: &Name,
         changes: Option<&Map<String, Value>>,
+        seen: bool,
     ) -> Result<()> {
         let now = self.component(id, name);
         if changes.is_none() && now.is_none() {
@@ -234,7 +235,7 @@ impl Project {
             // The others know what they start with themselves.
             _ if changes.is_some_and(|changes| !changes.is_empty()) => {
                 let mut blank = self.clone();
-                let made = blank.set_component(id, name, Some(&Map::new()));
+                let made = blank.set_component(id, name, Some(&Map::new()), seen);
                 made.ok().and_then(|()| blank.component(id, name))
             }
             _ => None,
@@ -242,7 +243,7 @@ impl Project {
         let all = changes.map(|changes| merged(start, changes));
         match name {
             Name::Collider(shape) => return self.set_collider(id, *shape, all),
-            Name::Rigidbody => return self.set_rigidbody(id, all),
+            Name::Rigidbody => return self.set_rigidbody(id, all, seen),
             Name::Light => match all {
                 Some(all) => {
                     let light: crate::LightSettings = read(all)?;
@@ -296,7 +297,7 @@ impl Project {
             Name::Physics(kind) => {
                 let bodies = self.collider(id).is_some_and(|spec| spec.dynamic);
                 if all.is_some() && kind.needs_rigidbody() && !bodies {
-                    self.set_rigidbody(id, Some(json!({})))?;
+                    self.set_rigidbody(id, Some(json!({})), seen)?;
                 }
                 self.physics.set(id, *kind, all)?;
             }
@@ -373,9 +374,10 @@ impl Project {
 
     fn set_collider(&mut self, id: u32, shape: ColliderShape, all: Option<Value>) -> Result<()> {
         let Some(all) = all else {
-            // Without a shape there is nothing to push: the Rigidbody goes
-            // with it.
-            self.put_body(None, id);
+            // The Rigidbody stays by itself.
+            let body = self.collider(id).filter(|body| body.dynamic);
+            let bare = body.map(crate::colliders::bare);
+            self.put_body(bare, id);
             return Ok(());
         };
         #[derive(serde::Deserialize)]
@@ -408,7 +410,11 @@ impl Project {
                 id,
                 shape,
             );
-            (spec.shape, spec.half_extents) = (shape, bare.half_extents);
+            if spec.shape == ColliderShape::None {
+                spec = crate::colliders::on_rigidbody(bare, &spec);
+            } else {
+                (spec.shape, spec.half_extents) = (shape, bare.half_extents);
+            }
         }
         if let Some(size) = wanted.size {
             spec.half_extents = size.map(|side| side * 0.5);
@@ -452,8 +458,14 @@ impl Project {
         Ok(())
     }
 
-    fn set_rigidbody(&mut self, id: u32, all: Option<Value>) -> Result<()> {
-        let mut spec = self.body_or_new(id, ColliderShape::Box);
+    fn set_rigidbody(&mut self, id: u32, all: Option<Value>, seen: bool) -> Result<()> {
+        // What is seen gets a box of its size, nothing gets none.
+        let shape = if seen || self.is_seen(id) {
+            ColliderShape::Box
+        } else {
+            ColliderShape::None
+        };
+        let mut spec = self.body_or_new(id, shape);
         match all {
             Some(all) => {
                 let kept = spec.physics;
@@ -467,7 +479,8 @@ impl Project {
             }
             None => spec.dynamic = false,
         }
-        self.put_body(Some(spec), id);
+        let empty = !spec.dynamic && spec.shape == ColliderShape::None;
+        self.put_body((!empty).then_some(spec), id);
         Ok(())
     }
 

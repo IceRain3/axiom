@@ -862,3 +862,47 @@ fn colliders_and_joints_of_made_objects_work() {
     assert_eq!(about.len(), 1, "{told:?}");
     assert!(about[0].text.contains("Nothing"), "{told:?}");
 }
+
+/// A Rigidbody alone touches nothing; what is seen gets a box, and a
+/// collider added later is that of the body.
+#[test]
+fn a_rigidbody_without_a_collider_falls_through() {
+    let bench = Bench::new("bare");
+    let mut game = bench.play(
+        r#"
+        fn start(ctx) {
+            let floor = ctx.create_object("Floor", vec3(0, 0, 0));
+            floor.add_component("Box Collider", #{ size: [40.0, 1.0, 40.0] });
+            for name in ["Alone", "Seen", "Later", "Taken"] {
+                let one = ctx.create_object(name, vec3(ctx.state.x ?? 0, 3, 0));
+                ctx.state.x = (ctx.state.x ?? 0) + 3;
+                if name == "Seen" { one.model = "Cube"; }
+                one.add_component("Rigidbody", #{ mass: 3.0 });
+                if name != "Alone" && name != "Seen" {
+                    one.add_component("Box Collider");
+                }
+                if name == "Taken" { one.remove_component("Box Collider"); }
+                ctx.save("mass" + name, one.mass);
+            }
+            ctx.after(1.5, "over");
+        }
+        fn over(ctx) {
+            for name in ["Alone", "Seen", "Later", "Taken"] {
+                ctx.save(name, ctx.find(name).y);
+            }
+            ctx.save("over", true);
+        }"#,
+    );
+    let seen = until(&mut game, "over", json!(true));
+    for (name, stands) in [
+        ("Alone", false),
+        ("Seen", true),
+        ("Later", true),
+        ("Taken", false),
+    ] {
+        let height = seen[name].as_f64().unwrap();
+        assert_eq!((height - 1.0).abs() < 0.03, stands, "{name}: {seen:?}");
+        assert_eq!(height < -3.0, !stands, "{name}: {seen:?}");
+        assert_eq!(seen[&format!("mass{name}")], json!(3.0));
+    }
+}
