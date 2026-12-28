@@ -82,8 +82,9 @@ pub struct ProjectSession {
     add_request: Option<AddRequest>,
     /// Where the open Add Object window creates objects (None: closed).
     catalog_target: Option<AddRequest>,
-    /// What the Scene view looks at.
+    /// What the Scene view looks at, and the object it was asked to show.
     view_point: [f32; 3],
+    frame_request: Option<u32>,
     delete_request: Option<DeleteRequest>,
     /// Revision of the last open or save; other revisions are unsaved.
     saved_revision: u64,
@@ -388,6 +389,7 @@ impl ProjectSession {
             add_request: None,
             catalog_target: None,
             view_point: [0.0; 3],
+            frame_request: None,
             delete_request: None,
             saved_revision: 0,
             open_request: None,
@@ -2394,6 +2396,19 @@ impl ProjectSession {
         }
     }
 
+    /// Ask the Scene view to show an object whole.
+    pub fn request_frame(&mut self, id: u32) -> Result<()> {
+        if !self.project.objects().any(|node| node.id == id) {
+            return Err(Error(format!("no object {id}")));
+        }
+        self.frame_request = Some(id);
+        Ok(())
+    }
+
+    pub(crate) fn take_frame_request(&mut self) -> Option<u32> {
+        self.frame_request.take()
+    }
+
     /// [`Self::add_object_at`] where such an object always is at first.
     pub fn add_object(&mut self, request: AddRequest, kind: ObjectType) -> Result<u32> {
         self.add_object_at(request, kind, None)
@@ -3091,6 +3106,7 @@ impl ProjectSession {
             add_request: None,
             catalog_target: None,
             view_point: [0.0; 3],
+            frame_request: None,
             delete_request: None,
             saved_revision: revision,
             open_request: None,
@@ -4203,6 +4219,10 @@ mod tests {
         for wrong in [[f32::NAN, 0.0, 0.0], [0.0, 1e6, 0.0]] {
             assert!(add(None, cube, Some(wrong)).is_err());
         }
+        assert!(session.request_frame(999).is_err());
+        session.request_frame(parent).unwrap();
+        assert_eq!(session.take_frame_request(), Some(parent));
+        assert_eq!(session.take_frame_request(), None);
     }
 
     #[test]

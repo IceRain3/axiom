@@ -228,6 +228,20 @@ impl Orbit {
         self.target = (self.target + delta).clamp(Vec3::splat(-100000.0), Vec3::splat(100000.0));
     }
 
+    /// Part of the way to another view, 0 to 1, slow at both ends.
+    fn toward(self, other: Self, share: f32) -> Self {
+        let share = share.clamp(0.0, 1.0);
+        let share = share * share * (3.0 - 2.0 * share);
+        let half = std::f32::consts::PI;
+        let turn = (other.yaw - self.yaw + half).rem_euclid(half * 2.0) - half;
+        Self {
+            target: self.target.lerp(other.target, share),
+            yaw: self.yaw + turn * share,
+            pitch: self.pitch + (other.pitch - self.pitch) * share,
+            distance: self.distance * (other.distance / self.distance).powf(share),
+        }
+    }
+
     /// Centre `center` with a sphere of `radius` filling the view (F).
     fn frame(&mut self, center: Vec3, radius: f32) {
         self.target = center;
@@ -544,9 +558,71 @@ struct EditAnimation {
     clock: Instant,
 }
 
+/// The sphere around some objects and all under them: around their meshes,
+/// else around their icons and colliders, else around their places. None for
+/// objects of the interface, which are not in the scene.
+fn sphere_of(
+    project: &axiom_project::Project,
+    ids: &[u32],
+    shapes: &[(u32, Mat4, Bounds)],
+    worlds: &BTreeMap<u32, Mat4>,
+) -> Option<(Vec3, f32)> {
+    let interface = |id: &u32| project.ui.rect_transforms.contains_key(id);
+    let mut under: std::collections::BTreeSet<u32> =
+        ids.iter().copied().filter(|id| !interface(id)).collect();
+    if under.is_empty() {
+        return None;
+    }
+    let mut known = 0;
+    while known != under.len() {
+        known = under.len();
+        let nodes = project.scene.nodes.iter();
+        let children = nodes.filter(|node| node.parent.is_some_and(|id| under.contains(&id)));
+        let children: Vec<u32> = children.map(|node| node.id).collect();
+        under.extend(children);
+    }
+    let (mut low, mut high) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
+    let mut around = |meshes: bool| {
+        for (id, model, bounds) in shapes {
+            if under.contains(id) && project.empty_nodes.contains(id) != meshes {
+                for corner in 0..8 {
+                    let pick = |axis: usize| match corner >> axis & 1 {
+                        0 => bounds.min[axis],
+                        _ => bounds.max[axis],
+                    };
+                    let at = model.transform_point3(Vec3::new(pick(0), pick(1), pick(2)));
+                    low = low.min(at);
+                    high = high.max(at);
+                }
+            }
+        }
+        low.is_finite() && high.is_finite()
+    };
+    if around(true) {
+        return Some(((low + high) * 0.5, (high - low).length() * 0.5));
+    }
+    if around(false) {
+        // An icon says nothing about a size.
+        return Some(((low + high) * 0.5, ((high - low).length() * 0.5).max(1.0)));
+    }
+    let places = ids.iter().filter_map(|id| worlds.get(id));
+    let mut far = (Vec3::INFINITY, Vec3::NEG_INFINITY);
+    for place in places.map(|world| world.w_axis.truncate()) {
+        far = (far.0.min(place), far.1.max(place));
+    }
+    let size = (far.1 - far.0).length() * 0.5;
+    size.is_finite()
+        .then(|| ((far.0 + far.1) * 0.5, size.max(1.0)))
+}
+
+/// Seconds the camera takes to go to an object.
+const GLIDE: f32 = 0.2;
+
 struct Viewport {
     renderer: Renderer3d,
     orbit: Orbit,
+    /// The view goes from one place to another, for so many seconds now.
+    glide: Option<(Orbit, Orbit, f32)>,
     grid: bool,
     /// Show the sky behind the scene (else a plain dark background).
     sky: bool,
@@ -737,6 +813,7 @@ impl Viewport {
         Ok(Self {
             renderer,
             orbit: Orbit::default(),
+            glide: None,
             grid: true,
             sky: true,
             show_all_colliders: false,
@@ -2673,25 +2750,39 @@ impl Viewport {
         }
     }
 
-    /// Frame the selected object (F).
+    /// Show the selected objects whole (F).
     fn frame_selected(&mut self, session: &ProjectSession) {
-        let Some(id) = session.selected() else {
+        self.frame(session, session.selection());
+    }
+
+    /// Go to a view of some objects with all that is under them.
+    fn frame(&mut self, session: &ProjectSession, ids: &[u32]) {
+        let sphere = sphere_of(session.shown_project(), ids, &self.objects, &self.worlds);
+        if let Some((center, radius)) = sphere {
+            let mut there = self.orbit;
+            there.frame(center, radius);
+            self.glide = Some((self.orbit, there, 0.0));
+        }
+    }
+
+    /// The next step of the way of the view, unless the user steers.
+    fn glide(&mut self, ui: &egui::Ui, before: Orbit) {
+        let Some((from, to, elapsed)) = &mut self.glide else {
             return;
         };
-        let bounds = self.objects.iter().find(|(object, _, _)| *object == id);
-        let (center, radius) = match bounds {
-            Some((_, model, bounds)) => {
-                let center = model.transform_point3((bounds.min + bounds.max) * 0.5);
-                let (scale, _, _) = model.to_scale_rotation_translation();
-                let radius = (bounds.max - bounds.min).length() * 0.5 * scale.max_element();
-                (center, radius)
-            }
-            None => match self.worlds.get(&id) {
-                Some(world) => (world.w_axis.truncate(), 1.0),
-                None => return,
-            },
-        };
-        self.orbit.frame(center, radius);
+        let steered = before.target != self.orbit.target
+            || before.distance != self.orbit.distance
+            || (before.yaw, before.pitch) != (self.orbit.yaw, self.orbit.pitch);
+        if steered {
+            self.glide = None;
+            return;
+        }
+        *elapsed += ui.input(|input| input.stable_dt).clamp(0.0, 0.05);
+        self.orbit = from.toward(*to, *elapsed / GLIDE);
+        if *elapsed >= GLIDE {
+            self.glide = None;
+        }
+        ui.ctx().request_repaint();
     }
 
     /// Camera navigation: Alt+LMB orbit, RMB look (+WASD/QE fly, Shift
@@ -2791,6 +2882,7 @@ impl Viewport {
             self.frame_selected(session);
         }
         if pressed(egui::Key::Home) {
+            self.glide = None;
             self.orbit = Orbit::default();
         }
         if before != (self.tool, self.space) {
@@ -3165,7 +3257,12 @@ impl SceneView for Viewport {
         if !playing {
             self.shortcuts(ui, &response, session);
         }
+        if let Some(id) = session.take_frame_request() {
+            self.frame(session, &[id]);
+        }
+        let before = self.orbit;
         self.navigate(ui, &response, rect);
+        self.glide(ui, before);
         session.set_view_point(self.orbit.target);
         let painter = ui.painter_at(rect);
         let camera = self.orbit.camera();
@@ -4862,6 +4959,77 @@ mod tests {
             )),
             egui::pos2(748.0, 56.0)
         );
+    }
+
+    /// A knight (an empty root with meshes under it), a lamp, an empty
+    /// object and an element of the interface.
+    #[test]
+    fn objects_are_framed_with_all_under_them() {
+        use axiom_scene::{Document, Node, Scene, Transform};
+        let node = |id: u32, parent: Option<u32>| Node {
+            id,
+            name: format!("N{id}"),
+            parent,
+            transform: Transform::default(),
+            asset: None,
+        };
+        let parents = [
+            (1, None),
+            (2, Some(1)),
+            (3, Some(2)),
+            (4, None),
+            (5, None),
+            (6, None),
+        ];
+        let nodes = parents.map(|(id, parent)| node(id, parent)).to_vec();
+        let scene = Scene::new(Document { version: 1, nodes }).unwrap();
+        let mut project =
+            axiom_project::Project::from_scene(Path::new("."), &scene, None, None).unwrap();
+        project.empty_nodes.extend([1, 2, 4, 5, 6]);
+        project.ui.rect_transforms.insert(6, Default::default());
+        let at = |x: f32, y: f32| Mat4::from_translation(Vec3::new(x, y, 0.0));
+        let tall = at(5.0, 1.0) * Mat4::from_scale(Vec3::new(1.0, 2.0, 1.0));
+        let shapes = [
+            (2, at(90.0, 0.0), Bounds::CUBE),
+            (3, tall, Bounds::CUBE),
+            (
+                4,
+                at(0.0, 3.0) * Mat4::from_scale(Vec3::splat(0.6)),
+                Bounds::CUBE,
+            ),
+        ];
+        let worlds = BTreeMap::from([(5, at(-7.0, 0.0)), (6, at(0.0, 0.0))]);
+        let sphere = |ids: &[u32]| sphere_of(&project, ids, &shapes, &worlds);
+        // Its icons far away do not count beside a mesh.
+        let (center, radius) = sphere(&[1]).unwrap();
+        assert!(center.distance(Vec3::new(5.0, 1.0, 0.0)) < 1e-5, "{center}");
+        assert!((radius - 6.0_f32.sqrt() / 2.0).abs() < 1e-5, "{radius}");
+        assert_eq!(sphere(&[4]).unwrap(), (Vec3::Y * 3.0, 1.0));
+        assert_eq!(sphere(&[5]).unwrap(), (Vec3::X * -7.0, 1.0));
+        assert_eq!(sphere(&[6]), None);
+        assert_eq!(sphere(&[]), None);
+        let (_, both) = sphere(&[1, 3]).unwrap();
+        assert!((both - radius).abs() < 1e-5);
+    }
+
+    #[test]
+    fn the_view_glides_the_short_way() {
+        let from = Orbit {
+            yaw: 6.2,
+            ..Orbit::default()
+        };
+        let mut to = Orbit {
+            yaw: 0.1,
+            ..Orbit::default()
+        };
+        to.frame(Vec3::X * 10.0, 1.0);
+        let half = from.toward(to, 0.5);
+        assert!((half.target.x - 5.0).abs() < 1e-4);
+        assert!((half.yaw - 6.29).abs() < 0.02, "{}", half.yaw);
+        assert!(half.distance < from.distance && half.distance > to.distance);
+        let end = from.toward(to, 1.5);
+        assert!(end.eye().distance(to.eye()) < 1e-3);
+        assert!(from.toward(to, 0.0).eye().distance(from.eye()) < 1e-3);
     }
 
     /// The pixels of a 200×200 picture, 1024 bytes a row.

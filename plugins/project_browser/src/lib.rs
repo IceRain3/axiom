@@ -627,6 +627,8 @@ impl Browser {
             return match action {
                 TreeAction::Select(Some(path)) => {
                     self.navigate(path);
+                // It does not ask for double clicks.
+                TreeAction::Open(_) => Ok(()),
                     Ok(())
                 }
                 TreeAction::Select(None) => Ok(()),

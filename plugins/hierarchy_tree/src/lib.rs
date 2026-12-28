@@ -229,6 +229,8 @@ impl Hierarchy {
             ],
             // Rows are objects: the editor selects them itself.
             objects: true,
+            // The arrow folds; a double click shows the object.
+            opens: true,
             scene: snapshot.nodes.is_none().then(|| SceneRows {
                 collapsed: self.collapsed.iter().copied().collect(),
             }),
@@ -288,6 +290,10 @@ impl Hierarchy {
                         self.collapsed.insert(node);
                     }
                     Ok(())
+                }
+                TreeAction::Open(node) => {
+                    let node = id(&node)?;
+                    host::call("project_session.frame_object", json!({ "id": node })).map(|_| ())
                 }
                 TreeAction::Move { id: node, parent } => {
                     let parent = parent.as_deref().map(id).transpose()?;
@@ -489,6 +495,11 @@ mod tests {
             let (action, value) = action.to_event(TREE);
             json!({"panel": PANEL, "action": action, "value": value})
         };
+        // A double click shows the object, the arrow folds it.
+        assert_eq!(tree["opens"], true);
+        plugin
+            .invoke("ui_event", event(TreeAction::Open("1".into())))
+            .unwrap();
         plugin
             .invoke("ui_event", event(TreeAction::Toggle("1".into())))
             .unwrap();
@@ -569,21 +580,21 @@ mod tests {
             .unwrap();
         let calls = calls.borrow();
         assert_eq!(
-            calls[6],
+            calls[7],
             (
                 "project_session.instantiate_prefab".into(),
                 json!({"path": "Prefabs/Enemy.aprefab", "parent": null})
             )
         );
         assert_eq!(
-            calls[5],
+            calls[6],
             (
                 "project_session.add_audio".into(),
                 json!({"id": 3, "clip": "Audio/Chime.OGG"})
             )
         );
         assert_eq!(
-            calls[4],
+            calls[5],
             (
                 "project_session.attach_script".into(),
                 json!({"id": 2, "path": "Scripts/spin.rhai"})
@@ -591,24 +602,28 @@ mod tests {
         );
         assert_eq!(
             calls[0],
+            ("project_session.frame_object".into(), json!({"id": 1}))
+        );
+        assert_eq!(
+            calls[1],
             (
                 "project_session.reparent".into(),
                 json!({"id": 3, "parent": 1})
             )
         );
         assert_eq!(
-            calls[1],
+            calls[2],
             ("project_session.request_delete".into(), json!({"ids": [2]}))
         );
         assert_eq!(
-            calls[2],
+            calls[3],
             (
                 "project_session.rename".into(),
                 json!({"id": 2, "name": "Tyre"})
             )
         );
         assert_eq!(
-            calls[3],
+            calls[4],
             (
                 "project_session.request_add".into(),
                 json!({"parent": null})

@@ -2725,6 +2725,19 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
         },
     )?;
     context.command(
+        "frame_object",
+        "Show an object with its children whole in the Scene view (F, or a double click in the Hierarchy) and select it. Objects of the interface have no place in the scene: they are only selected.",
+        json!({"type":"object","properties":{"id":{"type":"integer"}},"required":["id"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            let Id { id } = parse(input)?;
+            let session = session_mut(services)?;
+            session.request_frame(id)?;
+            session.select(Some(id))?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
         "set_collider",
         "Add or replace an object's collider; spec is {node, half_extents, shape, collision, dynamic, physics?: {mass, gravity_scale, damping, friction, bounciness, rotate, trigger}}.",
         json!({"type":"object","properties":{"id":{"type":"integer"},"spec":{"type":"object"}},"required":["id","spec"],"additionalProperties":false}),

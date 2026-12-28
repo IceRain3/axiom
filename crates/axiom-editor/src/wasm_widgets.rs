@@ -4345,7 +4345,9 @@ fn tree_rows(
             };
             tree_select(events, key, tree, action);
         }
-        if response.double_clicked() && row.expandable {
+        if response.double_clicked() && tree.opens {
+            tree_send(events, key, &tree.id, TreeAction::Open(row.id.clone()));
+        } else if response.double_clicked() && row.expandable {
             tree_send(events, key, &tree.id, TreeAction::Toggle(row.id.clone()));
         }
         if row.draggable && !editing {

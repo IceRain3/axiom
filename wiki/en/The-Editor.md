@@ -21,12 +21,14 @@ Any tab can be pulled out into a window of its own and put back.
 | Fly | hold the right mouse button + **WASD**, **Q**/**E** down and up, **Shift** faster |
 | Orbit | **Alt** + the left button |
 | Zoom | the wheel |
-| Fly to the selected object | **F** |
+| Fly to the selected object with its children | **F**, or a double click in the Hierarchy |
 | Select several | **Ctrl** + click |
 | Move in steps | **Snap** or hold **Ctrl** |
 | World or object axes | **X** |
 
 A new object comes where the scene's camera looks, a child in the middle of its parent.
+
+The arrow folds a branch of the Hierarchy. Elements of the interface live on the screen, not in the scene, so a double click only selects them.
 
 ## Language
 

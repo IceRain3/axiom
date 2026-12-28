@@ -1051,6 +1051,10 @@ pub struct Tree {
     /// Shown instead of rows when there are none (e.g. «Ничего не найдено»).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub empty: String,
+    /// A double click on a row sends `open`. Without it, it folds and
+    /// unfolds the row like its arrow.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub opens: bool,
     /// The rows are scene objects by id: the host shows the project's
     /// selection and changes it on clicks itself, without `select` and
     /// `extend` events and without rendering the panel again.
@@ -1294,6 +1298,8 @@ pub enum TreeAction {
         range: bool,
     },
     Toggle(String),
+    /// A double click on an item of a tree that `opens` them.
+    Open(String),
     /// Drop `id` onto `parent` (None: the root zone).
     Move {
         id: String,
@@ -1328,6 +1334,7 @@ impl TreeAction {
         let (kind, value) = match self {
             Self::Select(id) => ("select", json!({ "id": id })),
             Self::Toggle(id) => ("toggle", json!({ "id": id })),
+            Self::Open(id) => ("open", json!({ "id": id })),
             Self::Extend { id, range } => ("extend", json!({ "id": id, "range": range })),
             Self::Move { id, parent } => ("move", json!({"id": id, "parent": parent})),
             Self::Menu { action, id } => ("menu", json!({"action": action, "id": id})),
@@ -1349,6 +1356,7 @@ pub fn tree_action(action: &str, value: &Value) -> Option<(String, TreeAction)> 
     let parsed = match kind {
         "select" => TreeAction::Select(text("id")),
         "toggle" => TreeAction::Toggle(text("id")?),
+        "open" => TreeAction::Open(text("id")?),
         "extend" => TreeAction::Extend {
             id: text("id")?,
             range: value.get("range").and_then(Value::as_bool).unwrap_or(false),
