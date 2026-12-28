@@ -15,6 +15,8 @@ pub mod companions;
 pub mod fbx_import;
 #[cfg(feature = "gltf-import")]
 pub mod gltf_import;
+#[cfg(feature = "gltf-import")]
+pub mod import_options;
 
 use axiom_core::{Error, Plugin, PluginContext, Result};
 use serde::{Deserialize, Serialize};

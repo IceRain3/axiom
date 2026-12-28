@@ -1,4 +1,8 @@
 {
+ "Из файла": "From the file",
+ "Рассчитать": "Compute",
+ "Коллайдер меша": "Mesh Collider",
+ "Настройки изменены: нажмите «Переимпортировать», чтобы применить их.": "The settings were changed: press Reimport to apply them.",
  "Не поддерживается, сохраните как FBX или glTF.": "Not supported; save it as FBX or glTF.",
  "Файлы копируются в проект…": "Copying files into the project…",
  "Нет меша: ткани не из чего получиться. Дайте объекту меш.": "No mesh: there is nothing to make the cloth of. Give the object a mesh.",

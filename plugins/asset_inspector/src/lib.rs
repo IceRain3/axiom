@@ -509,6 +509,7 @@ fn panel(context: &Value, fingers: bool) -> Ui {
             }
             let avatar = &context["avatar"];
             let imported = model["imported"].as_bool().unwrap_or(false);
+            rows.extend(import_rows(&context["import"], imported));
             if imported && !avatar.is_object() {
                 rows.push(Ui::button("Создать аватар", "avatar_detect").with_hint(
                     "Тип скелета и поза покоя, чтобы переносить клипы с других моделей",
@@ -550,6 +551,50 @@ fn panel(context: &Value, fingers: bool) -> Ui {
         ),
         _ => Ui::column([]),
     }
+}
+
+const NORMALS: [(&str, &str); 2] = [("file", "Из файла"), ("computed", "Рассчитать")];
+
+/// The import settings of a model.
+fn import_rows(import: &Value, imported: bool) -> Vec<Ui> {
+    let settings = &import["settings"];
+    if !settings.is_object() {
+        return Vec::new();
+    }
+    let on = |key: &str| settings[key].as_bool().unwrap_or(false);
+    let toggle = |label: &str, key: &str| {
+        let action = format!("import_set/{key}");
+        Ui::property(label, [Ui::checkbox("", on(key), &action)])
+    };
+    let current = NORMALS.iter().find(|(key, _)| settings["normals"] == *key);
+    let current = current.map_or(NORMALS[0].1, |(_, label)| label);
+    let options = NORMALS.map(|(_, label)| label.to_owned());
+    let mut rows = vec![
+        Ui::property(
+            "Масштаб",
+            [Ui::number(
+                "",
+                number(settings, "/scale", 1.0),
+                0.01,
+                "import_set/scale",
+            )],
+        ),
+        Ui::property(
+            "Нормали",
+            [Ui::select("", current, options, "import_set/normals")],
+        ),
+        toggle("Коллайдер меша", "mesh_collider"),
+        toggle("Анимации", "animations"),
+        toggle("Материалы", "materials"),
+    ];
+    if let Some(error) = import["error"].as_str() {
+        rows.push(Ui::hint(format!("⚠ {error}")));
+    } else if imported && import["pending"] == true {
+        rows.push(Ui::hint(
+            "Настройки изменены: нажмите «Переимпортировать», чтобы применить их.",
+        ));
+    }
+    rows
 }
 
 /// Apply one field edit to a material definition.
@@ -626,6 +671,24 @@ impl AssetSection {
             }
             "reimport" => {
                 host::call("project_session.reimport_model", json!({ "path": path }))?;
+            }
+            field if field.starts_with("import_set/") => {
+                let key = &field["import_set/".len()..];
+                let context = host::call("project_session.asset", json!({ "path": path }))?;
+                let mut settings = context["import"]["settings"].clone();
+                settings[key] = match key {
+                    "normals" => {
+                        let known = NORMALS.iter().find(|(_, label)| event.value == *label);
+                        let known = known.ok_or_else(|| PluginError::invalid("unknown normals"))?;
+                        json!(known.0)
+                    }
+                    "scale" | "mesh_collider" | "animations" | "materials" => event.value.clone(),
+                    other => return Err(PluginError::invalid(format!("no setting {other}"))),
+                };
+                host::call(
+                    "project_session.set_import_settings",
+                    json!({"path": path, "settings": settings}),
+                )?;
             }
             "avatar_fingers" => self.fingers = !self.fingers,
             "avatar_detect" => {
@@ -781,6 +844,41 @@ mod tests {
             .invoke("ui_panel", json!({"panel": PANEL, "context": context}))
             .unwrap()
             .to_string()
+    }
+
+    #[test]
+    fn import_settings_are_shown_and_sent() {
+        let context = json!({"path": "Models/duck.glb", "kind": "model",
+            "model_file": {"prefab": "Models/duck.aprefab", "imported": true},
+            "import": {"pending": true, "settings": {"scale": 1.0, "normals": "file",
+                "mesh_collider": false, "animations": true, "materials": true}}});
+        let mut plugin = AssetSection::default();
+        let text = show(&mut plugin, context.clone());
+        assert!(text.contains("Масштаб") && text.contains("Переимпортировать"));
+        let sent = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let log = sent.clone();
+        mock::install(move |name, input| match name {
+            "project_session.asset" => Ok(context.clone()),
+            _ => {
+                log.borrow_mut().push((name.to_owned(), input.clone()));
+                Ok(Value::Null)
+            }
+        });
+        let mut send = |action: &str, value: Value| {
+            let event = json!({"panel": PANEL, "action": action, "value": value});
+            plugin.invoke("ui_event", event)
+        };
+        send("import_set/normals", json!("Рассчитать")).unwrap();
+        send("import_set/scale", json!(0.01)).unwrap();
+        assert!(send("import_set/normals", json!("Как-нибудь")).is_err());
+        assert!(send("import_set/path", json!("x")).is_err());
+        mock::clear();
+        let sent = sent.borrow();
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0].0, "project_session.set_import_settings");
+        assert_eq!(sent[0].1["settings"]["normals"], "computed");
+        assert_eq!(sent[1].1["settings"]["scale"], 0.01);
+        assert_eq!(sent[1].1["settings"]["animations"], true);
     }
 
     #[test]

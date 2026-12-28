@@ -412,6 +412,11 @@ fn relocate(
     }
     let candidate = remap(session.project(), from, &to);
     std::fs::rename(&source, &target).map_err(io)?;
+    // The import settings of a model stay beside it.
+    let settings = |path: &str| root.join(super::models::settings_path(path));
+    if target.is_file() && settings(from).is_file() && !settings(&to).exists() {
+        std::fs::rename(settings(from), settings(&to)).map_err(io)?;
+    }
     if let Some(candidate) = &candidate {
         if let Err(error) = candidate.validate_assets(&root) {
             let _ = std::fs::rename(&target, &source);
@@ -550,6 +555,8 @@ pub fn commit_delete(session: &mut ProjectSession, deletion: &FileDeletion) -> R
         std::fs::remove_dir_all(&target).map_err(io)?;
     } else {
         std::fs::remove_file(&target).map_err(io)?;
+        let settings = super::models::settings_path(&deletion.path);
+        let _ = std::fs::remove_file(session.root().join(settings));
     }
     session.file_removed(Path::new(&deletion.path));
     Ok(())

@@ -6,6 +6,7 @@
 use crate::shell::ProjectSession;
 use axiom_animation::avatar::{Avatar, AvatarKind, AVATAR_FILE};
 use axiom_animation::model::{ModelSkin, RestBone};
+use axiom_assets::import_options::ImportOptions;
 use axiom_assets::Manifest;
 use axiom_core::{Error, Result};
 use axiom_scene::{Document, Node, Scene, Transform};
@@ -90,6 +91,70 @@ pub fn reimport(session: &mut ProjectSession, path: &str) -> Result<Value> {
     result
 }
 
+/// What the author chose for the import of a model, in a file beside it, so
+/// that a reimport and other computers have it too.
+#[derive(Debug, Default, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct ImportFile {
+    settings: ImportOptions,
+    /// What the prefab was made with.
+    applied: ImportOptions,
+}
+
+/// `Models/Duck.glb` → `Models/Duck.glb.aimport`.
+pub(crate) fn settings_path(model: &str) -> String {
+    format!("{model}.aimport")
+}
+
+impl ImportFile {
+    fn load(root: &Path, model: &str) -> Result<Self> {
+        let path = settings_path(model);
+        let bytes = match std::fs::read(root.join(&path)) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Self::default());
+            }
+            Err(error) => return Err(Error(format!("{path}: {error}"))),
+        };
+        let told = |error: String| Error(format!("the import settings {path}: {error}"));
+        let file: Self = serde_json::from_slice(&bytes).map_err(|error| told(error.to_string()))?;
+        file.settings.validate().map_err(|error| told(error.0))?;
+        Ok(file)
+    }
+
+    /// Models imported as they are need no file.
+    fn save(&self, root: &Path, model: &str) -> Result<()> {
+        let path = root.join(settings_path(model));
+        if *self == Self::default() && !path.exists() {
+            return Ok(());
+        }
+        let text = serde_json::to_vec_pretty(self).map_err(|error| Error(error.to_string()))?;
+        let half = root.join(format!("{}.tmp", settings_path(model)));
+        std::fs::write(&half, text)
+            .and_then(|()| std::fs::rename(&half, &path))
+            .map_err(|error| Error(format!("{}: {error}", path.display())))
+    }
+}
+
+/// The import settings of a model for the inspector; `pending`: it has to be
+/// imported again for them.
+pub fn settings_context(root: &Path, model: &str) -> Value {
+    match ImportFile::load(root, model) {
+        Ok(file) => json!({"settings": file.settings, "pending": file.settings != file.applied}),
+        Err(error) => json!({"settings": ImportOptions::default(), "error": error.0}),
+    }
+}
+
+/// Keep import settings for a model. They are used by its next import.
+pub fn set_settings(session: &ProjectSession, model: &str, settings: ImportOptions) -> Result<()> {
+    let root = session.root();
+    check_model(root, model)?;
+    crate::authoring::files::resolve(root, model, false)?;
+    settings.validate()?;
+    let applied = ImportFile::load(root, model).unwrap_or_default().applied;
+    ImportFile { settings, applied }.save(root, model)
+}
+
 /// The prefab an import of `path` writes (or wrote): `Models/Duck.glb` →
 /// `Models/Duck.aprefab`.
 pub fn prefab_path(path: &str) -> Option<String> {
@@ -156,14 +221,18 @@ pub(crate) fn convert(root: &Path, path: &str, before: Option<Avatar>) -> Result
             "{folder} already exists; delete it to import again"
         )));
     }
+    let mut settings = ImportFile::load(root, path)?;
     let lower = path.to_ascii_lowercase();
-    let package = if lower.ends_with(".fbx") || lower.ends_with(".obj") {
+    let mut package = if lower.ends_with(".fbx") || lower.ends_with(".obj") {
         axiom_assets::fbx_import::convert(&source)?
     } else {
         axiom_assets::gltf_import::convert(&source)?
     };
+    settings.settings.apply(&mut package)?;
     package.write_new(&root.join(&folder))?;
-    let result = finish(root, &folder, &prefab, path, before.as_ref());
+    settings.applied = settings.settings;
+    let result = finish(root, &folder, &prefab, path, before.as_ref(), &settings)
+        .and_then(|counts| settings.save(root, path).map(|()| counts));
     if result.is_err() {
         let _ = std::fs::remove_dir_all(root.join(&folder));
         let _ = std::fs::remove_file(root.join(&prefab));
@@ -210,6 +279,7 @@ fn finish(
     prefab: &str,
     source: &str,
     before: Option<&Avatar>,
+    settings: &ImportFile,
 ) -> Result<(usize, usize)> {
     let directory = root.join(folder);
     let prefixed = |file: &str| format!("{folder}/{file}");
@@ -320,9 +390,49 @@ fn finish(
         };
         project = project.stage_animator(wrapper, Some(settings))?;
     }
+    if settings.settings.mesh_collider {
+        let bodies = mesh_colliders(root, &scene)?;
+        project.rules = Some(axiom_game::Rules::physics_only(bodies));
+    }
     project.validate_assets(root)?;
     project.export_prefab(wrapper)?.save(root, prefab)?;
     Ok((count, meshes))
+}
+
+/// A Mesh Collider for every object of a model whose mesh has no bones: those
+/// move, and the triangles of a collider do not.
+fn mesh_colliders(root: &Path, scene: &Scene) -> Result<Vec<axiom_game::BodySpec>> {
+    let mut store = axiom_assets::AssetStore::default();
+    let mut bodies = Vec::new();
+    for (node, world) in scene.iter() {
+        let Some(path) = &node.asset else { continue };
+        let loaded = store.load(root, Path::new(path))?;
+        let asset = store.get(loaded)?;
+        if asset.material.skin.is_some() {
+            continue;
+        }
+        let places = asset.mesh.vertices.iter().map(|vertex| {
+            let place = glam::Vec3::from_array(vertex.position);
+            world.transform_vector3(place)
+        });
+        let (low, high) = places.fold(
+            (glam::Vec3::INFINITY, glam::Vec3::NEG_INFINITY),
+            |(low, high), place| (low.min(place), high.max(place)),
+        );
+        let half = ((high - low) * 0.5).clamp(glam::Vec3::splat(0.005), glam::Vec3::splat(500.0));
+        let mut body = axiom_game::BodySpec {
+            node: node.id,
+            half_extents: half.to_array(),
+            shape: axiom_game::ColliderShape::Mesh,
+            collision: Default::default(),
+            dynamic: false,
+            physics: Default::default(),
+            collider: Default::default(),
+        };
+        body.collider.center = ((low + high) * 0.5).to_array();
+        bodies.push(body);
+    }
+    Ok(bodies)
 }
 
 /// An object of a model.
@@ -545,6 +655,89 @@ mod tests {
         assert!(import(&mut session, "Models/old.dae").is_err());
         let told = crate::authoring::assets::context(&session, "Models/old.dae").unwrap();
         assert_eq!(told["unsupported"], true);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Settings stay beside the model, are used by each import, and move and
+    /// go with it.
+    #[test]
+    fn import_settings_are_kept_and_used() {
+        use crate::authoring::files;
+        let root = std::env::temp_dir().join(format!("axiom-aimport-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("Models")).unwrap();
+        let root = root.canonicalize().unwrap();
+        let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata");
+        let model = "Models/wave.fbx";
+        std::fs::copy(samples.join("fbx/wave.fbx"), root.join(model)).unwrap();
+        let obj = "v 0 0 0\nv 1 0 0\nv 0 2 0\nf 1 2 3\n";
+        std::fs::write(root.join("Models/tri.obj"), obj).unwrap();
+        let mut session = ProjectSession::new(&root).unwrap();
+        import(&mut session, model).unwrap();
+        let beside = |path: &str| root.join(settings_path(path));
+        assert!(!beside(model).exists(), "the usual import needs no file");
+        let wanted = ImportOptions {
+            animations: false,
+            ..Default::default()
+        };
+        set_settings(&session, model, wanted).unwrap();
+        assert_eq!(settings_context(&root, model)["pending"], true);
+        assert!(root.join("Models/wave/anim-0.aanim").exists());
+        reimport(&mut session, model).unwrap();
+        assert!(!root.join("Models/wave/anim-0.aanim").exists());
+        let context = settings_context(&root, model);
+        assert_eq!(context["pending"], false);
+        assert_eq!(context["settings"]["animations"], false);
+        // A size and colliders: what the prefab gets.
+        let wanted = ImportOptions {
+            scale: 3.0,
+            mesh_collider: true,
+            ..Default::default()
+        };
+        set_settings(&session, "Models/tri.obj", wanted).unwrap();
+        import(&mut session, "Models/tri.obj").unwrap();
+        let prefab = axiom_project::Prefab::load(&root, "Models/tri.aprefab").unwrap();
+        let colliders = prefab
+            .clip
+            .objects
+            .iter()
+            .filter_map(|object| object.collider.as_ref());
+        let shapes: Vec<_> = colliders
+            .map(|body| (body.shape, body.half_extents))
+            .collect();
+        assert_eq!(
+            shapes,
+            [(axiom_game::ColliderShape::Mesh, [1.5, 3.0, 0.005])]
+        );
+        crate::authoring::prefabs::instantiate(&mut session, "Models/tri.aprefab", None, None)
+            .unwrap();
+        // Skinned meshes get none.
+        set_settings(&session, model, wanted).unwrap();
+        reimport(&mut session, model).unwrap();
+        let prefab = axiom_project::Prefab::load(&root, "Models/wave.aprefab").unwrap();
+        assert!(prefab
+            .clip
+            .objects
+            .iter()
+            .all(|object| object.collider.is_none()));
+        // It is renamed and deleted with its model.
+        files::rename(&mut session, model, "hi.fbx").unwrap();
+        assert!(!beside(model).exists() && beside("Models/hi.fbx").is_file());
+        let gone = files::prepare_delete(&session, "Models/hi.fbx").unwrap();
+        files::commit_delete(&mut session, &gone).unwrap();
+        assert!(!beside("Models/hi.fbx").exists());
+        // What cannot be used is told, and changes nothing.
+        let wrong = ImportOptions {
+            scale: 0.0,
+            ..wanted
+        };
+        assert!(set_settings(&session, "Models/tri.obj", wrong).is_err());
+        assert!(set_settings(&session, "Models/none.obj", wanted).is_err());
+        std::fs::write(beside("Models/tri.obj"), "{oops").unwrap();
+        let error = reimport(&mut session, "Models/tri.obj").unwrap_err();
+        assert!(error.0.contains("tri.obj.aimport"), "{error}");
+        assert!(root.join("Models/tri.aprefab").is_file());
+        assert!(settings_context(&root, "Models/tri.obj")["error"].is_string());
         std::fs::remove_dir_all(&root).unwrap();
     }
 

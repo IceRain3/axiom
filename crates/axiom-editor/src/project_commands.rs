@@ -1808,7 +1808,8 @@ fn scan(root: &Path) -> FileListing {
                 return;
             }
             let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') {
+            // Import settings are shown with their model.
+            if name.starts_with('.') || name.ends_with(".aimport") {
                 continue;
             }
             let Ok(kind) = entry.file_type() else {
@@ -4008,6 +4009,23 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
             }
             let Import { path } = parse(input)?;
             crate::authoring::models::import(session_mut(services)?, &path)
+        },
+    )?;
+    context.command(
+        "set_import_settings",
+        "Keep import settings for a model, in <file>.aimport beside it: settings {scale (times its size, 0.0001 to 10000), normals file|computed (smooth, with edges over 60 degrees), mesh_collider (on every object with a mesh without bones), animations, materials}; the ones left out are the usual. They are used by the next import: call reimport_model for a model that was imported already. project_session.asset shows them as import {settings, pending}.",
+        json!({"type":"object","properties":{"path":{"type":"string"},"settings":{"type":"object"}},"required":["path","settings"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Import {
+                path: String,
+                settings: axiom_assets::import_options::ImportOptions,
+            }
+            let Import { path, settings } = parse(input)?;
+            crate::authoring::models::set_settings(session(services)?, &path, settings)?;
+            Ok(Value::Null)
         },
     )?;
     context.command(

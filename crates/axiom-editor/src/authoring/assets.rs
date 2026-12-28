@@ -76,6 +76,7 @@ pub fn context(session: &ProjectSession, path: &str) -> Result<Value> {
                 .collect();
             context["model_file"] = json!({"prefab": prefab, "imported": imported, "clips": clips});
             context["avatar"] = crate::authoring::models::avatar_context(session, path);
+            context["import"] = crate::authoring::models::settings_context(session.root(), path);
         }
         // Known by their names, but only their own programs read them.
         "model" => context["unsupported"] = json!(true),

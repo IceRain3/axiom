@@ -39,6 +39,19 @@ Drag files or folders from the Explorer straight onto the editor's window. The p
 
 The sources are not changed, and nothing in the project is overwritten: a name that is taken gets a number. A `.gltf` model takes its `.bin` and pictures along, an `.obj` its `.mtl` and pictures. When they are not beside the model, the Console has a warning with their names. Up to 2000 files and 16 folders within folders are copied at once.
 
+## Import settings of a model
+
+Select a model in the Project window. The Inspector has:
+
+| Setting | What it does |
+| --- | --- |
+| Scale | how many times larger the model is, with its bones and animations |
+| Normals | from the file, or computed from the faces: smooth, with an edge where faces meet at more than 60° |
+| Mesh Collider | a Mesh Collider on every object of the model but for meshes with bones |
+| Animations, Materials | whether they are imported |
+
+For a model that was imported already press **Reimport**. The settings are kept beside the model in the file `name.fbx.aimport`; they are renamed and deleted with it.
+
 ## Language
 
 **File › Settings › General › Language**: Russian or English. It changes at once and is remembered, like the theme and the zoom.

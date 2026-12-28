@@ -1,4 +1,8 @@
 {
+ "the scale of a model is 0.0001 to 10000, not {}": "масштаб модели — от 0.0001 до 10000, а не {}",
+ "the file has only animations, and they are switched off in its import settings": "в файле только анимации, а в настройках импорта они выключены",
+ "the import settings {}: {}": "настройки импорта {}: {}",
+ "with computed normals the mesh has {} vertices of at most {}; use those of the file": "с рассчитанными нормалями в меше {} вершин, а можно не больше {}; берите нормали из файла",
  "{} is a part of an imported model; use the model or its prefab": "{} — часть импортированной модели; берите саму модель или её префаб",
  "the model could not be read: {}": "модель не удалось прочитать: {}",
  "the model has no meshes and no animations": "в модели нет ни мешей, ни анимаций",
