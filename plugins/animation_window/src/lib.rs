@@ -9,6 +9,8 @@ use axiom_plugin_sdk::ui::{timeline_action, Timeline, TimelineAction, TimelineRo
 const PANEL: &str = "animation";
 const CONTEXT: &str = "project_session.animation_window";
 const LINE: &str = "keys";
+/// The row of the events of the clip, among those of objects.
+const EVENTS: u64 = 0;
 const RATES: [&str; 4] = ["24", "30", "60", "120"];
 
 /// Whether a clip repeats.
@@ -121,6 +123,7 @@ impl AnimationWindow {
         }
         rows.push(self.line(context));
         rows.push(self.keys(context));
+        rows.extend(events(context));
         rows.extend(ends(context));
         Ui::column(rows)
     }
@@ -200,6 +203,14 @@ impl AnimationWindow {
             label: "Все ключи".into(),
             times: times(context),
         }];
+        if list(context, "events").next().is_some() {
+            let times = list(context, "events").map(|event| number(event, "time"));
+            rows.push(TimelineRow {
+                id: EVENTS.to_string(),
+                label: "События".into(),
+                times: times.collect(),
+            });
+        }
         rows.extend(list(context, "rows").map(|row| TimelineRow {
             id: row["id"].to_string(),
             label: short(text(row, "name")),
@@ -278,16 +289,13 @@ impl AnimationWindow {
                     Ok(())
                 }
                 TimelineAction::Move(by) => {
-                    call(
-                        "animation_keys",
-                        json!({"action": "move", "keys": self.picked, "by": by}),
-                    )?;
                     let first = self.picked.iter().map(|(_, time)| *time);
                     let by = by.max(-first.fold(f32::MAX, f32::min));
+                    self.change("move", by, &context, &call)?;
                     self.picked.iter_mut().for_each(|(_, time)| *time += by);
                     Ok(())
                 }
-                TimelineAction::Delete => self.delete(&call),
+                TimelineAction::Delete => self.delete(&context, &call),
             };
         }
         match action {
@@ -356,15 +364,42 @@ impl AnimationWindow {
             "copy_here" => {
                 let first = self.picked.iter().map(|(_, time)| *time);
                 let by = time - first.fold(f32::MAX, f32::min);
-                call(
-                    "animation_keys",
-                    json!({"action": "copy", "keys": self.picked, "by": by}),
-                )?;
+                self.change("copy", by, &context, &call)?;
                 self.picked.iter_mut().for_each(|(_, time)| *time += by);
                 Ok(())
             }
-            "delete" => self.delete(&call),
+            "delete" => self.delete(&context, &call),
             "hold_all" => call("pin_bone", json!({ "apply": true })),
+            "event_add" => {
+                let mut all: Vec<Value> = list(&context, "events").cloned().collect();
+                let time = time.min(number(&context, "duration"));
+                all.push(json!({"time": time, "name": "event"}));
+                call("set_animation_events", json!({ "events": all }))
+            }
+            field if field.starts_with("event/") => {
+                let mut parts = field.split('/').skip(1);
+                let at = parts.next().and_then(|at| at.parse::<usize>().ok());
+                let mut all: Vec<Value> = list(&context, "events").cloned().collect();
+                let at = at.filter(|at| *at < all.len());
+                let at = at.ok_or_else(|| PluginError::invalid("no such event"))?;
+                match parts.next().unwrap_or_default() {
+                    "time" => {
+                        let duration = f64::from(number(&context, "duration"));
+                        all[at]["time"] = json!(expect()?.clamp(0.0, duration));
+                    }
+                    "name" => {
+                        let name = event.value.as_str().unwrap_or_default().trim();
+                        if name.is_empty() {
+                            return Err(PluginError::invalid("an event needs a name"));
+                        }
+                        all[at]["name"] = json!(name);
+                    }
+                    "value" => all[at]["value"] = value_of(event.value.as_str().unwrap_or("")),
+                    "remove" => drop(all.remove(at)),
+                    other => return Err(PluginError::invalid(format!("unknown action {other}"))),
+                }
+                call("set_animation_events", json!({ "events": all }))
+            }
             other => {
                 if let Some(path) = other.strip_prefix("also/") {
                     let also = list(&context, "also").filter_map(Value::as_str);
@@ -390,14 +425,96 @@ impl AnimationWindow {
         }
     }
 
-    fn delete(&mut self, call: &dyn Fn(&str, Value) -> PluginResult<()>) -> PluginResult<()> {
-        call(
-            "animation_keys",
-            json!({"action": "delete", "keys": self.picked}),
-        )?;
+    /// Move, copy or delete what is picked: keys and events.
+    fn change(
+        &self,
+        action: &str,
+        by: f32,
+        context: &Value,
+        call: &dyn Fn(&str, Value) -> PluginResult<()>,
+    ) -> PluginResult<()> {
+        let of_events = |(id, _): &&(u64, f32)| *id == EVENTS;
+        let (marks, keys): (Vec<_>, Vec<_>) = self.picked.iter().partition(of_events);
+        if !keys.is_empty() {
+            let mut input = json!({"action": action, "keys": keys});
+            if action != "delete" {
+                input["by"] = json!(by);
+            }
+            call("animation_keys", input)?;
+        }
+        if marks.is_empty() {
+            return Ok(());
+        }
+        let mut all = Vec::new();
+        for event in list(context, "events") {
+            let time = number(event, "time");
+            if !marks.iter().any(|(_, mark)| (mark - time).abs() < 5e-4) {
+                all.push(event.clone());
+                continue;
+            }
+            if action == "copy" {
+                all.push(event.clone());
+            }
+            if action != "delete" {
+                let mut event = event.clone();
+                event["time"] = json!((time + by).clamp(0.0, number(context, "duration")));
+                all.push(event);
+            }
+        }
+        call("set_animation_events", json!({ "events": all }))
+    }
+
+    fn delete(
+        &mut self,
+        context: &Value,
+        call: &dyn Fn(&str, Value) -> PluginResult<()>,
+    ) -> PluginResult<()> {
+        self.change("delete", 0.0, context, call)?;
         self.picked.clear();
         Ok(())
     }
+}
+
+/// A value as it was typed: a number, true or false, or a text.
+fn value_of(text: &str) -> Value {
+    let text = text.trim();
+    if text.is_empty() {
+        return Value::Null;
+    }
+    let number = text.replace(',', ".").parse::<f64>().ok();
+    match (text, number.filter(|number| number.is_finite())) {
+        ("true", _) => json!(true),
+        ("false", _) => json!(false),
+        (_, Some(number)) => json!(number),
+        _ => json!(text),
+    }
+}
+
+/// The events of the clip: when, what and with which value.
+fn events(context: &Value) -> Vec<Ui> {
+    if on(context, "foreign") {
+        return Vec::new();
+    }
+    let mut rows = vec![Ui::row([Ui::button("Событие на кадре", "event_add")
+        .with_hint(
+            "Скрипт объекта и всех над ним получит on_animation_event, когда клип дойдёт сюда",
+        )])];
+    rows.extend(list(context, "events").enumerate().map(|(at, event)| {
+        let action = |field: &str| format!("event/{at}/{field}");
+        let value = match &event["value"] {
+            Value::Null => String::new(),
+            Value::String(text) => text.clone(),
+            other => other.to_string(),
+        };
+        let time = f64::from(number(event, "time"));
+        Ui::row([
+            Ui::number("Время", time, 0.01, &action("time")),
+            Ui::text_input("Имя", text(event, "name"), &action("name")),
+            Ui::text_input("Значение", value, &action("value")),
+            Ui::button("✕", &action("remove")).with_hint("Убрать событие"),
+        ])
+    }));
+    rows
 }
 
 /// What to know before the clip is changed.
@@ -518,6 +635,7 @@ mod tests {
                 {"path": "Hero/anim-0.aanim", "name": "Idle", "error": null, "changed": false},
                 {"path": "Hero/Fire.aanim", "name": "Fire", "error": null, "changed": true}],
             "clip": "Hero/anim-0.aanim", "clip_name": "Idle", "time": 0.5, "duration": 2.0,
+            "events": [{"time": 0.4, "name": "step", "value": "left"}, {"time": 1.0, "name": "hit"}],
             "rate": 30.0, "playing": false, "recording": false, "whole": false, "ik": true,
             "all_bones": false, "also": [], "changed": false, "imported": true, "foreign": false,
             "moved": 65, "times": [0.0, 0.5, 1.0, 2.0],
@@ -654,6 +772,32 @@ mod tests {
         }
         let add = json!({"action": "add", "keys": [[7, 0.5]]});
         sends("add", Value::Null, "animation_keys", add);
+        // Events are marks like keys, and lines to type in.
+        let step = json!({"time": 0.4, "name": "step", "value": "left"});
+        let hit = json!({"time": 1.0, "name": "hit"});
+        let new = json!({"time": 0.5, "name": "event"});
+        let events = |all: Value| json!({ "events": all });
+        for (action, value, wanted) in [
+            ("event_add", Value::Null, json!([step, hit, new])),
+            ("event/1/remove", Value::Null, json!([step])),
+            (
+                "event/1/value",
+                json!("2,5"),
+                json!([step, {"time": 1.0, "name": "hit", "value": 2.5}]),
+            ),
+            (
+                "event/0/name",
+                json!(" foot "),
+                json!([{"time": 0.4, "name": "foot", "value": "left"}, hit]),
+            ),
+            (
+                "event/1/time",
+                json!(9.0),
+                json!([step, {"time": 2.0, "name": "hit"}]),
+            ),
+        ] {
+            sends(action, value, "set_animation_events", events(wanted));
+        }
         // Keys are picked, moved, copied and deleted.
         assert!(send("keys:select", json!([["7", 1.0], ["4", 2.0]]))
             .unwrap()
@@ -670,6 +814,15 @@ mod tests {
         );
         let sent = send("keys:delete", Value::Null).unwrap().unwrap().1;
         assert_eq!(sent["action"], "delete");
+        send("keys:select", json!([["0", 1.0]])).unwrap();
+        let sent = send("keys:move", json!(0.5)).unwrap().unwrap();
+        assert_eq!(sent.0, "set_animation_events");
+        assert_eq!(sent.1["events"][1], json!({"time": 1.5, "name": "hit"}));
+        send("keys:select", json!([["0", 1.0]])).unwrap();
+        let sent = send("keys:delete", Value::Null).unwrap().unwrap();
+        assert_eq!(sent.1, events(json!([step])));
+        assert!(send("event/7/remove", Value::Null).is_err());
+        assert!(send("event/0/name", json!(" ")).is_err());
         for (action, value) in [
             ("clip", json!("Nobody")),
             ("time", json!("x")),

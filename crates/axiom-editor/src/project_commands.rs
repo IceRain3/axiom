@@ -1503,7 +1503,7 @@ fn animation_window_commands(context: &mut PluginContext) -> Result<()> {
     use crate::shell::{AnimationView, KeyAction, KeyPlace};
     context.read_command(
         "animation_window",
-        "What the Animation window shows: {open, in_game, selected, selected_name, near: the Animator of the selection {id, name, clips} or null}; with an open clip also {id (the Animator's object), name, clips [{path, name, error, changed}], clip, clip_name, time, duration, looping (null: as the Animator is set), rate, playing, recording, whole, ik, all_bones, also, changed (not saved), imported (an import of the model makes the file anew), foreign (of another skeleton: save a copy to edit it), moved (objects it moves), times (of all keys), rows [{id, name, times}] (of the selected bones, or all), ends [{id, name, held {id, name} or null}] (hands and feet)}.",
+        "What the Animation window shows: {open, in_game, selected, selected_name, near: the Animator of the selection {id, name, clips} or null}; with an open clip also {id (the Animator's object), name, clips [{path, name, error, changed}], clip, clip_name, time, duration, looping (null: as the Animator is set), events [{time, name, value}], rate, playing, recording, whole, ik, all_bones, also, changed (not saved), imported (an import of the model makes the file anew), foreign (of another skeleton: save a copy to edit it), moved (objects it moves), times (of all keys), rows [{id, name, times}] (of the selected bones, or all), ends [{id, name, held {id, name} or null}] (hands and feet)}.",
         json!({"type":"object","additionalProperties":false}),
         json!({"type":"object"}),
         |services, _| Ok(session(services)?.animation_context()),
@@ -1596,6 +1596,22 @@ fn animation_window_commands(context: &mut PluginContext) -> Result<()> {
             }
             let Looping { looping } = parse(input)?;
             session_mut(services)?.set_animation_looping(looping)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "set_animation_events",
+        "Set all events of the open clip: events [{time (seconds), name, value (a text, a number, true or false; optional)}]. When the clip passes one, on_animation_event(ctx, event) of the scripts on the Animator's object and above it is called once with #{name, value, clip, time, layer, object}. Undoable.",
+        json!({"type":"object","properties":{"events":{"type":"array","items":{"type":"object"}}},"required":["events"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Events {
+                events: Vec<axiom_animation::model::ClipEvent>,
+            }
+            let Events { events } = parse(input)?;
+            session_mut(services)?.set_animation_events(events)?;
             Ok(Value::Null)
         },
     )?;

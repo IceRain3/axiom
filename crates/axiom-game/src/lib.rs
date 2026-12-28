@@ -2038,6 +2038,25 @@ impl Game {
         Ok(())
     }
 
+    /// Calls of `on_animation_event` for what the clips passed: of the
+    /// scripts on the object of the Animator and above it.
+    fn passed_events(&mut self) -> Vec<behaviors::ScriptCall> {
+        let passed = self.stage.animators.take_passed();
+        let mut calls = Vec::new();
+        for event in passed {
+            let mut at = self.stage.index.get(&event.node).copied();
+            while let Some(index) = at {
+                calls.push(behaviors::ScriptCall {
+                    node: self.stage.objects[index].node,
+                    function: "on_animation_event".into(),
+                    argument: behaviors::CallArgument::Animation(event.clone()),
+                });
+                at = self.stage.objects[index].parent;
+            }
+        }
+        calls
+    }
+
     fn tick(
         &mut self,
         direction: Vec2,
@@ -2081,7 +2100,8 @@ impl Game {
             body.velocity[2] = direction.y;
         }
         self.step_ui();
-        let mut calls = self.step_media();
+        let mut calls = self.passed_events();
+        calls.extend(self.step_media());
         calls.extend(self.step_events(input)?);
         self.stage.release();
         if let Some(input) = input {

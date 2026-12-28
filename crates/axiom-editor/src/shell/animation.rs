@@ -6,7 +6,7 @@ use super::*;
 use crate::project_commands::is_imported_clip;
 use axiom_animation::avatar::Avatar;
 use axiom_animation::edit::{self, Anchor, Change};
-use axiom_animation::model::{BoundClip, ModelClip, Pose, Property, Rig};
+use axiom_animation::model::{BoundClip, ClipEvent, ModelClip, Pose, Property, Rig};
 use axiom_project::AnimatorSettings;
 use glam::{Mat4, Quat, Vec3};
 use serde_json::{json, Value};
@@ -745,6 +745,16 @@ impl ProjectSession {
         self.one_step(|session| session.change_clip(&path, clip))
     }
 
+    /// The events of the open clip, all of them.
+    pub fn set_animation_events(&mut self, mut events: Vec<ClipEvent>) -> Result<()> {
+        let editor = self.animation.as_ref().ok_or_else(closed)?;
+        let path = editor.clip.clone();
+        let mut clip = (*self.clip(&path).map_err(Error)?).clone();
+        events.sort_by(|a, b| a.time.total_cmp(&b.time));
+        clip.events = events;
+        self.one_step(|session| session.change_clip(&path, clip))
+    }
+
     /// Take over another state of a clip, with a step to undo it.
     fn change_clip(&mut self, path: &str, clip: ModelClip) -> Result<()> {
         clip.validate()?;
@@ -1115,6 +1125,7 @@ impl ProjectSession {
             "time": editor.time,
             "duration": clip.duration,
             "looping": clip.looping,
+            "events": clip.events,
             "rate": editor.rate,
             "playing": editor.playing,
             "recording": editor.recording,
@@ -1467,10 +1478,21 @@ mod tests {
         assert_eq!(count(&session), all - 1 + 2 + 67);
         session.set_animation_length(1.0).unwrap();
         assert_eq!(count(&session), all - 1);
+        let event = |time, name: &str| ClipEvent {
+            time,
+            name: name.into(),
+            value: None,
+        };
+        let two = vec![event(0.9, "end"), event(0.1, "step")];
+        session.set_animation_events(two).unwrap();
+        assert_eq!(session.animation_context()["events"][0]["name"], "step");
+        for wrong in [event(1.5, "far"), event(0.5, " ")] {
+            assert!(session.set_animation_events(vec![wrong]).is_err());
+        }
         session.set_animation_looping(Some(false)).unwrap();
         assert_eq!(session.animation_context()["looping"], false);
         assert_eq!(json_of(&session, 0).looping, Some(false));
-        for _ in 0..8 {
+        for _ in 0..9 {
             assert!(session.undo().unwrap());
         }
         assert_eq!(json_of(&session, 0), before);

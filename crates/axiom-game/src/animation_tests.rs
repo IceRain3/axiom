@@ -2,7 +2,7 @@
 use crate::animators::AnimatorSettings;
 use crate::script_tests::*;
 use crate::*;
-use axiom_animation::model::{Channel, ModelClip, Property};
+use axiom_animation::model::{Channel, ClipEvent, EventValue, ModelClip, Property};
 use axiom_animation::Interpolation;
 use std::sync::Arc;
 
@@ -190,5 +190,136 @@ fn update(ctx) {
     steps(&mut game, 130);
     for (key, wanted) in [("hit", "false"), ("run", "true"), ("over", "true")] {
         assert_eq!(text(&game, 1, key), wanted, "{key}");
+    }
+}
+
+fn event(time: f32, name: &str) -> ClipEvent {
+    ClipEvent {
+        time,
+        name: name.into(),
+        value: None,
+    }
+}
+
+/// The Hero of [`animated`] keeps the names it hears in `heard`.
+const HEARS: &str = r#"
+fn on_animation_event(ctx, event) { ctx.state.heard = (ctx.state.heard ?? "") + event.name; }
+"#;
+
+#[test]
+fn events_of_a_clip_come_once_each_pass() {
+    let events = vec![
+        event(0.0, "a"),
+        event(0.25, "b"),
+        event(0.251, "c"),
+        event(0.5, "d"),
+    ];
+    let walk = ModelClip {
+        events,
+        ..clip("Walk", 0.5, 1.0)
+    };
+    let heard = |speed: f32, looping: bool, ticks: usize| {
+        let settings = AnimatorSettings {
+            speed,
+            looping,
+            ..Default::default()
+        };
+        let mut game = animated(vec![walk.clone()], settings, HEARS);
+        steps(&mut game, ticks);
+        text(&game, 1, "heard")
+    };
+    assert_eq!(heard(1.0, false, 14), "a");
+    assert_eq!(heard(1.0, false, 200), "abcd");
+    // Three passes and a third.
+    assert_eq!(heard(1.0, true, 100), "abcdabcdabcda");
+    // However far a tick goes, nothing is left out or told twice.
+    for speed in [0.7, 1.3, 3.0, 7.7, 10.0] {
+        let all = heard(speed, true, 1000);
+        let passes = speed * 1000.0 / 60.0 / 0.5;
+        let whole = "abcd".repeat(all.len() / 4 + 1);
+        assert!(whole.starts_with(&all), "{speed}: {all}");
+        assert!(
+            (all.len() as f32 / 4.0 - passes).abs() <= 1.0,
+            "{speed}: {}",
+            all.len()
+        );
+    }
+    // Backwards they come the other way round. It begins at its start, so
+    // that is where it turns to its end first.
+    let back = heard(-1.0, true, 100);
+    assert!("adcbadcbadcba".starts_with(&back[..12]), "{back}");
+    // Many passes within one tick.
+    let quick = ModelClip {
+        events: vec![event(0.004, "x")],
+        ..clip("Quick", 0.01, 1.0)
+    };
+    let settings = AnimatorSettings {
+        speed: 6.0,
+        ..Default::default()
+    };
+    let mut game = animated(vec![quick], settings, HEARS);
+    steps(&mut game, 6);
+    let count = text(&game, 1, "heard").len();
+    assert!((59..=61).contains(&count), "{count}");
+}
+
+#[test]
+fn events_reach_the_object_and_those_above_with_what_they_carry() {
+    let mut walk = ModelClip {
+        events: vec![event(0.1, "step"), event(0.4, "late")],
+        ..clip("Walk", 0.5, 1.0)
+    };
+    walk.events[0].value = Some(EventValue::Text("left".into()));
+    let run = ModelClip {
+        events: vec![ClipEvent {
+            value: Some(EventValue::Number(2.5)),
+            ..event(0.2, "run")
+        }],
+        ..clip("Run", 1.0, 1.0)
+    };
+    let settings = AnimatorSettings {
+        clips: vec!["w.aanim".into(), "r.aanim".into()],
+        ..Default::default()
+    };
+    let loaded = BTreeMap::from([
+        ("w.aanim".to_owned(), Arc::new(walk)),
+        ("r.aanim".to_owned(), Arc::new(run)),
+    ]);
+    let scene = scene(&[
+        (3, "Squad", None, [0.0; 3]),
+        (1, "Hero", Some(3), [0.0; 3]),
+        (2, "Bone", Some(1), [0.0; 3]),
+        (4, "Other", None, [0.0; 3]),
+    ]);
+    // Over to Run at 0.3 s: the end of Walk is not told any more.
+    let hero = r#"
+fn start(ctx) { ctx.set_animation_layer("Over", #{ bones: ["Bone"] }); }
+fn update(ctx) {
+    if ctx.frame == 18 { ctx.play_animation("Run", 0.5); }
+    if ctx.frame == 50 { ctx.play_animation("Walk", 0.0, #{ layer: "Over" }); }
+}
+"#;
+    let hears = r#"
+fn on_animation_event(ctx, event) {
+    ctx.state.heard = (ctx.state.heard ?? "")
+        + `${event.name} ${event.value} ${event.clip} ${event.layer} ${event.object};`;
+}
+"#;
+    let mut game = Game::with_setup(&scene, &Rules::physics_only(Vec::new()), |setup| {
+        setup.set_animators(&BTreeMap::from([(1, settings)]), &loaded)?;
+        setup.set_behaviors(&[
+            script(1, "Hero", hero),
+            script(3, "Squad", hears),
+            script(2, "Bone", hears),
+            script(4, "Other", hears),
+        ])
+    })
+    .unwrap();
+    steps(&mut game, 70);
+    let heard = text(&game, 3, "heard");
+    let wanted = "step left Walk  1;run 2.5 Run  1;step left Walk Over 1;";
+    assert_eq!(heard, wanted);
+    for node in [2, 4] {
+        assert!(state(&game, node, "heard").is_unit(), "{node}");
     }
 }

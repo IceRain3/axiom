@@ -132,10 +132,15 @@ impl Kept {
         let Some(before) = self.clips.get(&clip.name) else {
             return Ok(());
         };
-        if clip.looping.is_some() || before.looping.is_none() {
+        let as_new = clip.clone();
+        clip.looping = clip.looping.or(before.looping);
+        if clip.events.is_empty() {
+            clip.events.clone_from(&before.events);
+            clip.events.retain(|event| event.time <= clip.duration);
+        }
+        if clip == as_new {
             return Ok(());
         }
-        clip.looping = before.looping;
         std::fs::write(path, clip.to_json()?).map_err(|error| Error(error.to_string()))
     }
 }
@@ -1113,10 +1118,18 @@ mod tests {
         let clip_file = root.join("Models/a/anim-0.aanim");
         let mut clip = ModelClip::load(&clip_file).unwrap();
         (clip.looping, clip.duration) = (Some(false), 60.0);
+        for (time, name) in [(0.1, "step"), (50.0, "late")] {
+            clip.events.push(axiom_animation::model::ClipEvent {
+                time,
+                name: name.into(),
+                value: None,
+            });
+        }
         std::fs::write(&clip_file, clip.to_json().unwrap()).unwrap();
         reimport(&mut session, "Models/a.gltf").unwrap();
         let clip = ModelClip::load(&clip_file).unwrap();
         assert!(clip.looping == Some(false) && clip.duration < 60.0);
+        assert!(clip.events.len() == 1 && clip.events[0].name == "step");
         assert_eq!(avatar_context(&session, file), shown);
         let detect = AvatarEdit {
             detect: true,

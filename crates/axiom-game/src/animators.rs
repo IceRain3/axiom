@@ -4,7 +4,9 @@
 //! animates its own bones. Settings are authored data; playback runs at the
 //! fixed step without JSON or allocation per frame.
 use axiom_animation::avatar::Avatar;
-use axiom_animation::model::{BoundClip, Clock, ModelClip, Pose, Property, Rig, RigNode, Wrap};
+use axiom_animation::model::{
+    events_on, BoundClip, Clock, ModelClip, Pose, Property, Rig, RigNode, Wrap,
+};
 use axiom_core::{Error, Result};
 use axiom_scene::Document;
 use glam::Mat4;
@@ -268,6 +270,17 @@ pub struct AnimatorStatus {
     pub retargeted: bool,
 }
 
+/// An event of a clip an Animator has passed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AnimationEvent {
+    /// The object of the Animator.
+    pub node: u32,
+    pub clip: String,
+    /// None: the main clip.
+    pub layer: Option<String>,
+    pub event: axiom_animation::model::ClipEvent,
+}
+
 /// A change from one clip to another under way.
 struct Fade {
     /// The clip being left, which goes on meanwhile. None: from the pose
@@ -283,6 +296,8 @@ struct Track {
     clock: Clock,
     /// The current clip has played to its end and stays there.
     ended: bool,
+    /// It has just begun: what is at its very start is still to be told.
+    fresh: bool,
     /// Speed of the current clip, times that of the Animator.
     rate: f32,
     fade: Option<Fade>,
@@ -312,6 +327,7 @@ impl Track {
                 wrap: Default::default(),
             },
             ended: false,
+            fresh: true,
             rate: 1.0,
             fade: None,
             left: pose.clone(),
@@ -323,6 +339,7 @@ impl Track {
         self.fade = None;
         self.current = clip;
         self.ended = false;
+        self.fresh = true;
         self.rate = 1.0;
         self.clock = Clock {
             time: 0.0,
@@ -346,8 +363,9 @@ impl Track {
         }
     }
 
-    /// Whether the pose is another one.
-    fn advance(&mut self, seconds: f32, clips: &Clips) -> bool {
+    /// Whether the pose is another one. `tell` gets the clip and the number of
+    /// each event that is passed; a clip that is being left tells nothing.
+    fn advance(&mut self, seconds: f32, clips: &Clips, tell: &mut dyn FnMut(usize, usize)) -> bool {
         let Some(clip) = self.current else {
             return false;
         };
@@ -355,7 +373,18 @@ impl Track {
             return false;
         }
         let played = self.clock.playing;
-        self.clock.advance(seconds, clips[clip].duration());
+        let events = &clips[clip].clip().events;
+        if events.is_empty() {
+            self.clock.advance(seconds, clips[clip].duration());
+        } else {
+            let mut fresh = self.fresh;
+            let way = |piece, begins| {
+                let begins = begins || std::mem::take(&mut fresh);
+                events_on(events, piece, begins).for_each(|event| tell(clip, event));
+            };
+            self.clock.advance_by(seconds, clips[clip].duration(), way);
+        }
+        self.fresh = false;
         self.ended |= played && !self.clock.playing;
         if let Some(fade) = &mut self.fade {
             fade.elapsed += seconds;
@@ -376,6 +405,7 @@ impl Track {
             return false;
         }
         self.ended = false;
+        self.fresh = true;
         let was = self.fade.take();
         if fade > 0.0 {
             // A change interrupted by another goes on from where it was.
@@ -468,11 +498,16 @@ impl Layer {
         }
     }
 
-    fn advance(&mut self, seconds: f32, clips: &Clips) -> bool {
+    fn advance(&mut self, seconds: f32, clips: &Clips, tell: &mut dyn FnMut(usize, usize)) -> bool {
         if self.track.current.is_none() {
             return false;
         }
-        let mut changed = self.track.advance(seconds, clips);
+        let shown = self.settings.weight > 0.0;
+        let mut changed = self.track.advance(seconds, clips, &mut |clip, event| {
+            if shown {
+                tell(clip, event);
+            }
+        });
         if !self.track.clock.playing && !self.hold && self.wanted > 0.0 {
             // It is over: what is below comes back as it was left.
             let pace = self.pace.max(1.0 / MAX_ANIMATION_FADE);
@@ -539,6 +574,8 @@ struct Animator {
     changed: bool,
     /// An Animation beside an Animator: it has the bones that one leaves.
     under: bool,
+    /// Events its clips passed.
+    passed: Vec<AnimationEvent>,
 }
 
 impl Animator {
@@ -618,9 +655,24 @@ impl Animator {
     }
 
     fn advance(&mut self, seconds: f32) {
-        let mut changed = self.base.advance(seconds, &self.clips);
+        let (root, passed) = (self.root, &mut self.passed);
+        let mut told = |layer: Option<&str>, clip: usize, event: usize| {
+            let clip = &self.clips[clip];
+            passed.push(AnimationEvent {
+                node: root,
+                clip: clip.name().to_owned(),
+                layer: layer.map(str::to_owned),
+                event: clip.clip().events[event].clone(),
+            });
+        };
+        let mut changed = self.base.advance(seconds, &self.clips, &mut |clip, event| {
+            told(None, clip, event)
+        });
         for layer in &mut self.layers {
-            changed |= layer.advance(seconds, &self.clips);
+            let name = layer.settings.name.clone();
+            changed |= layer.advance(seconds, &self.clips, &mut |clip, event| {
+                told(Some(&name), clip, event)
+            });
         }
         if changed {
             self.evaluate();
@@ -958,6 +1010,7 @@ impl SceneAnimators {
                 rig,
                 changed: true,
                 under,
+                passed: Vec::new(),
             };
             animator.restart();
             result.animators.push(animator);
@@ -1071,6 +1124,13 @@ impl SceneAnimators {
 
     pub fn advance(&mut self, seconds: f32) {
         self.advance_where(seconds, |_| true);
+    }
+
+    /// Events passed since the last time.
+    pub(crate) fn take_passed(&mut self) -> Vec<AnimationEvent> {
+        let all = self.animators.iter_mut();
+        all.flat_map(|animator| std::mem::take(&mut animator.passed))
+            .collect()
     }
 
     fn owner(&self, node: u32) -> Option<usize> {

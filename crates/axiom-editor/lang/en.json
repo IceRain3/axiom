@@ -1484,5 +1484,8 @@
   "Как у аниматора": "As the Animator",
   "Повтор клипов": "Clips repeat",
   "Играет ли клип по кругу, если скрипт не сказал иначе": "Whether the clip plays round and round, unless a script says otherwise",
-  "Да": "Yes"
+  "Да": "Yes",
+  "Событие на кадре": "Event on the frame",
+  "Скрипт объекта и всех над ним получит on_animation_event, когда клип дойдёт сюда": "Scripts on the object and above it get on_animation_event when the clip comes here",
+  "Убрать событие": "Take the event away"
 }

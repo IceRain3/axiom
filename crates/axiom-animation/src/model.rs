@@ -66,6 +66,9 @@ pub struct ModelClip {
     /// Animator that plays it is set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub looping: Option<bool>,
+    /// What scripts are told while it plays, by time.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub events: Vec<ClipEvent>,
     pub channels: Vec<Channel>,
     /// Rest pose of the model the clip was made for (parents first), used
     /// to retarget it onto other skeletons. Empty in hand-written clips.
@@ -74,6 +77,25 @@ pub struct ModelClip {
     /// The avatar of the model it was made for: the file beside it.
     #[serde(skip)]
     pub avatar: Option<Arc<Avatar>>,
+}
+
+/// A moment of a clip scripts are told of: a step, a blow.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClipEvent {
+    /// Seconds from the start.
+    pub time: f32,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<EventValue>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum EventValue {
+    Flag(bool),
+    Number(f64),
+    Text(String),
 }
 
 /// One node of a clip's source skeleton in its rest pose.
@@ -152,7 +174,19 @@ impl ModelClip {
             return Err(Error("animation skeleton has too many bones".into()));
         }
         check_skeleton(&self.skeleton)?;
-        let mut keys = 0usize;
+        for event in &self.events {
+            let named = !event.name.trim().is_empty() && event.name.chars().count() <= 128;
+            if !named || !(0.0..=self.duration + 1e-3).contains(&event.time) {
+                return Err(Error(format!(
+                    "event {:?} at {} s: an event of a clip needs a name of up to 128 characters and a time within the {} s of the clip",
+                    event.name, event.time, self.duration
+                )));
+            }
+            if matches!(event.value, Some(EventValue::Number(value)) if !value.is_finite()) {
+                return Err(Error("animation values must be finite".into()));
+            }
+        }
+        let mut keys = self.events.len();
         for channel in &self.channels {
             if channel.path.chars().count() > 1024 {
                 return Err(Error("animation channel path is too long".into()));
@@ -195,9 +229,10 @@ impl ModelClip {
     }
 
     pub fn from_json(bytes: &[u8]) -> Result<Self> {
-        let clip: Self = serde_json::from_slice(bytes)
+        let mut clip: Self = serde_json::from_slice(bytes)
             .map_err(|error| Error(format!("invalid animation clip: {error}")))?;
         clip.validate()?;
+        clip.events.sort_by(|a, b| a.time.total_cmp(&b.time));
         Ok(clip)
     }
 
@@ -891,6 +926,26 @@ pub struct BoundClip {
     drives: Vec<bool>,
 }
 
+/// The events on one piece of the way of a [`Clock`], in the order they come.
+pub fn events_on(
+    events: &[ClipEvent],
+    [from, to]: [f32; 2],
+    begins: bool,
+) -> impl Iterator<Item = usize> + '_ {
+    let back = to < from;
+    let count = events.len();
+    let order = (0..count).map(move |at| if back { count - 1 - at } else { at });
+    order.filter(move |at| {
+        let time = events[*at].time;
+        let passed = if back {
+            time < from && time >= to
+        } else {
+            time > from && time <= to
+        };
+        passed || begins && time == from
+    })
+}
+
 impl BoundClip {
     pub fn bind(clip: impl Into<Arc<ModelClip>>, rig: &Rig) -> Result<Self> {
         let clip = clip.into();
@@ -1279,23 +1334,55 @@ pub enum Wrap {
     ClampForever,
 }
 
+/// Passes of a clip within one tick that are told one by one.
+const MOST_PASSES: usize = 64;
+
 impl Clock {
     pub fn advance(&mut self, seconds: f32, duration: f32) {
+        self.advance_by(seconds, duration, |_, _| ());
+    }
+
+    /// [`Self::advance`], telling what way it goes: from one time to another,
+    /// in pieces where it turns around or begins anew. The first number is
+    /// where a piece begins; it is part of the piece only when the second
+    /// says so (a new pass), its end always is.
+    pub fn advance_by(&mut self, seconds: f32, duration: f32, mut way: impl FnMut([f32; 2], bool)) {
         if !self.playing || !seconds.is_finite() {
             return;
         }
+        let from = self.time;
         self.time += seconds * self.speed;
         if duration <= 0.0 {
             self.time = 0.0;
             return;
         }
-        match self.wrap {
-            Wrap::Default => {}
-            Wrap::Loop => {
-                self.time = self.time.rem_euclid(duration);
+        let repeat = |clock: &mut Self, way: &mut dyn FnMut([f32; 2], bool)| {
+            let far = clock.time;
+            clock.time = far.rem_euclid(duration);
+            // How often it began anew.
+            let passes = ((far - clock.time) / duration).round();
+            let (start, end) = if passes < 0.0 {
+                (duration, 0.0)
+            } else {
+                (0.0, duration)
+            };
+            if passes == 0.0 {
+                way([from, clock.time], false);
                 return;
             }
+            way([from, end], false);
+            // A clip of next to nothing passes thousands of times in a
+            // tick; so often nobody has to hear of it.
+            for _ in 1..(passes.abs() as usize).min(MOST_PASSES) {
+                way([start, end], true);
+            }
+            way([start, clock.time], true);
+        };
+        match self.wrap {
+            Wrap::Default => {}
+            Wrap::Loop => return repeat(self, &mut way),
             Wrap::Once => {
+                way([from, self.time.clamp(0.0, duration)], false);
                 if self.time >= duration || self.time < 0.0 {
                     self.time = 0.0;
                     self.playing = false;
@@ -1305,11 +1392,16 @@ impl Clock {
             Wrap::PingPong => {
                 // Bounce between the ends: reverse at each.
                 self.time = self.time.clamp(-duration * 1e3, duration * 1e3);
+                let mut begin = from;
                 for _ in 0..2048 {
                     if self.time > duration {
+                        way([begin, duration], false);
+                        begin = duration;
                         self.time = duration * 2.0 - self.time;
                         self.speed = -self.speed.abs();
                     } else if self.time < 0.0 {
+                        way([begin, 0.0], false);
+                        begin = 0.0;
                         self.time = -self.time;
                         self.speed = self.speed.abs();
                     } else {
@@ -1317,18 +1409,24 @@ impl Clock {
                     }
                 }
                 self.time = self.time.clamp(0.0, duration);
+                way([begin, self.time], false);
                 return;
             }
             Wrap::ClampForever => {
                 self.time = self.time.clamp(0.0, duration);
+                way([from, self.time], false);
                 return;
             }
         }
         if self.looping {
-            self.time = self.time.rem_euclid(duration);
-        } else if self.time >= duration || self.time <= 0.0 {
+            repeat(self, &mut way);
+        } else {
+            let over = self.time >= duration || self.time <= 0.0;
             self.time = self.time.clamp(0.0, duration);
-            self.playing = false;
+            way([from, self.time], false);
+            if over {
+                self.playing = false;
+            }
         }
     }
 }

@@ -272,6 +272,8 @@ pub enum CallArgument {
     Id(u32),
     /// `()`: it was given up.
     Nothing,
+    /// A moment of a clip (a map: name, value, clip, time, layer, object).
+    Animation(crate::animators::AnimationEvent),
 }
 
 fn argument(stage: &Stage, argument: &CallArgument) -> Dynamic {
@@ -282,6 +284,27 @@ fn argument(stage: &Stage, argument: &CallArgument) -> Dynamic {
         CallArgument::Flag(on) => Dynamic::from(*on),
         CallArgument::Id(id) => Dynamic::from(stage.id_of(*id)),
         CallArgument::Nothing => Dynamic::UNIT,
+        CallArgument::Animation(passed) => {
+            use axiom_animation::model::EventValue;
+            let event = &passed.event;
+            let value = match &event.value {
+                None => Dynamic::UNIT,
+                Some(EventValue::Flag(on)) => Dynamic::from(*on),
+                Some(EventValue::Number(number)) => Dynamic::from(*number as f32),
+                Some(EventValue::Text(text)) => Dynamic::from(ImmutableString::from(text)),
+            };
+            let layer = passed.layer.clone();
+            let entries = [
+                ("name", Dynamic::from(ImmutableString::from(&event.name))),
+                ("value", value),
+                ("clip", Dynamic::from(ImmutableString::from(&passed.clip))),
+                ("time", Dynamic::from(event.time)),
+                ("layer", layer.map_or(Dynamic::UNIT, Dynamic::from)),
+                ("object", Dynamic::from(stage.id_of(passed.node))),
+            ];
+            let entries = entries.into_iter().map(|(key, value)| (key.into(), value));
+            Dynamic::from(entries.collect::<Map>())
+        }
         CallArgument::Player(player) => {
             let mut map = Map::new();
             map.insert(

@@ -58,6 +58,21 @@ An Animator has up to 32 layers. Layers made by a script are gone when the game 
 
 To correct a pose or a grip in a clip itself, use the [[Animation window|Animation-Window]].
 
+## Events on a frame: steps, a blow, a shell
+
+Put an event on the clip in the [[Animation window|Animation-Window]]: a name and, if you need one, a value. When the clip comes to it, `on_animation_event` is called in the scripts on the object of the Animator and on every object above it:
+
+```rust
+fn on_animation_event(ctx, event) {
+    if event.name == "step" { ctx.child(event.value).play_one_shot(); }   // the value is "FootL" or "FootR"
+    if event.name == "hit" && event.clip == "Sword" { strike(ctx); }
+}
+```
+
+`event` has `name`, `value` (a text, a number, `true`/`false` or `()`), `clip`, `time`, `layer` (`()` for the main clip) and `object`, the object of the Animator.
+
+An event comes once in each pass of the clip: at a high speed, backwards and when frames were lost too. A clip that is being left for another one tells nothing any more, nor does a layer of weight 0.
+
 ## Another model on the same skeleton
 
 `model` puts clothes, armour or another character with the same bones on an object. The new model finds the bones by their names and moves instead of the old one; the clip goes on:

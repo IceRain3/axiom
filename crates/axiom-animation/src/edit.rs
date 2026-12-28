@@ -197,6 +197,11 @@ pub fn set_duration(clip: &mut ModelClip, seconds: f32) {
             put(channel, seconds, end);
         }
     }
+    clip.events
+        .retain(|event| event.time <= seconds + SAME_TIME * 0.5);
+    clip.events
+        .iter_mut()
+        .for_each(|event| event.time = event.time.min(seconds));
     clip.duration = seconds;
 }
 
@@ -329,6 +334,7 @@ pub fn bake(rig: &Rig, clip: &BoundClip, rate: f32) -> ModelClip {
         name: clip.name().to_owned(),
         duration,
         looping: clip.clip().looping,
+        events: clip.clip().events.clone(),
         channels: Vec::new(),
         skeleton: skeleton(rig),
         avatar: None,

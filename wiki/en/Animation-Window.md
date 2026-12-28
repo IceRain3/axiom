@@ -28,6 +28,10 @@ The row All keys has the keys of all bones together: moving a key there moves th
 
 **Loop** says whether the clip plays round and round: Yes for walking, No for a death or a blow, As the Animator for what the Animator or the layer is set to, which all older clips do. `looping` in `play_animation` goes before it. Importing the model again keeps this.
 
+## Events
+
+**Event on the frame** puts a mark where the time line stands. Below the line every event has its time, name and value, and on the line there is a row of its own, **Events**: marks are picked, moved, copied and deleted like keys. What a script does with them is in [[Animation in Scripts|Animation-in-Scripts]]. Importing the model again keeps the events.
+
 ## Changing the pose
 
 1. Turn **Record** on. Without it bones under the clip do not move, so that a pose does not get into the scene or the prefab by chance.
