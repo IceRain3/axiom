@@ -301,7 +301,8 @@ impl Links {
         (left, right): (usize, usize),
         shapes: &Shapes,
         scratch: &mut Vec<u32>,
-    ) {
+    ) -> bool {
+        let mut met = false;
         let (left_owner, right_owner) = (self.owner(left), self.owner(right));
         let mut a = bodies[left_owner];
         let mut b = bodies[right_owner];
@@ -309,7 +310,7 @@ impl Links {
         let mass = a.inverse_mass + b.inverse_mass;
         if mass == 0.0 || own_a.trigger || own_b.trigger || !own_a.collision.allows(own_b.collision)
         {
-            return;
+            return false;
         }
         let materials = (a.friction, a.restitution, b.friction, b.restitution);
         (a.friction, a.restitution) = (own_a.friction, own_a.restitution);
@@ -337,6 +338,7 @@ impl Links {
                     else {
                         continue;
                     };
+                    met = true;
                     // The normal points from the mesh toward the shape.
                     if mesh_a {
                         crate::solver::apply_contact(&mut a, &mut b, contact, mass);
@@ -351,9 +353,11 @@ impl Links {
                 .filter(|contact| contact.depth > 0.0)
             {
                 if (shape_a.shape, shape_b.shape) == (ColliderShape::Box, ColliderShape::Box) {
-                    let correction = contact.normal * contact.depth;
-                    crate::solver::move_apart(&mut a, &mut b, correction, mass);
+                    let deep = crate::solver::way_out(contact.depth);
+                    met = deep > 0.0;
+                    crate::solver::move_apart(&mut a, &mut b, contact.normal * deep, mass);
                 } else {
+                    met = true;
                     crate::solver::apply_contact(&mut a, &mut b, contact, mass);
                 }
             }
@@ -361,6 +365,7 @@ impl Links {
         (a.friction, a.restitution, b.friction, b.restitution) = materials;
         bodies[left_owner] = a;
         bodies[right_owner] = b;
+        met
     }
 }
 

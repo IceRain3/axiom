@@ -124,6 +124,10 @@ pub(crate) fn compile(joints: &Column<DistanceJoint>, bodies: &Column<Body3d>) -
 }
 
 impl Constraint {
+    pub(crate) fn bodies(&self) -> [usize; 2] {
+        [self.a, self.b]
+    }
+
     pub(crate) fn solve(&self, bodies: &mut [Body3d]) {
         let (a, b) = if self.a < self.b {
             let (left, right) = bodies.split_at_mut(self.b);

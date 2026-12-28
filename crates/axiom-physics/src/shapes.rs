@@ -362,6 +362,11 @@ impl Shapes {
         self.meshes.get(&key).map(|mesh| mesh.as_ref())
     }
 
+    /// The triangles themselves, None for no such.
+    pub(crate) fn shared(&self, key: u32) -> Option<Arc<TriMesh>> {
+        self.meshes.get(&key).cloned()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.meshes.is_empty()
     }

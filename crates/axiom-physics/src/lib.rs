@@ -9,6 +9,7 @@ pub mod guard;
 mod index;
 pub mod joint3d;
 pub mod joints;
+mod memory;
 pub mod parts;
 pub mod queries;
 pub mod shapes;
@@ -593,10 +594,17 @@ fn step_indexed(
     parts: Vec<parts::Compiled>,
     shapes: &shapes::Shapes,
 ) {
-    column.derived_mut(|index: &mut index::BodyIndex, changes, bodies| {
-        index.sync(bodies, changes);
-        solver::step_full(bodies, dt, distance, joints, parts, shapes, index);
-    });
+    column.step_mut(
+        |index: &mut index::BodyIndex, memory: &mut memory::Memory, changes, ids, bodies| {
+            index.sync(bodies, changes);
+            let ties = solver::Ties {
+                distance,
+                joints,
+                parts,
+            };
+            solver::step_full((ids, bodies), dt, ties, shapes, index, memory);
+        },
+    );
 }
 
 /// Change the entity ids that bodies, joints and parts of colliders name,

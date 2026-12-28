@@ -330,16 +330,33 @@ impl Tree {
 }
 
 /// What decides where the box around a body is.
-type Pose = ([f32; 3], [f32; 3], Option<[f32; 4]>, crate::ColliderShape);
+type Pose = (
+    [f32; 3],
+    [f32; 3],
+    Option<[f32; 4]>,
+    crate::ColliderShape,
+    crate::CollisionFilter,
+    bool,
+);
 
 fn pose(body: &Body3d) -> Pose {
     let turn = body.angular.map(|angular| angular.orientation);
-    (body.position, body.half_extents, turn, body.shape)
+    (
+        body.position,
+        body.half_extents,
+        turn,
+        body.shape,
+        body.collision,
+        body.trigger,
+    )
 }
 
 fn moves(body: &Body3d) -> bool {
     body.inverse_mass > 0.0 || body.kinematic
 }
+
+/// Pairs of near bodies, and which bodies they were looked for.
+type Kept = (Vec<(u32, u32)>, Vec<bool>);
 
 /// All bodies by place.
 #[derive(Debug, Default)]
@@ -352,12 +369,20 @@ pub(crate) struct BodyIndex {
     pub(crate) extents: Vec<Vec3>,
     /// The bodies with mass and the kinematic ones, by dense index.
     pub(crate) movers: Vec<usize>,
+    /// Those changed from outside since a step asked for them.
+    changed: Vec<usize>,
+    /// Whose boxes in the tree are others since the pairs below were found.
+    replaced: Vec<usize>,
+    /// Pairs whose boxes met at the end of the last step, and the bodies
+    /// they were looked for; None after places were given anew.
+    pub(crate) kept: Option<Kept>,
 }
 
 impl BodyIndex {
     pub(crate) fn sync(&mut self, bodies: &[Body3d], changes: &Changes) {
         for at in (bodies.len()..self.places.len()).rev() {
             self.take_out(at);
+            self.kept = None;
         }
         let known = self.places.len().min(bodies.len());
         self.places.truncate(known);
@@ -408,6 +433,8 @@ impl BodyIndex {
             });
             self.places.push((pose(body), leaf, moves(body)));
         }
+        self.changed = (0..bodies.len()).collect();
+        self.kept = None;
         self.tree.root = self.tree.build(&mut leaves);
     }
 
@@ -424,10 +451,25 @@ impl BodyIndex {
     fn look(&mut self, at: usize, body: &Body3d, new: bool) -> bool {
         let moves = moves(body);
         let other = std::mem::replace(&mut self.places[at].2, moves) != moves;
-        if new || self.places[at].0 != pose(body) {
+        if new || other || self.places[at].0 != pose(body) {
+            self.changed.push(at);
             self.follow(at, body, 0.0);
         }
         other
+    }
+
+    pub(crate) fn take_replaced(&mut self) -> Vec<usize> {
+        std::mem::take(&mut self.replaced)
+    }
+
+    /// The bodies that are new, moved or otherwise changed since this was
+    /// asked last, not by a step.
+    pub(crate) fn take_changed(&mut self) -> Vec<usize> {
+        let mut changed = std::mem::take(&mut self.changed);
+        changed.sort_unstable();
+        changed.dedup();
+        changed.retain(|at| *at < self.places.len());
+        changed
     }
 
     /// Take in where a body is now, with `room` around it; tells whether it
@@ -439,6 +481,9 @@ impl BodyIndex {
         let Some(bounds) = bounds(body, extents) else {
             let had = self.places[at].1 != NONE;
             self.take_out(at);
+            if had {
+                self.replaced.push(at);
+            }
             return had;
         };
         let bounds = bounds.grown(room);
@@ -454,6 +499,7 @@ impl BodyIndex {
         let leaf = self.tree.leaf(at as u32, bounds.grown(ROOM));
         self.tree.insert(leaf);
         self.places[at].1 = leaf;
+        self.replaced.push(at);
         true
     }
 

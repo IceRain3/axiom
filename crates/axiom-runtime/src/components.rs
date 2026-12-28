@@ -20,6 +20,25 @@ pub struct Column<T> {
     indices: IdMap<usize>,
     validate: fn(&T) -> Result<()>,
     derived: Mutex<Derived>,
+    memory: Option<Box<dyn Memory>>,
+}
+
+/// What a system remembers from step to step beside the values of a column.
+/// Unlike derived data it cannot be made anew, so copies of the column (a
+/// checkpoint) have it too. Saved worlds begin without.
+trait Memory: Send + Sync {
+    fn copy(&self) -> Box<dyn Memory>;
+    fn into_any(self: Box<Self>) -> Box<dyn Any>;
+}
+
+impl<M: Clone + Send + Sync + 'static> Memory for M {
+    fn copy(&self) -> Box<dyn Memory> {
+        Box::new(self.clone())
+    }
+
+    fn into_any(self: Box<Self>) -> Box<dyn Any> {
+        self
+    }
 }
 
 /// Which values of a column may have changed since its derived data was
@@ -81,6 +100,7 @@ impl<T: Clone> Clone for Column<T> {
             indices: self.indices.clone(),
             validate: self.validate,
             derived: Mutex::default(),
+            memory: self.memory.as_deref().map(Memory::copy),
         }
     }
 }
@@ -93,6 +113,7 @@ impl<T> Column<T> {
             indices: IdMap::default(),
             validate,
             derived: Mutex::default(),
+            memory: None,
         }
     }
 
@@ -126,6 +147,33 @@ impl<T> Column<T> {
         let (mut data, changes) = derived.take::<D>();
         let result = update(&mut data, &changes, &mut self.values);
         derived.data = Some(data);
+        result
+    }
+
+    /// Like [`Self::derived_mut`], with a memory that copies of the column
+    /// keep, and the entities of the values.
+    pub fn step_mut<D: Default + Send + 'static, M, R>(
+        &mut self,
+        update: impl FnOnce(&mut D, &mut M, &Changes, &[u32], &mut [T]) -> R,
+    ) -> R
+    where
+        M: Default + Clone + Send + Sync + 'static,
+    {
+        let memory = self.memory.take().map(Memory::into_any);
+        let memory = memory.and_then(|memory| memory.downcast::<M>().ok());
+        let mut memory = memory.unwrap_or_default();
+        let derived = self.derived.get_mut();
+        let derived = derived.unwrap_or_else(PoisonError::into_inner);
+        let (mut data, changes) = derived.take::<D>();
+        let result = update(
+            &mut data,
+            &mut memory,
+            &changes,
+            &self.ids,
+            &mut self.values,
+        );
+        derived.data = Some(data);
+        self.memory = Some(memory);
         result
     }
 
@@ -717,6 +765,24 @@ impl Components {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copies_of_a_column_remember_what_its_system_did() {
+        let mut column = Column::<i64>::new(|_| Ok(()));
+        column.insert(7, 1).unwrap();
+        let step = |column: &mut Column<i64>| {
+            column.step_mut(|_: &mut u8, steps: &mut u32, _, ids, values| {
+                assert_eq!((ids, values.len()), (&[7][..], 1));
+                *steps += 1;
+                *steps
+            })
+        };
+        assert_eq!((step(&mut column), step(&mut column)), (1, 2));
+        let mut copy = column.clone();
+        assert_eq!((step(&mut column), step(&mut copy)), (3, 3));
+        // Another system's memory begins anew.
+        column.step_mut(|_: &mut u8, other: &mut Vec<u8>, _, _, _| assert!(other.is_empty()));
+    }
 
     #[test]
     fn derived_data_learns_of_every_change() {

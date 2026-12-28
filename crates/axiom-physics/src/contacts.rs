@@ -92,6 +92,8 @@ pub struct ContactTracker {
     /// The bodies that move and what is near one, by dense index.
     moving: Vec<usize>,
     near: Vec<usize>,
+    /// Those that slept, by entity.
+    slept: Vec<u32>,
     previous: Vec<ContactPair>,
     candidate: Vec<ContactPair>,
     events: Vec<ContactEvent>,
@@ -109,6 +111,7 @@ impl ContactTracker {
             config,
             moving: Vec::new(),
             near: Vec::new(),
+            slept: Vec::new(),
             previous: Vec::with_capacity(config.max_pairs),
             candidate: Vec::with_capacity(config.max_pairs),
             events: Vec::with_capacity(config.max_pairs * 2),
@@ -149,6 +152,7 @@ impl ContactTracker {
         self.previous.clear();
         self.candidate.clear();
         self.events.clear();
+        self.slept.clear();
         self.tick = None;
     }
 
@@ -162,7 +166,13 @@ impl ContactTracker {
             return Err(Error("clear contact tracker after rollback".into()));
         }
         self.candidate.clear();
-        crate::index::with(world, |index, bodies| self.collect(world, index, bodies))??;
+        // Everything is asked again after more than one step.
+        let known = self.tick.is_some_and(|previous| previous + 1 == tick);
+        let slept = std::mem::take(&mut self.slept);
+        let slept = if known { slept } else { Vec::new() };
+        crate::index::with(world, |index, bodies| {
+            self.collect(world, index, bodies, &slept)
+        })??;
         self.candidate.sort_unstable();
         self.events.clear();
         let mut old = self.previous.iter().peekable();
@@ -210,6 +220,7 @@ impl ContactTracker {
         world: &World,
         index: &crate::index::BodyIndex,
         bodies: &Column<Body3d>,
+        slept: &[u32],
     ) -> Result<()> {
         let shapes = crate::shapes::Shapes::from_components(world.components());
         let owners = crate::parts::Owners::of(world.components());
@@ -225,6 +236,32 @@ impl ContactTracker {
         self.moving.extend(parts);
         self.moving.sort_unstable();
         self.moving.dedup();
+        let asleep = |at: usize| {
+            let body = bodies.dense_index(owners.owner(ids[at])).unwrap_or(at);
+            values[body].rest > crate::ASLEEP
+        };
+        let now = self.moving.iter().filter(|at| asleep(**at));
+        self.slept.extend(now.map(|at| ids[*at]));
+        self.slept.sort_unstable();
+        if !slept.is_empty() {
+            // Nothing happened to bodies that slept then and now: they touch
+            // what they touched. A pair with one that moves is found from
+            // that one.
+            let sleeps = |at: usize| slept.binary_search(&ids[at]).is_ok() && asleep(at);
+            self.moving.retain(|at| !sleeps(*at));
+            let moving = &self.moving;
+            let same = |id: u32| {
+                let at = bodies.dense_index(id)?;
+                Some((moving.binary_search(&at).is_err(), sleeps(at)))
+            };
+            let kept = self.previous.iter().filter(|pair| {
+                let (Some(a), Some(b)) = (same(pair.a), same(pair.b)) else {
+                    return false;
+                };
+                a.0 && b.0 && (a.1 || b.1)
+            });
+            self.candidate.extend(kept);
+        }
         for &at in &self.moving {
             let (a, left) = (ids[at], &values[at]);
             if left.collision.layers & self.config.layers == 0 || left.shape == ColliderShape::None

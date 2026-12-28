@@ -1,10 +1,10 @@
 //! Oriented box narrowphase and conservative broadphase bounds.
 use crate::{Body3d, ColliderShape};
-use glam::Vec3;
+use glam::{Mat3, Vec3};
 
 fn axes(body: &Body3d) -> [Vec3; 3] {
-    let q = body.orientation();
-    [q * Vec3::X, q * Vec3::Y, q * Vec3::Z]
+    let turn = Mat3::from_quat(body.orientation());
+    [turn.x_axis, turn.y_axis, turn.z_axis]
 }
 
 pub(crate) fn world_extents(body: &Body3d) -> Vec3 {
@@ -24,57 +24,83 @@ pub(crate) fn world_extents(body: &Body3d) -> Vec3 {
     x.abs() * e.x + y.abs() * e.y + z.abs() * e.z
 }
 
-fn projected_radius(axes: [Vec3; 3], extents: Vec3, direction: Vec3) -> f32 {
-    extents.x * axes[0].dot(direction).abs()
-        + extents.y * axes[1].dot(direction).abs()
-        + extents.z * axes[2].dot(direction).abs()
-}
-
-/// SAT over both face sets and all nondegenerate edge cross axes.
+/// SAT over both face sets and all nondegenerate edge cross axes, in the
+/// frame of the first box.
 fn box_box(a: &Body3d, b: &Body3d, tolerance: f32) -> Option<(Vec3, f32)> {
-    let aa = axes(a);
-    let ab = axes(b);
-    let ea = Vec3::from_array(a.half_extents);
-    let eb = Vec3::from_array(b.half_extents);
     let delta = Vec3::from_array(b.position) - Vec3::from_array(a.position);
-    let mut best = (Vec3::X, f32::INFINITY);
+    let (ea, eb) = (
+        Vec3::from_array(a.half_extents),
+        Vec3::from_array(b.half_extents),
+    );
+    let far = ea.length() + eb.length() + tolerance;
+    if delta.length_squared() > far * far {
+        return None;
+    }
+    let (ra, rb) = (
+        Mat3::from_quat(a.orientation()),
+        Mat3::from_quat(b.orientation()),
+    );
+    let away = ra.transpose() * delta;
+    // The axes of `b` in the frame of `a`.
+    let turn = ra.transpose() * rb;
+    let size = Mat3::from_cols(turn.x_axis.abs(), turn.y_axis.abs(), turn.z_axis.abs());
+    let mut best = (0, f32::INFINITY, 0.0);
     // `margin`: how much shallower than the best so far the axis must be.
     // Lying boxes have several nearly equal axes; faces of the first box,
     // then of the second, win over edges, so that the choice is steady.
-    let mut test = |axis: Vec3, margin: f32| -> bool {
-        let length = axis.length();
-        if length < 1e-6 {
-            return true;
-        }
-        let axis = axis / length;
-        let signed = delta.dot(axis);
-        let overlap =
-            projected_radius(aa, ea, axis) + projected_radius(ab, eb, axis) - signed.abs();
+    let mut test = |axis: usize, overlap: f32, signed: f32, margin: f32| -> bool {
         if overlap < -tolerance {
             return false;
         }
         if overlap + margin < best.1 {
-            best = (if signed < 0.0 { -axis } else { axis }, overlap);
+            best = (axis, overlap, signed);
         }
         true
     };
-    for (axis, margin) in aa
-        .map(|axis| (axis, 0.0))
-        .into_iter()
-        .chain(ab.map(|axis| (axis, 1e-4)))
-    {
-        if !test(axis, margin) {
+    let reach = ea + size * eb;
+    for axis in 0..3 {
+        if !test(axis, reach[axis] - away[axis].abs(), away[axis], 0.0) {
             return None;
         }
     }
-    for a in aa {
-        for b in ab {
-            if !test(a.cross(b), 1e-3) {
+    for axis in 0..3 {
+        let signed = turn.col(axis).dot(away);
+        let overlap = eb[axis] + size.col(axis).dot(ea) - signed.abs();
+        if !test(3 + axis, overlap, signed, 1e-4) {
+            return None;
+        }
+    }
+    for i in 0..3 {
+        let (i1, i2) = ((i + 1) % 3, (i + 2) % 3);
+        for j in 0..3 {
+            let (j1, j2) = ((j + 1) % 3, (j + 2) % 3);
+            let (along, wide) = (turn.col(j), size.col(j));
+            // The cross product of the two edges.
+            let length = (along[i1] * along[i1] + along[i2] * along[i2]).sqrt();
+            if length < 1e-6 {
+                continue;
+            }
+            let signed = away[i2] * along[i1] - away[i1] * along[i2];
+            let sum = ea[i1] * wide[i2]
+                + ea[i2] * wide[i1]
+                + eb[j1] * size.col(j2)[i]
+                + eb[j2] * size.col(j1)[i];
+            let overlap = (sum - signed.abs()) / length;
+            if !test(6 + i * 3 + j, overlap, signed, 1e-3) {
                 return None;
             }
         }
     }
-    Some(best)
+    let (axis, overlap, signed) = best;
+    let normal = match axis {
+        0..3 => ra.col(axis),
+        3..6 => rb.col(axis - 3),
+        _ => ra
+            .col((axis - 6) / 3)
+            .cross(rb.col((axis - 6) % 3))
+            .normalize(),
+    };
+    Some((if signed < 0.0 { -normal } else { normal }, overlap))
 }
 
 /// Normal points from the sphere toward the oriented box.
@@ -296,6 +322,60 @@ pub(crate) fn contact_point(a: &Body3d, b: &Body3d, normal: Vec3, depth: f32) ->
 mod tests {
     use super::*;
     use glam::Quat;
+
+    /// Every axis asked by itself, as it is written in books.
+    fn plainly(a: &Body3d, b: &Body3d) -> Option<f32> {
+        let (aa, ab) = (axes(a), axes(b));
+        let delta = Vec3::from_array(b.position) - Vec3::from_array(a.position);
+        let mut all = [aa, ab].concat();
+        all.extend(aa.iter().flat_map(|a| ab.iter().map(|b| a.cross(*b))));
+        let reach = |body: &Body3d, axes: [Vec3; 3], along: Vec3| {
+            let sides = axes.iter().zip(body.half_extents);
+            sides
+                .map(|(axis, half)| axis.dot(along).abs() * half)
+                .sum::<f32>()
+        };
+        let depths = all.iter().filter(|axis| axis.length() > 1e-3).map(|axis| {
+            let along = axis.normalize();
+            reach(a, aa, along) + reach(b, ab, along) - delta.dot(along).abs()
+        });
+        Some(depths.fold(f32::INFINITY, f32::min)).filter(|depth| *depth >= 0.0)
+    }
+
+    #[test]
+    fn boxes_are_as_deep_as_their_shallowest_axis() {
+        let mut seed = 7u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / (1 << 24) as f32 * 2.0 - 1.0
+        };
+        let (mut met, mut apart) = (0, 0);
+        for _ in 0..3000 {
+            let mut body = |size: f32| {
+                let half = [0; 3].map(|_| 0.2 + 0.5 * next().abs());
+                let turn = Quat::from_xyzw(next(), next(), next(), next() + 0.01).normalize();
+                let at = [0; 3].map(|_| next() * size);
+                Body3d::fixed_oriented_box(at, half, turn.to_array()).unwrap()
+            };
+            let (a, b) = (body(0.8), body(0.8));
+            let found = oriented_contact(&a, &b, 0.0);
+            match (found, plainly(&a, &b)) {
+                (Some((normal, depth)), Some(wanted)) => {
+                    met += 1;
+                    assert!((depth - wanted).abs() < 2e-3, "{depth} {wanted}");
+                    assert!((normal.length() - 1.0).abs() < 1e-4);
+                    // Moved that far along the normal they are apart.
+                    let mut moved = b;
+                    let way = normal * (depth + 2e-3);
+                    moved.position = (Vec3::from_array(b.position) + way).to_array();
+                    assert!(oriented_contact(&a, &moved, 0.0).is_none());
+                }
+                (None, None) => apart += 1,
+                (_, wanted) => assert!(wanted.unwrap_or(0.0).abs() < 1e-3),
+            }
+        }
+        assert!(met > 500 && apart > 300, "{met} {apart}");
+    }
 
     #[test]
     fn oriented_narrowphase_rejects_broadphase_false_positive() {

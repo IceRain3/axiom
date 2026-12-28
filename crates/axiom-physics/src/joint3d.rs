@@ -884,6 +884,10 @@ pub(crate) fn holds(
 }
 
 impl Hold {
+    pub(crate) fn bodies(&self) -> impl Iterator<Item = usize> {
+        [Some(self.a), self.b].into_iter().flatten()
+    }
+
     /// Correct every direction once; returns the largest change of speed.
     pub(crate) fn pass(&mut self, bodies: &mut [Body3d]) -> f32 {
         let (a, mut b) = pair(bodies, self.a, self.b);

@@ -35,6 +35,10 @@ A body turns only if **Rotation** is on (or `ctx.freeze_rotation = false`).
 
 `ctx.mass`, `ctx.gravity_scale` (0: does not fall), `ctx.damping`, `ctx.friction`, `ctx.bounciness`, `ctx.trigger`, `ctx.angular_velocity`. `ctx.kinematic = true` freezes the body: only the script moves it, yet it pushes others. What lies on it rides along: move a lift or a platform with `ctx.position` a little every tick. More than a metre in one tick is a jump to another place and carries nobody.
 
+## Sleep
+
+A heap in which nobody is faster than 0.1 m/s for half a second falls asleep as a whole and costs nothing any more. Whatever touches it wakes it: a hit, a force, a new speed, a support that was moved or taken away, a wall that comes near. Scripts need not think of it, and `on_collision_stay` is called for sleepers as usual. Bodies on a moving lift and bodies on joints do not fall asleep.
+
 ## A body of several colliders
 
 A collider on a child without a Rigidbody of its own is a part of the nearest Rigidbody above it. That is how a chair, a dumbbell or a car is put together: the Rigidbody on the root, boxes on the children.
