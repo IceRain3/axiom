@@ -29,7 +29,8 @@ mod scripts;
 mod settings;
 mod supply;
 pub use animators::{
-    clip_avatar, load_avatar, load_clip, AnimatorSettings, Animators, MAX_ANIMATORS,
+    clip_avatar, load_avatar, load_clip, load_controller, AnimatorSettings, Animators,
+    MAX_ANIMATORS,
 };
 pub use audio::{
     check_audio_path, AudioSourceSettings, AudioSources, AUDIO_EXTENSIONS, MAX_AUDIO_SOURCES,
@@ -513,6 +514,7 @@ impl Project {
         }
         self.load_animation_clips(root)?;
         self.load_avatars(root)?;
+        self.animators.with_graphs(root)?;
         Ok(assets)
     }
 
@@ -623,6 +625,7 @@ impl Project {
         // Kept until the game is made: what needs a file again has it.
         let clips = self.load_animation_clips(root)?;
         let avatars = self.load_avatars(root)?;
+        let animators = self.animators.with_graphs(root)?;
         let _held = self.held_assets(root)?;
         if !valid {
             self.validate_assets(root)?;
@@ -646,12 +649,7 @@ impl Project {
                 setup.set_animation(clip.clone())?;
             }
             if !self.animators.is_empty() {
-                setup.set_players_of_clips(
-                    &self.animators.components,
-                    &self.animators.legacy,
-                    &clips,
-                    &avatars,
-                )?;
+                setup.set_players_of_clips(&animators, &self.animators.legacy, &clips, &avatars)?;
             }
             setup.set_extras(self.extra_owners())?;
             setup.set_pools(self.pools.clone())?;

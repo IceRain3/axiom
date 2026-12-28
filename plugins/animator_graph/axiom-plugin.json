@@ -1,0 +1,16 @@
+{
+  "abi": 1,
+  "id": "animator_graph",
+  "name": "Animator",
+  "version": "0.1.0",
+  "description": "Animator window (Окно → Аниматор): the graph of states of an animator controller, its parameters, transitions with conditions, mixes of clips by one or two numbers and layers on some of the bones. While the game runs it shows the state it is in, and parameters can be tried.",
+  "module": "plugin.wasm",
+  "capabilities": [
+    "observe:project_session.animator_graph",
+    "call:project_session.open_animator_graph",
+    "call:project_session.new_animator_graph",
+    "call:project_session.set_animator_graph",
+    "call:project_session.save_animator_graph",
+    "call:project_session.try_animator_parameter"
+  ]
+}

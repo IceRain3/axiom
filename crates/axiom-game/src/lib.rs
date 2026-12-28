@@ -1,6 +1,7 @@
 //! Instantiate an authoring scene into a headless, fixed-step game world.
 #![forbid(unsafe_code)]
 
+pub mod animator_machine;
 pub mod animators;
 pub mod app;
 #[cfg(feature = "audio")]
@@ -3104,6 +3105,25 @@ impl Game {
         if direction != Vec3::ZERO && followed.view_projection(1.0).is_ok() {
             *camera = followed;
         }
+    }
+
+    /// Another state of a controller: Animators led by it stay in the states
+    /// of the same names, and their parameters keep what they have.
+    pub fn replace_controller(
+        &mut self,
+        path: &str,
+        graph: &std::sync::Arc<axiom_animation::controller::Controller>,
+    ) {
+        self.stage.animators.replace_controller(path, graph);
+    }
+
+    /// What the controller of an object does.
+    pub fn machine_view(&self, node: u32) -> Option<animator_machine::MachineView> {
+        self.stage.animators.machine_view(node)
+    }
+
+    pub fn set_animation_parameter(&mut self, node: u32, name: &str, value: f32) -> bool {
+        self.stage.animators.set_parameter(node, name, value)
     }
 
     /// Another state of an animation clip: Animators that play it go on

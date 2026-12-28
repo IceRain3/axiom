@@ -75,9 +75,10 @@
 | `play_animation("Reload", 0.1, #{ layer: "Upper" })` | клип с настройками: `layer`, `speed`, `looping`, `time`, `restart`, `hold`. `true`, если клип заиграл; `false`, если такого нет или он ещё читается. Подробно: [[Анимация в скриптах|Анимация-в-скриптах]] |
 | `stop_animation("Upper")`, `stop_animation("Upper", 0.2)` | остановить слой, плавно за 0.2 секунды |
 | `set_animation_layer("Upper", #{ bones: ["Spine"] })` | создать слой или изменить: `bones`, `weight`, `additive`, `looping` |
-| `animation_layer("Upper")` | что играет слой: `clip`, `time`, `duration`, `playing`, `weight`, `share`; `()` — слоя нет |
+| `animation_layer("Upper")` | что играет слой: `clip`, `state`, `time`, `duration`, `playing`, `weight`, `share`; `()` — слоя нет |
 | `add_animation("Weapons/Reload.aanim")` | добавить аниматору клип из файла. Читается в фоне; `true`, когда клип есть |
-| `ctx.animation` | что играет аниматор: `clip`, `time`, `duration`, `playing`, `fading` (идёт переход); `()` — аниматора нет |
+| `set_animation("speed", 2.0)`, `animation_value("speed")` | задать и прочитать параметр [[графа состояний\|Граф-состояний]] |
+| `ctx.animation` | что играет аниматор: `clip`, `state` (состояние графа или `()`), `time`, `duration`, `playing`, `fading` (идёт переход); `()` — аниматора нет |
 | `on_animation_event(ctx, event)` | функция скрипта: клип дошёл до события. `event`: `name`, `value`, `clip`, `time`, `layer`, `object` |
 | `ctx.animation_speed` | скорость аниматора со всеми слоями, −10…10; читается и меняется |
 | `ctx.play_video`, `ctx.pause_video`, `ctx.stop_video` | видеоплеер. Видео на плоскости камеры видно от запуска до `stop_video`, на паузе и в конце стоит последний кадр; у выключенного объекта его нет |

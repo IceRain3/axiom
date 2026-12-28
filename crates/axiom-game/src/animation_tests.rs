@@ -2,6 +2,7 @@
 use crate::animators::AnimatorSettings;
 use crate::script_tests::*;
 use crate::*;
+use axiom_animation::controller::Controller;
 use axiom_animation::model::{Channel, ClipEvent, EventValue, ModelClip, Property};
 use axiom_animation::Interpolation;
 use std::sync::Arc;
@@ -322,4 +323,200 @@ fn on_animation_event(ctx, event) {
     for node in [2, 4] {
         assert!(state(&game, node, "heard").is_unit(), "{node}");
     }
+}
+
+/// Like [`animated`], with a graph of states.
+fn led(clips: Vec<ModelClip>, graph: serde_json::Value, code: &str) -> Game {
+    let graph = Controller::from_json(graph.to_string().as_bytes()).unwrap();
+    let settings = AnimatorSettings {
+        controller: Some("Hero.acontroller".into()),
+        graph: Some(Arc::new(graph)),
+        ..Default::default()
+    };
+    animated(clips, settings, code)
+}
+
+fn hero() -> (Vec<ModelClip>, serde_json::Value) {
+    // Where the bone is tells the clip: at 1, 2 and 3 all the time.
+    let still = |name: &str, seconds: f32, z: f32| {
+        let mut clip = clip(name, seconds, z);
+        clip.channels[0].values[0][2] = z;
+        clip
+    };
+    let clips = vec![
+        still("Idle", 1.0, 1.0),
+        still("Walk", 1.0, 2.0),
+        still("Run", 0.5, 3.0),
+        still("Hit", 0.4, 10.0),
+    ];
+    let graph = serde_json::json!({
+        "version": 1,
+        "parameters": [
+            {"name": "speed", "kind": "number"},
+            {"name": "hit", "kind": "trigger"},
+            {"name": "stage", "kind": "integer", "value": 1}],
+        "layers": [{"name": "Base", "start": "Stand",
+            "states": [
+                {"name": "Move", "motion": {"line": {"by": "speed", "points": [
+                    {"at": 0.0, "clip": "Idle"}, {"at": 1.0, "clip": "Walk"},
+                    {"at": 3.0, "clip": "Run"}]}}},
+                {"name": "Stand", "motion": {"clip": "Idle"}},
+                {"name": "Hit", "motion": {"clip": "Hit"}, "looping": false}],
+            "transitions": [
+                {"to": "Hit", "seconds": 0.0, "when": [{"parameter": "hit", "is": "on"}]},
+                {"from": "Stand", "to": "Move", "seconds": 0.2,
+                    "when": [{"parameter": "speed", "is": "greater", "value": 0.1}]},
+                {"from": "Move", "to": "Stand", "seconds": 0.2,
+                    "when": [{"parameter": "speed", "is": "less", "value": 0.1}]},
+                {"from": "Hit", "to": "Stand", "after": 1.0, "seconds": 0.0}]}]});
+    (clips, graph)
+}
+
+#[test]
+fn a_controller_goes_from_state_to_state() {
+    let (clips, graph) = hero();
+    let code = r#"
+fn update(ctx) {
+    if ctx.frame == 10 { ctx.set_animation("speed", 2.0); }
+    if ctx.frame == 60 { ctx.set_animation("hit", true); }
+    if ctx.frame == 120 { ctx.set_animation("speed", 0); }
+    if ctx.frame == 180 { ctx.play_animation("Hit", 0.0); }
+    ctx.state.state = ctx.animation.state;
+    ctx.state.clip = ctx.animation.clip;
+    ctx.state.fading = ctx.animation.fading;
+    ctx.state.fired = ctx.animation_value("hit");
+    ctx.state.stage = ctx.animation_value("stage");
+}"#;
+    let mut game = led(clips, graph, code);
+    let mut run = |ticks: usize| {
+        steps(&mut game, ticks);
+        let state = text(&game, 1, "state");
+        (state, at(&game, 2).z, text(&game, 1, "fading"))
+    };
+    let near = |value: f32, wanted: f32| (value - wanted).abs() < 0.02;
+    let (state, z, _) = run(9);
+    assert!(state == "Stand" && near(z, 1.0), "{state} {z}");
+    // Half way over: from 1 to 2.5, a mix of Walk and Run.
+    let (state, z, fading) = run(7);
+    assert!(
+        state == "Move" && fading == "true" && (1.3..2.2).contains(&z),
+        "{z}"
+    );
+    let (state, z, fading) = run(20);
+    assert!(state == "Move" && fading == "false" && near(z, 2.5), "{z}");
+    // From any state; the trigger is used up, and the end leads on.
+    let (state, z, _) = run(28);
+    assert!(state == "Hit" && near(z, 10.0), "{state} {z}");
+    let (state, ..) = run(6);
+    assert_eq!(state, "Hit");
+    let (state, z, _) = run(40);
+    assert!(state == "Move" && near(z, 2.5), "{state} {z}");
+    let (state, z, _) = run(40);
+    assert!(state == "Stand" && near(z, 1.0), "{state} {z}");
+    // A script may go to a state by itself.
+    let (state, ..) = run(35);
+    assert_eq!(state, "Hit");
+    assert_eq!(text(&game, 1, "fired"), "false");
+    assert_eq!(told(&game, "stage"), 1.0);
+    assert_eq!(text(&game, 1, "clip"), "Hit");
+    // Begun again it is as at first.
+    game.reset().unwrap();
+    steps(&mut game, 5);
+    assert_eq!(text(&game, 1, "state"), "Stand");
+}
+
+#[test]
+fn mixed_clips_go_in_step_and_tell_their_events_once() {
+    let step = |name: &str, seconds: f32| ModelClip {
+        events: vec![event(0.0, "l"), event(seconds / 2.0, "r")],
+        ..clip(name, seconds, 1.0)
+    };
+    // Walk takes a second, Run half of one: together 0.75 s a pass.
+    let clips = vec![step("Walk", 1.0), step("Run", 0.5)];
+    let graph = serde_json::json!({"version": 1,
+        "parameters": [{"name": "speed", "kind": "number", "value": 0.5}],
+        "layers": [{"name": "Base", "states": [{"name": "Move", "motion": {"line":
+            {"by": "speed", "points": [{"at": 0, "clip": "Walk"}, {"at": 1, "clip": "Run"}]}}}]}]});
+    let code = format!(
+        "{HEARS} fn update(ctx) {{ ctx.state.long = ctx.animation.duration;
+            ctx.set_animation(\"speed\", if ctx.frame % 7 < 3 {{ 0.45 }} else {{ 0.55 }}); }}"
+    );
+    let mut game = led(clips, graph, &code);
+    steps(&mut game, 270);
+    assert!((told(&game, "long") - 0.75).abs() < 0.03);
+    // Six passes, whichever of the two has more of it just now.
+    let heard = text(&game, 1, "heard");
+    assert!("lr".repeat(8).starts_with(&heard), "{heard}");
+    assert!((11..=13).contains(&heard.len()), "{heard}");
+}
+
+#[test]
+fn layers_of_a_controller_have_their_bones_and_may_do_nothing() {
+    let (mut clips, mut graph) = hero();
+    clips[3].channels[0].path = "Other".into();
+    clips[3].channels[0].property = Property::Translation;
+    graph["layers"].as_array_mut().unwrap().push(serde_json::json!({
+        "name": "Upper", "bones": ["Bone"], "weight": 0.5,
+        "states": [{"name": "Nothing"}, {"name": "Wave", "motion": {"clip": "Run"}}],
+        "transitions": [
+            {"from": "Nothing", "to": "Wave", "when": [{"parameter": "stage", "is": "equal", "value": 2}]},
+            {"from": "Wave", "to": "Nothing", "when": [{"parameter": "stage", "is": "differs", "value": 2}]}]}));
+    let code = r#"
+fn update(ctx) {
+    if ctx.frame == 10 { ctx.set_animation("stage", 2); }
+    if ctx.frame == 20 { ctx.set_animation_layer("Upper", #{ weight: 1.0 }); }
+    if ctx.frame == 30 { ctx.set_animation("stage", 3); }
+    let upper = ctx.animation_layer("Upper");
+    ctx.state.upper = upper.state;
+    ctx.state.weight = upper.weight;
+}"#;
+    let mut game = led(clips, graph, code);
+    let mut run = |ticks: usize| {
+        steps(&mut game, ticks);
+        (text(&game, 1, "upper"), at(&game, 2).z)
+    };
+    // What is below shows through, half of it, then none.
+    assert_eq!(run(9), ("Nothing".to_owned(), 1.0));
+    assert_eq!(run(8), ("Wave".to_owned(), 2.0));
+    assert_eq!(run(10), ("Wave".to_owned(), 3.0));
+    assert_eq!(run(10), ("Nothing".to_owned(), 1.0));
+    assert_eq!(told(&game, "weight"), 1.0);
+}
+
+#[test]
+fn parameters_are_checked() {
+    let (clips, graph) = hero();
+    let mut without = graph.clone();
+    without["layers"][0]["states"][1]["motion"] = serde_json::json!({"clip": "Sit"});
+    let code = r#"
+fn update(ctx) {
+    ctx.set_animation("sped", 1.0);
+    ctx.state.none = ctx.animation_value("sped") == ();
+    ctx.play_animation("Flee", 0.2);
+}"#;
+    let mut game = led(clips.clone(), without, code);
+    steps(&mut game, 3);
+    let logs = game.drain_script_logs();
+    let texts: Vec<&str> = logs.iter().map(|log| log.text.as_str()).collect();
+    assert_eq!(
+        texts,
+        [
+            "the controller has no parameter sped; it has speed, hit, stage",
+            "play_animation: the controller has no state Flee; it has Move, Hit, Stand",
+            "the controller Hero.acontroller plays clips the Animator does not have: Sit",
+        ]
+    );
+    assert_eq!(text(&game, 1, "none"), "true");
+    for wrong in [
+        "ctx.set_animation(\"speed\", true)",
+        "ctx.set_animation(\"hit\", 1)",
+        "ctx.set_animation(\"stage\", 1.5)",
+    ] {
+        let code = format!("fn update(ctx) {{ {wrong}; }}");
+        let mut game = led(clips.clone(), graph.clone(), &code);
+        assert!(game.step(Input::default()).is_err(), "{wrong}");
+    }
+    let code = "fn update(ctx) { ctx.set_animation(\"speed\", 1.0); }";
+    let mut game = animated(clips, AnimatorSettings::default(), code);
+    assert!(game.step(Input::default()).is_err());
 }

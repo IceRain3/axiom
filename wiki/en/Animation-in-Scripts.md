@@ -29,6 +29,8 @@ if now.clip == "Hit" && !now.playing { ctx.play_animation("Idle", 0.2); }
 
 When there is no such clip, the **Console** names those like it, once.
 
+Instead of a script a [[graph of states|State-Graph]] can switch the clips: the script then only sets the speed and things like a blow.
+
 ## Layers: reloading on the run
 
 A layer plays a clip of its own on some of the bones over what is below. Layers are set in the Animator section of the Inspector or by a script:

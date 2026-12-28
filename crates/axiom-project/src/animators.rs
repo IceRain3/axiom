@@ -3,6 +3,7 @@
 //! loaded when a game starts and played by `axiom_game::animators`.
 use crate::Project;
 use axiom_animation::avatar::{Avatar, AVATAR_FILE};
+use axiom_animation::controller::Controller;
 use axiom_animation::model::ModelClip;
 use axiom_assets::cache::SharedFiles;
 use axiom_core::{Error, Result};
@@ -68,6 +69,23 @@ impl Animators {
             .flat_map(|settings| settings.clips.iter().map(String::as_str))
     }
 
+    /// Every controller named by a component.
+    pub fn controller_paths(&self) -> impl Iterator<Item = &str> {
+        let players = self.components.values().chain(self.legacy.values());
+        players.filter_map(|settings| settings.controller.as_deref())
+    }
+
+    /// The Animators with the controllers they name, read.
+    pub(crate) fn with_graphs(&self, root: &Path) -> Result<BTreeMap<u32, AnimatorSettings>> {
+        let mut components = self.components.clone();
+        for settings in components.values_mut() {
+            if let Some(path) = &settings.controller {
+                settings.graph = Some(load_controller(root, path)?);
+            }
+        }
+        Ok(components)
+    }
+
     /// Every avatar named by a component.
     pub fn avatar_paths(&self) -> impl Iterator<Item = &str> {
         let players = self.components.values().chain(self.legacy.values());
@@ -94,6 +112,17 @@ pub fn load_avatar(root: &Path, path: &str) -> Result<Arc<Avatar>> {
     let file = axiom_assets::resolve_file(root, Path::new(path)).map_err(told)?;
     SHARED.get(&file, || {
         Ok((Avatar::load(&file).map_err(told)?, Vec::new()))
+    })
+}
+
+/// Load an animator controller under the asset root; it is parsed once while
+/// somebody has it.
+pub fn load_controller(root: &Path, path: &str) -> Result<Arc<Controller>> {
+    static SHARED: LazyLock<SharedFiles<Controller>> = LazyLock::new(Default::default);
+    let told = |error: Error| Error(format!("animator controller {path}: {}", error.0));
+    let file = axiom_assets::resolve_file(root, Path::new(path)).map_err(told)?;
+    SHARED.get(&file, || {
+        Ok((Controller::load(&file).map_err(told)?, Vec::new()))
     })
 }
 

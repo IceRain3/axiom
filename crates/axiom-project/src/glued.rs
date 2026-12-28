@@ -14,9 +14,27 @@ pub struct GluedPath {
 }
 
 /// Files scripts name with their extension.
-pub(crate) const KINDS: [&str; 19] = [
-    ".aprefab", ".ascene", ".aanim", ".aavatar", ".amat", ".wasm", ".json", ".png", ".jpg",
-    ".jpeg", ".webp", ".bmp", ".tga", ".wav", ".ogg", ".mp3", ".flac", ".ttf", ".otf",
+pub(crate) const KINDS: [&str; 20] = [
+    ".aprefab",
+    ".ascene",
+    ".aanim",
+    ".aavatar",
+    ".acontroller",
+    ".amat",
+    ".wasm",
+    ".json",
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".webp",
+    ".bmp",
+    ".tga",
+    ".wav",
+    ".ogg",
+    ".mp3",
+    ".flac",
+    ".ttf",
+    ".otf",
 ];
 
 pub(crate) fn names_a_file(text: &str) -> bool {

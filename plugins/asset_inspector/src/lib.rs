@@ -388,6 +388,12 @@ fn avatar_panel(avatar: &Value, fingers: bool) -> Ui {
 }
 
 fn panel(context: &Value, fingers: bool) -> Ui {
+    if context["kind"] == "controller" {
+        return Ui::column([
+            Ui::label(context["path"].as_str().unwrap_or_default()),
+            Ui::button("Открыть граф", "open_graph"),
+        ]);
+    }
     if context["kind"] == "avatar" && context["avatar"].is_object() {
         return avatar_panel(&context["avatar"], fingers);
     }
@@ -682,6 +688,12 @@ impl AssetSection {
             }
             "stop" => {
                 host::call("project_session.preview_clip", json!({ "path": null }))?;
+            }
+            "open_graph" => {
+                host::call(
+                    "project_session.open_animator_graph",
+                    json!({ "path": path }),
+                )?;
             }
             "import" => {
                 host::call("project_session.import_model", json!({ "path": path }))?;

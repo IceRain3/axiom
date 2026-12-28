@@ -385,6 +385,22 @@ impl GameRuntime {
             .place_node(node, local)
     }
 
+    /// Another state of an animator controller, without a restart.
+    pub fn replace_controller(
+        &mut self,
+        path: &str,
+        graph: &std::sync::Arc<axiom_animation::controller::Controller>,
+    ) {
+        self.change(|game| game.replace_controller(path, graph));
+    }
+
+    /// A parameter of the controller of an object, as `ctx.set_animation`.
+    pub fn set_animation_parameter(&mut self, node: u32, name: &str, value: f32) {
+        self.change(|game| {
+            game.set_animation_parameter(node, name, value);
+        });
+    }
+
     /// Another state of an animation clip, without a restart.
     pub fn replace_clip(
         &mut self,

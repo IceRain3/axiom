@@ -20,6 +20,14 @@
       "call:project_session.set_animation",
       "call:project_session.add_animation"
     ],
+    "animator_graph": [
+      "observe:project_session.animator_graph",
+      "call:project_session.open_animator_graph",
+      "call:project_session.new_animator_graph",
+      "call:project_session.set_animator_graph",
+      "call:project_session.save_animator_graph",
+      "call:project_session.try_animator_parameter"
+    ],
     "animation_window": [
       "observe:project_session.animation_window",
       "call:project_session.open_animation",
@@ -38,7 +46,9 @@
       "call:project_session.set_animator",
       "call:project_session.remove_animator",
       "call:project_session.preview_animator",
-      "call:project_session.open_animation"
+      "call:project_session.open_animation",
+      "call:project_session.open_animator_graph",
+      "call:project_session.new_animator_graph"
     ],
     "articulation_body": [
       "call:project_session.articulation_body",
@@ -57,6 +67,7 @@
       "call:project_session.create_data_asset",
       "call:project_session.edit_avatar",
       "call:project_session.edit_material",
+      "call:project_session.open_animator_graph",
       "call:project_session.import_model",
       "call:project_session.preview_clip",
       "call:project_session.reimport_model",

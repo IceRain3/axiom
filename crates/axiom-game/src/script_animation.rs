@@ -4,6 +4,7 @@ use crate::animators::{AnimationAction, AnimatorLayer, Play, MAX_ANIMATION_SPEED
 use crate::jobs::Job;
 use crate::script_host::{lock, want, Cell, Host};
 use crate::script_math::{fail, number, Outcome};
+use axiom_animation::controller::ParameterKind;
 use axiom_animation::model::ModelClip;
 use rhai::{Array, Dynamic, Engine, ImmutableString, Map, INT};
 use std::collections::{BTreeMap, BTreeSet};
@@ -143,6 +144,46 @@ impl Host {
                 self.clips.plays.push((node, play));
             }
         }
+    }
+
+    /// `ctx.set_animation("speed", 2.0)`: a parameter of the controller.
+    fn set_parameter(&mut self, node: u32, name: &str, value: &Dynamic) -> Outcome<()> {
+        let Some((kind, _)) = self.stage.animators.parameter(node, name) else {
+            return self.unknown_parameter(node, name);
+        };
+        let value = match kind {
+            ParameterKind::Number => {
+                let found = number(value).filter(|value| value.is_finite());
+                want(name, "a number", value, found)?
+            }
+            ParameterKind::Integer => {
+                let found = number(value).filter(|value| value.fract() == 0.0);
+                want(name, "an integer", value, found)?
+            }
+            ParameterKind::Flag | ParameterKind::Trigger => f32::from(u8::from(flag(name, value)?)),
+        };
+        self.stage.animators.set_parameter(node, name, value);
+        Ok(())
+    }
+
+    /// Told once, like a clip there is none of.
+    fn unknown_parameter(&mut self, node: u32, name: &str) -> Outcome<()> {
+        let Some(names) = self.stage.animators.parameters(node) else {
+            return fail(format!(
+                "{name}: the object has no Animator with a controller"
+            ));
+        };
+        if self.unknown_clips.insert((node, format!("={name}"))) {
+            let alike = alike(name, names);
+            let have = match alike.is_empty() {
+                true => "it has none".to_owned(),
+                false => format!("it has {}", alike.join(", ")),
+            };
+            let text = format!("the controller has no parameter {name}; {have}");
+            self.log
+                .push_as(crate::behaviors::LogKind::Warning, None, &text);
+        }
+        Ok(())
     }
 
     /// Whether the clip plays now. One that is being read plays when it is
@@ -346,6 +387,7 @@ pub(crate) fn register<T: crate::script_api::Target>(engine: &mut Engine, cell: 
             let clip = layer.clip.map_or(Dynamic::UNIT, Dynamic::from);
             let entries = [
                 ("clip", clip),
+                ("state", layer.state.map_or(Dynamic::UNIT, Dynamic::from)),
                 ("time", Dynamic::from(layer.time)),
                 ("duration", Dynamic::from(layer.duration)),
                 ("playing", Dynamic::from(layer.playing)),
@@ -354,6 +396,32 @@ pub(crate) fn register<T: crate::script_api::Target>(engine: &mut Engine, cell: 
             ];
             let entries = entries.into_iter().map(|(key, value)| (key.into(), value));
             Ok(Dynamic::from(entries.collect::<Map>()))
+        },
+    );
+    let shared = cell.clone();
+    engine.register_fn(
+        "set_animation",
+        move |target: &mut T, name: ImmutableString, value: Dynamic| -> Outcome<()> {
+            let mut host = lock(&shared);
+            let node = host.at(target.node()).map(|at| host.node(at))?;
+            host.set_parameter(node, &name, &value)
+        },
+    );
+    let shared = cell.clone();
+    engine.register_fn(
+        "animation_value",
+        move |target: &mut T, name: ImmutableString| -> Outcome<Dynamic> {
+            let mut host = lock(&shared);
+            let node = host.at(target.node()).map(|at| host.node(at))?;
+            let Some((kind, value)) = host.stage.animators.parameter(node, &name) else {
+                host.unknown_parameter(node, &name)?;
+                return Ok(Dynamic::UNIT);
+            };
+            Ok(match kind {
+                ParameterKind::Number => Dynamic::from(value),
+                ParameterKind::Integer => Dynamic::from(value as INT),
+                ParameterKind::Flag | ParameterKind::Trigger => Dynamic::from(value != 0.0),
+            })
         },
     );
     let shared = cell.clone();

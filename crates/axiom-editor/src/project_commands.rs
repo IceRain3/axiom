@@ -1362,6 +1362,7 @@ pub fn animator(session: &ProjectSession, id: u32) -> Result<Value> {
         "clips": clips,
         "available": animation_files(session),
         "avatars": files_of(session, "avatar"),
+        "controllers": files_of(session, "controller"),
         "preview": preview,
         "playing": session.is_playing(),
         "selection": selection_of(session, id),
@@ -1496,6 +1497,96 @@ pub(crate) fn is_imported_clip(root: &Path, path: &str) -> bool {
     let number = number.and_then(|name| name.strip_suffix(".aanim"));
     let number = number.is_some_and(|number| number.bytes().all(|byte| byte.is_ascii_digit()));
     number && root.join(format!("{folder}.aprefab")).is_file()
+}
+
+/// The Animator window: graphs of states.
+fn controller_commands(context: &mut PluginContext) -> Result<()> {
+    context.read_command(
+        "animator_graph",
+        "What the Animator window shows: {open, in_game, near: the Animator of the selection {id, name, controller (.acontroller or null)} or null, error}; with an open controller also {path, id and name of the object whose Animator is watched, controller (see set_animator_graph), clips (names of the clips the Animator has), changed (not saved), running: {values (of the parameters, in their order), layers [{state, from, share (of the transition, 0..1), phase (0..1)}]} or null}.",
+        json!({"type":"object","additionalProperties":false}),
+        json!({"type":"object"}),
+        |services, _| Ok(session(services)?.controller_context()),
+    )?;
+    context.command(
+        "open_animator_graph",
+        "Open the controller of the Animator on object id, or of the file path, in the Animator window; both null: close it.",
+        json!({"type":"object","properties":{"id":{"type":["integer","null"]},"path":{"type":["string","null"]}},"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Open {
+                #[serde(default)]
+                id: Option<u32>,
+                #[serde(default)]
+                path: Option<String>,
+            }
+            let Open { id, path } = parse(input)?;
+            session_mut(services)?.open_controller(id, path)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "new_animator_graph",
+        "Make a controller for the Animator on object id, with a state for each of its clips, give it to the Animator and open it. path: an .acontroller file that is not there yet (default: a free name in Animations). Returns the path.",
+        json!({"type":"object","properties":{"id":{"type":"integer"},"path":{"type":["string","null"]}},"required":["id"],"additionalProperties":false}),
+        json!({"type":"string"}),
+        |services, input| {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct New {
+                id: u32,
+                #[serde(default)]
+                path: Option<String>,
+            }
+            let New { id, path } = parse(input)?;
+            Ok(json!(session_mut(services)?.new_controller(id, path)?))
+        },
+    )?;
+    context.command(
+        "set_animator_graph",
+        "Replace the open controller (undoable; a running game has it at once): {version: 1, parameters [{name, kind number|integer|flag|trigger, value (at the start; 1 and 0 for true and false)}], layers [{name, bones [names or paths; none: all], weight 0..1, additive, start (a state; empty: the first), states [{name, motion {clip: name} | {line: {by: parameter, points [{at, clip}]}} | {plane: {by: [x, y], points [{at: [x, y], clip}]}}, speed, speed_by (a parameter), looping (null: as the clip or the Animator is set), place [x, y]}], transitions [{from (null: any state), to, seconds, after (part of the state that has to play, 1 its end; null: do not wait), interrupt, when [{parameter, is greater|less|equal|differs|on|off, value}]}]}]}. The first layer has the whole body. Clips are named as the Animator has them, so characters can share a controller. Scripts set parameters with ctx.set_animation(\"speed\", 2.0).",
+        json!({"type":"object","properties":{"controller":{"type":"object"}},"required":["controller"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Set {
+                controller: axiom_animation::controller::Controller,
+            }
+            let Set { controller } = parse(input)?;
+            session_mut(services)?.set_controller(controller)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "save_animator_graph",
+        "Write changed controllers to their files (saving the scene does it too).",
+        json!({"type":"object","additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, _| {
+            session_mut(services)?.save_controllers()?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "try_animator_parameter",
+        "Set a parameter of the open controller in the running game, to try the graph (nothing is saved).",
+        json!({"type":"object","properties":{"name":{"type":"string"},"value":{"type":"number"}},"required":["name","value"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Try {
+                name: String,
+                value: f32,
+            }
+            let Try { name, value } = parse(input)?;
+            session_mut(services)?.try_parameter(&name, value)?;
+            Ok(Value::Null)
+        },
+    )
 }
 
 /// The Animation window: editing clips.
@@ -3108,7 +3199,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
     )?;
     context.read_command(
         "animator",
-        "Animator section context: {id, settings: {clips: [.aanim paths], clip (start index), play_on_start, looping, speed, layers: [{name, bones: [names or paths], weight 0..1, additive, looping, clip (start index or null)}]} or null, clips: [{path, name, duration, channels, retargeted (made for another humanoid skeleton and retargeted), mapped (bones it drives then), missing (channels without a bone), dropped (what a retargeted clip loses and why, or null)} or {path, error}], available: [.aanim files], avatars: [.aavatar files], preview: clip index or null, playing, selection}.",
+        "Animator section context: {id, settings: {clips: [.aanim paths], clip (start index), play_on_start, looping, speed, layers: [{name, bones: [names or paths], weight 0..1, additive, looping, clip (start index or null)}]} or null, clips: [{path, name, duration, channels, retargeted (made for another humanoid skeleton and retargeted), mapped (bones it drives then), missing (channels without a bone), dropped (what a retargeted clip loses and why, or null)} or {path, error}], available: [.aanim files], avatars: [.aavatar files], controllers: [.acontroller files], preview: clip index or null, playing, selection}.",
         json!({"type":"object","properties":{"id":{"type":"integer"}},"required":["id"],"additionalProperties":false}),
         json!({"type":"object"}),
         |services, input| {
@@ -3139,7 +3230,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
     )?;
     context.command(
         "set_animator",
-        "Replace an object's Animator settings: clips (list of .aanim paths under the project, at most 64), clip (index played on start), play_on_start, looping, speed (-10..10; negative plays backwards), avatar (an .aavatar file or null: how the skeleton stands in rest and which bone is which part of a body; see edit_avatar). Clips animate the object's children by name path (Armature/Hips/...). Validated and undoable.",
+        "Replace an object's Animator settings: clips (list of .aanim paths under the project, at most 64), clip (index played on start), play_on_start, looping, speed (-10..10; negative plays backwards), avatar (an .aavatar file or null: how the skeleton stands in rest and which bone is which part of a body; see edit_avatar), controller (an .acontroller file or null: the graph of states that says which clips play; see animator_graph). Clips animate the object's children by name path (Armature/Hips/...). Validated and undoable.",
         json!({"type":"object","properties":{"id":{"type":"integer"},"settings":{"type":"object"}},"required":["id","settings"],"additionalProperties":false}),
         json!({"type":"null"}),
         |services, input| {
@@ -3562,6 +3653,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
         ids: Option<Vec<u32>>,
     }
     animation_window_commands(context)?;
+    controller_commands(context)?;
     context.command(
         "add_animation",
         "Add a legacy Animation (no clips yet) to the given objects (default: the selection). One undo step.",

@@ -748,6 +748,7 @@ impl Host {
                 let clip = status.clip.map_or(Dynamic::UNIT, Dynamic::from);
                 let entries = [
                     ("clip", clip),
+                    ("state", status.state.map_or(Dynamic::UNIT, Dynamic::from)),
                     ("time", Dynamic::from(status.time)),
                     ("duration", Dynamic::from(status.duration)),
                     ("playing", Dynamic::from(status.playing)),
@@ -1428,7 +1429,11 @@ impl Host {
             true => "it has none".to_owned(),
             false => format!("it has {}", alike.join(", ")),
         };
-        let text = format!("play_animation: the Animator has no clip {clip}; {have}");
+        // With a controller it is states that are played.
+        let text = match self.stage.animators.parameters(node) {
+            Some(_) => format!("play_animation: the controller has no state {clip}; {have}"),
+            None => format!("play_animation: the Animator has no clip {clip}; {have}"),
+        };
         let kind = crate::behaviors::LogKind::Warning;
         self.log.push_as(kind, None, &text);
     }
@@ -1468,10 +1473,8 @@ impl Host {
                     .ok()
                     .filter(|name| name.chars().count() <= 128);
                 let name = want(key, "a clip name (text)", value, name)?;
-                if !name.is_empty() {
-                    if !self.animate(node, AnimationAction::Play(name.clone())) {
-                        self.unknown_clip(node, &name);
-                    }
+                if !name.is_empty() && !self.animate(node, AnimationAction::Play(name.clone())) {
+                    self.unknown_clip(node, &name);
                 }
                 return Ok(());
             }

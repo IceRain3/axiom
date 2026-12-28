@@ -97,6 +97,7 @@ fn dependencies(
         paths.extend(axiom_project::clip_avatar(root, clip).map(PathBuf::from));
     }
     paths.extend(project.animators.avatar_paths().map(PathBuf::from));
+    paths.extend(project.animators.controller_paths().map(PathBuf::from));
     for material in project.surfaces.materials.values() {
         paths.extend(material.dependencies().map(PathBuf::from));
     }

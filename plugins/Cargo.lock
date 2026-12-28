@@ -40,6 +40,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "animator_graph"
+version = "0.1.0"
+dependencies = [
+ "axiom-plugin-sdk",
+]
+
+[[package]]
 name = "articulation_body"
 version = "0.1.0"
 dependencies = [

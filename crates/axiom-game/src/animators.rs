@@ -3,7 +3,9 @@
 //! path from the Animator's object, so every placed copy of a model
 //! animates its own bones. Settings are authored data; playback runs at the
 //! fixed step without JSON or allocation per frame.
+use crate::animator_machine::{Machine, MachineView};
 use axiom_animation::avatar::Avatar;
+use axiom_animation::controller::{Controller, ParameterKind};
 use axiom_animation::model::{
     events_on, BoundClip, Clock, ModelClip, Pose, Property, Rig, RigNode, Wrap,
 };
@@ -57,6 +59,13 @@ pub struct AnimatorSettings {
     /// bones and from how they stand in the scene.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avatar: Option<String>,
+    /// The graph of states (`.acontroller`) that says which clips play. None:
+    /// scripts do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub controller: Option<String>,
+    /// [`Self::controller`], read.
+    #[serde(skip)]
+    pub graph: Option<Arc<Controller>>,
 }
 
 /// Plays a clip of its own on some of the bones, over the main one.
@@ -122,6 +131,8 @@ impl Default for AnimatorSettings {
             wrap: Default::default(),
             layers: Vec::new(),
             avatar: None,
+            controller: None,
+            graph: None,
         }
     }
 }
@@ -151,6 +162,13 @@ impl AnimatorSettings {
         if let Some(path) = avatar {
             return Err(Error(format!(
                 "the avatar {path} must be an .aavatar file under the project"
+            )));
+        }
+        let controller = self.controller.as_ref();
+        let controller = controller.filter(|path| !path.ends_with(".acontroller") || !inside(path));
+        if let Some(path) = controller {
+            return Err(Error(format!(
+                "the controller {path} must be an .acontroller file under the project"
             )));
         }
         if self.clip >= self.clips.len().max(1) {
@@ -227,6 +245,8 @@ impl Play {
 #[derive(Debug, Clone, PartialEq)]
 pub struct LayerStatus {
     pub clip: Option<String>,
+    /// The state of a layer of the controller.
+    pub state: Option<String>,
     pub time: f32,
     pub duration: f32,
     pub playing: bool,
@@ -258,7 +278,10 @@ pub struct AnimationRequest {
 /// Playback state of one Animator, for inspectors and agents.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct AnimatorStatus {
+    /// Of a mix the clip with the most of it.
     pub clip: Option<String>,
+    /// The state of the controller, when it has one.
+    pub state: Option<String>,
     pub time: f32,
     pub duration: f32,
     pub playing: bool,
@@ -306,10 +329,10 @@ struct Track {
     left: Pose,
 }
 
-type Clips = [Arc<BoundClip>];
+pub(crate) type Clips = [Arc<BoundClip>];
 
 /// Whether a clip repeats: as it is set, else as who plays it is.
-fn repeats(clips: &Clips, clip: Option<usize>, player: bool) -> bool {
+pub(crate) fn repeats(clips: &Clips, clip: Option<usize>, player: bool) -> bool {
     let clip = clip.and_then(|index| clips.get(index));
     clip.and_then(|clip| clip.clip().looping).unwrap_or(player)
 }
@@ -567,6 +590,12 @@ struct Animator {
     /// Scripts may have changed it.
     speed: f32,
     base: Track,
+    /// Takes the place of `base` while [`Self::led`].
+    machine: Option<Machine>,
+    /// The controller has it; not while a timeline or a preview does.
+    led: bool,
+    /// It was stopped, and keeps the pose it has.
+    still: bool,
     layers: Vec<Layer>,
     /// The pose with the layers, while there are any.
     mixed: Pose,
@@ -603,6 +632,11 @@ impl Animator {
 
     /// The clips of the start play from theirs.
     fn begin(&mut self) {
+        self.led = self.machine.is_some();
+        self.still = false;
+        if let Some(machine) = &mut self.machine {
+            machine.restart(&self.clips);
+        }
         let first = self.settings.clip.min(self.clips.len().saturating_sub(1));
         let plays = self.settings.play_on_start && !self.clips.is_empty();
         self.base
@@ -615,7 +649,10 @@ impl Animator {
 
     fn evaluate(&mut self) {
         self.changed = true;
-        self.base.evaluate(&self.rig, &self.clips);
+        match self.machine.as_mut().filter(|_| self.led) {
+            Some(machine) => machine.evaluate(&self.rig, &self.clips, &mut self.base.pose),
+            None => self.base.evaluate(&self.rig, &self.clips),
+        }
         let mut mixed = false;
         for layer in self.layers.iter_mut().filter(|layer| layer.shown()) {
             if !std::mem::replace(&mut mixed, true) {
@@ -639,7 +676,7 @@ impl Animator {
             Some(_) => &self.mixed,
             None => &self.base.pose,
         };
-        let moves = self.base.current.is_some() || layers.any(|layer| layer.moves[rig]);
+        let moves = self.led || self.base.current.is_some() || layers.any(|layer| layer.moves[rig]);
         pose.local(rig).filter(|_| moves)
     }
 
@@ -647,11 +684,14 @@ impl Animator {
     fn drives(&self, rig: usize) -> bool {
         let clip = self.base.current.and_then(|at| self.clips.get(at));
         let mut layers = self.layers.iter().filter(|layer| layer.shown());
+        if let Some(machine) = self.machine.as_ref().filter(|_| self.led) {
+            return machine.drives(rig) || layers.any(|layer| layer.moves[rig]);
+        }
         clip.is_some_and(|clip| clip.drives()[rig]) || layers.any(|layer| layer.moves[rig])
     }
 
     fn plays(&self) -> bool {
-        self.base.current.is_some() || self.layers.iter().any(Layer::shown)
+        self.led || self.base.current.is_some() || self.layers.iter().any(Layer::shown)
     }
 
     fn advance(&mut self, seconds: f32) {
@@ -665,9 +705,13 @@ impl Animator {
                 event: clip.clip().events[event].clone(),
             });
         };
-        let mut changed = self.base.advance(seconds, &self.clips, &mut |clip, event| {
-            told(None, clip, event)
-        });
+        let mut changed = match self.machine.as_mut().filter(|_| self.led) {
+            Some(_) if self.still => false,
+            Some(machine) => machine.advance(seconds, self.speed, &self.clips, &mut told),
+            None => self.base.advance(seconds, &self.clips, &mut |clip, event| {
+                told(None, clip, event)
+            }),
+        };
         for layer in &mut self.layers {
             let name = layer.settings.name.clone();
             changed |= layer.advance(seconds, &self.clips, &mut |clip, event| {
@@ -696,7 +740,25 @@ impl Animator {
         })
     }
 
+    /// Go to a state of the controller, when it has the layer. None: the
+    /// layer is not one of its.
+    fn go(&mut self, play: &Play) -> Option<bool> {
+        let machine = self.machine.as_mut()?;
+        let layer = play.layer.as_deref();
+        if layer.is_some_and(|layer| !machine.has_layer(layer)) {
+            return None;
+        }
+        (self.led, self.still) = (true, false);
+        let to = (layer, play.clip.as_str());
+        let there = machine.play(to, play.fade, play.restart, play.time, &self.clips);
+        self.evaluate();
+        Some(there)
+    }
+
     fn play_with(&mut self, play: &Play) -> bool {
+        if let Some(there) = self.go(play) {
+            return there;
+        }
         let Some(index) = self.find(&play.clip) else {
             return false;
         };
@@ -744,6 +806,14 @@ impl Animator {
     /// Make a layer, or change one.
     fn set_layer(&mut self, settings: AnimatorLayer) -> Result<()> {
         settings.validate()?;
+        if let Some(machine) = &mut self.machine {
+            if machine.has_layer(&settings.name) {
+                // The rest of it is said by the controller.
+                machine.set_weight(&settings.name, settings.weight);
+                self.evaluate();
+                return Ok(());
+            }
+        }
         let (_, unknown) = self.rig.mask(&settings.bones);
         if let Some(name) = unknown.first() {
             return Err(Error(format!("the Animator has no bone {name}")));
@@ -774,6 +844,9 @@ impl Animator {
     }
 
     fn play_named(&mut self, name: &str, fade: f32) -> bool {
+        if let Some(there) = self.go(&Play::new(name.to_owned(), fade)) {
+            return there;
+        }
         let index = self.find(name);
         if let Some(index) = index {
             self.play(index, false, fade.clamp(0.0, MAX_ANIMATION_FADE));
@@ -782,9 +855,24 @@ impl Animator {
     }
 
     fn status(&self) -> AnimatorStatus {
+        let machine = self.machine.as_ref().filter(|_| self.led);
+        if let Some(now) = machine.and_then(|machine| machine.now(None)) {
+            let clip = now.clip.map(|clip| &self.clips[clip]);
+            return AnimatorStatus {
+                clip: clip.map(|clip| clip.name().to_owned()),
+                state: Some(now.state.to_owned()),
+                time: now.time,
+                duration: now.duration,
+                playing: now.playing,
+                fading: now.fading,
+                missing: clip.map_or(0, |clip| clip.missing()),
+                retargeted: clip.is_some_and(|clip| clip.retargeted()),
+            };
+        }
         let track = &self.base;
         let clip = track.current.and_then(|index| self.clips.get(index));
         AnimatorStatus {
+            state: None,
             clip: clip.map(|clip| clip.name().to_owned()),
             time: track.clock.time,
             duration: clip.map_or(0.0, |clip| clip.duration()),
@@ -796,10 +884,25 @@ impl Animator {
     }
 
     fn layer_status(&self, name: &str) -> Option<LayerStatus> {
+        let machine = self.machine.as_ref();
+        if let Some(weight) = machine.and_then(|machine| machine.weight(name)) {
+            let now = machine.and_then(|machine| machine.now(Some(name)));
+            let clip = now.as_ref().and_then(|now| now.clip);
+            return Some(LayerStatus {
+                clip: clip.map(|clip| self.clips[clip].name().to_owned()),
+                state: now.as_ref().map(|now| now.state.to_owned()),
+                time: now.as_ref().map_or(0.0, |now| now.time),
+                duration: now.as_ref().map_or(0.0, |now| now.duration),
+                playing: now.is_some_and(|now| now.playing),
+                weight,
+                share: 1.0,
+            });
+        }
         let mut layers = self.layers.iter();
         let layer = layers.find(|layer| layer.settings.name == name)?;
         let clip = layer.track.current.and_then(|index| self.clips.get(index));
         Some(LayerStatus {
+            state: None,
             clip: clip.map(|clip| clip.name().to_owned()),
             time: layer.track.clock.time,
             duration: clip.map_or(0.0, |clip| clip.duration()),
@@ -1007,11 +1110,27 @@ impl SceneAnimators {
                 layers: Vec::new(),
                 mixed: base.pose.clone(),
                 base,
+                machine: None,
+                led: false,
+                still: false,
                 rig,
                 changed: true,
                 under,
                 passed: Vec::new(),
             };
+            if let Some(graph) = &settings.graph {
+                let find = |name: &str| animator.find(name);
+                let machine = Machine::new(graph, &animator.rig, settings.looping, find);
+                let missing = machine.missing();
+                if !missing.is_empty() {
+                    let path = settings.controller.as_deref().unwrap_or_default();
+                    let names = missing.join(", ");
+                    result.tell(format!(
+                        "the controller {path} plays clips the Animator does not have: {names}"
+                    ));
+                }
+                animator.machine = Some(machine);
+            }
             animator.restart();
             result.animators.push(animator);
         }
@@ -1179,6 +1298,7 @@ impl SceneAnimators {
                 animator.base.clock.playing = false;
                 animator.base.ended = false;
                 animator.base.fade = None;
+                animator.still = true;
                 true
             }
             AnimationAction::StopLayer(name, seconds) => {
@@ -1205,7 +1325,10 @@ impl SceneAnimators {
             .find(|animator| animator.root == root)
             .ok_or_else(|| Error("the object has no Animator".into()))?;
         match clip {
-            Some(index) if index < animator.clips.len() => animator.play(index, true, 0.0),
+            Some(index) if index < animator.clips.len() => {
+                animator.led = false;
+                animator.play(index, true, 0.0);
+            }
             Some(_) => return Err(Error("unknown animation clip".into())),
             None => animator.restart(),
         }
@@ -1228,6 +1351,7 @@ impl SceneAnimators {
             return false;
         };
         let duration = animator.clips[index].duration();
+        animator.led = false;
         animator.base.current = Some(index);
         animator.base.ended = false;
         animator.base.fade = None;
@@ -1270,8 +1394,40 @@ impl SceneAnimators {
             return Vec::new();
         };
         let both = [Some(owner), self.beside(owner)].into_iter().flatten();
-        let clips = both.flat_map(|at| &self.animators[at].clips);
-        clips.map(|clip| clip.name().to_owned()).collect()
+        let both = both.map(|at| &self.animators[at]);
+        both.flat_map(|animator| match &animator.machine {
+            Some(machine) => machine.states(),
+            None => {
+                let clips = animator.clips.iter();
+                clips.map(|clip| clip.name().to_owned()).collect()
+            }
+        })
+        .collect()
+    }
+
+    fn machine(&self, node: u32) -> Option<&Machine> {
+        self.animators[self.owner(node)?].machine.as_ref()
+    }
+
+    /// The parameters of the controller of `node`; None: it has none.
+    pub fn parameters(&self, node: u32) -> Option<Vec<String>> {
+        self.machine(node).map(Machine::parameters)
+    }
+
+    pub fn parameter(&self, node: u32, name: &str) -> Option<(ParameterKind, f32)> {
+        self.machine(node)?.get(name)
+    }
+
+    /// Set a parameter of the controller; false: there is none.
+    pub fn set_parameter(&mut self, node: u32, name: &str, value: f32) -> bool {
+        let owner = self.owner(node);
+        let machine = owner.and_then(|owner| self.animators[owner].machine.as_mut());
+        machine.is_some_and(|machine| machine.set(name, value))
+    }
+
+    /// What the controller of `node` does, for its window.
+    pub fn machine_view(&self, node: u32) -> Option<MachineView> {
+        self.machine(node).map(Machine::view)
     }
 
     /// What the Animator of `node` does, or of the object above it that
@@ -1386,6 +1542,25 @@ impl SceneAnimators {
         }
     }
 
+    /// Take another state of a controller for the one of the file `path`.
+    pub fn replace_controller(&mut self, path: &str, graph: &Arc<Controller>) {
+        for animator in &mut self.animators {
+            if animator.settings.controller.as_deref() != Some(path) {
+                continue;
+            }
+            let find = |name: &str| animator.find(name);
+            let looping = animator.settings.looping;
+            let mut machine = Machine::new(graph, &animator.rig, looping, find);
+            machine.restart(&animator.clips);
+            if let Some(before) = &animator.machine {
+                machine.go_on(before, &animator.clips);
+            }
+            animator.machine = Some(machine);
+            animator.settings.graph = Some(graph.clone());
+            animator.evaluate();
+        }
+    }
+
     /// Give the Animator of `node` one more clip.
     pub fn add_clip(&mut self, node: u32, path: &str, clip: Arc<ModelClip>) -> Result<()> {
         if self.has_clip(node, path) {
@@ -1396,6 +1571,10 @@ impl SceneAnimators {
         let clip = Arc::new(BoundClip::bind_avatar(clip, &animator.rig, avatar));
         animator.clips.push(clip.clone());
         animator.settings.clips.push(path.to_owned());
+        if let Some(mut machine) = animator.machine.take() {
+            machine.bind(|name| animator.find(name));
+            animator.machine = Some(machine);
+        }
         self.note(&clip);
         Ok(())
     }

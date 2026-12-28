@@ -24,6 +24,7 @@
 - [[Animation in Scripts|Animation-in-Scripts]]
 - [[Avatar|Avatar]]
 - [[Animation Window|Animation-Window]]
+- [[Graph of States|State-Graph]]
 - [[UI from Scripts|UI-from-Scripts]]
 - [[Networking]]
 - [[Recipes]]

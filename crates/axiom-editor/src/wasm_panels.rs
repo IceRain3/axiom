@@ -1054,10 +1054,19 @@ pub(crate) fn plugin_panels() -> Vec<(u16, String)> {
 
 /// The tab of the Animation window, while its plugin is there.
 pub(crate) fn animation_tab() -> Option<u16> {
+    tab_of("animation_window", "animation")
+}
+
+/// The tab of the Animator window.
+pub(crate) fn controller_tab() -> Option<u16> {
+    tab_of("animator_graph", "graph")
+}
+
+fn tab_of(plugin: &str, panel: &str) -> Option<u16> {
     let shared = tools();
     let state = shared.borrow();
     let mut panels = state.panels.iter();
-    let own = |key: &PanelKey| key.namespace == "animation_window" && key.id == "animation";
+    let own = |key: &PanelKey| key.namespace == plugin && key.id == panel;
     panels.find(|(_, (key, _))| own(key)).map(|(id, _)| *id)
 }
 

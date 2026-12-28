@@ -338,7 +338,6 @@ pub fn bake(rig: &Rig, clip: &BoundClip, rate: f32) -> ModelClip {
         channels: Vec::new(),
         skeleton: skeleton(rig),
         avatar: None,
-        ..Default::default()
     };
     let driven: Vec<usize> = (1..rig.len()).filter(|node| clip.drives()[*node]).collect();
     let mut pose = Pose::new(rig);

@@ -1,5 +1,6 @@
 //! Authoring host contracts. Project data is independent of its UI provider.
 mod animation;
+mod controller;
 #[cfg(test)]
 mod together;
 
@@ -143,6 +144,8 @@ pub struct ProjectSession {
         std::collections::BTreeMap<String, std::sync::Arc<axiom_animation::model::ModelClip>>,
     animation_asked: bool,
     clip_version: u64,
+    /// Animator controllers: the open one and changed ones.
+    controllers: controller::Controllers,
     pose_version: u64,
     /// ProjectSettings.json as read: (modified, size, settings or error).
     settings_cache: std::sync::Mutex<Option<CachedSettings>>,
@@ -309,6 +312,11 @@ enum Step {
     Project(Box<Project>),
     /// Animation clips as they were, by path.
     Clips(Vec<(String, std::sync::Arc<axiom_animation::model::ModelClip>)>),
+    /// The graph of an animator controller as it was, by path.
+    Controller(
+        String,
+        std::sync::Arc<axiom_animation::controller::Controller>,
+    ),
 }
 
 #[derive(Default)]
@@ -420,6 +428,7 @@ impl ProjectSession {
             clip_saved: Default::default(),
             animation_asked: false,
             clip_version: 0,
+            controllers: Default::default(),
             pose_version: 0,
             settings_cache: Default::default(),
             skin_cache: Default::default(),
@@ -1867,7 +1876,7 @@ impl ProjectSession {
         let steps = self.history.undo.iter().chain(&self.history.redo);
         let steps = steps.filter_map(|step| match step {
             Step::Project(project) => Some(project.as_ref()),
-            Step::Clips(_) => None,
+            Step::Clips(_) | Step::Controller(..) => None,
         });
         let played = self.play.as_ref().map(|(project, _)| project);
         let all = [&self.project].into_iter().chain(played).chain(steps);
@@ -1902,7 +1911,9 @@ impl ProjectSession {
     /// Whether the project changed since it was last opened or saved.
     /// Changed animation clips count too.
     pub fn is_dirty(&self) -> bool {
-        self.revision != self.saved_revision || !self.unsaved_clips().is_empty()
+        self.revision != self.saved_revision
+            || !self.unsaved_clips().is_empty()
+            || !self.unsaved_controllers().is_empty()
     }
 
     /// Changes only on edits other than object transforms, names and
@@ -2038,6 +2049,10 @@ impl ProjectSession {
                 Ok(Step::Project(Box::new(current)))
             }
             Step::Clips(clips) => Ok(Step::Clips(self.swap_clips(clips))),
+            Step::Controller(path, graph) => {
+                let before = self.swap_controller(&path, graph)?;
+                Ok(Step::Controller(path, before))
+            }
         }
     }
 
@@ -3185,6 +3200,7 @@ impl ProjectSession {
             clip_saved: Default::default(),
             animation_asked: false,
             clip_version: 0,
+            controllers: Default::default(),
             pose_version: 0,
             settings_cache: Default::default(),
             skin_cache: Default::default(),
@@ -3246,6 +3262,7 @@ impl ProjectSession {
             .ok_or_else(|| Error("the scene has no file yet; use Save As".into()))?;
         self.refuse_other_scene()?;
         self.save_clips()?;
+        self.save_controllers()?;
         let assets = self.project.validate_assets(&self.root)?;
         self.project.save(&path, &assets)?;
         self.saved_revision = self.revision;
@@ -3258,6 +3275,7 @@ impl ProjectSession {
     pub fn save_as(&mut self, path: &Path) -> Result<()> {
         self.refuse_other_scene()?;
         self.save_clips()?;
+        self.save_controllers()?;
         let parent = path
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())

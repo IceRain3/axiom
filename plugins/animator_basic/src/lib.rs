@@ -137,6 +137,31 @@ fn section(context: &Value) -> Ui {
             .with_hint("Тип скелета и поза покоя; можно взять у другой модели с теми же костями")],
         ));
     }
+    let controllers = context["controllers"].as_array().into_iter().flatten();
+    let controllers: Vec<&str> = controllers.filter_map(Value::as_str).collect();
+    let controller = settings["controller"].as_str();
+    let own = controller.filter(|own| !controllers.contains(own));
+    let options = [NONE].into_iter().chain(own).chain(controllers);
+    rows.push(Ui::property(
+        "Контроллер",
+        [Ui::select(
+            "",
+            controller.unwrap_or(NONE),
+            options.map(str::to_owned),
+            &action("controller"),
+        )
+        .with_hint("Граф состояний решает, какой клип играть")],
+    ));
+    rows.push(if controller.is_some() {
+        Ui::button("Открыть граф", &action("open_graph"))
+    } else {
+        Ui::button("Новый граф", &action("new_graph")).disabled(playing)
+    });
+    if controller.is_some() {
+        rows.push(Ui::hint(
+            "Играет граф: скрипт задаёт его параметры, ctx.set_animation(\"speed\", 2.0).",
+        ));
+    }
     rows.extend([
         Ui::property(
             "Скорость",
@@ -351,6 +376,10 @@ fn apply(
             let path = value.as_str().filter(|path| *path != NONE);
             settings["avatar"] = json!(path);
         }
+        "controller" => {
+            let path = value.as_str().filter(|path| *path != NONE);
+            settings["controller"] = json!(path);
+        }
         "start" => settings["clip"] = json!(index()?),
         "remove_clip" => {
             let index = index()?;
@@ -442,6 +471,8 @@ impl Plugin for AnimatorSection {
                         let path = &clip["path"];
                         return call("open_animation", json!({"id": id, "clip": path}));
                     }
+                    "open_graph" => return call("open_animator_graph", json!({ "id": id })),
+                    "new_graph" => return call("new_animator_graph", json!({ "id": id })),
                     "remove" => {
                         for id in targets(&primary, id) {
                             call("remove_animator", json!({ "id": id }))?;
@@ -580,6 +611,19 @@ mod tests {
         let mut settings = context["settings"].clone();
         apply(&mut settings, "avatar", None, &json!("Dog/avatar.aavatar")).unwrap();
         assert_eq!(settings["avatar"], "Dog/avatar.aavatar");
+        assert!(ui.contains("new_graph/4"));
+        apply(
+            &mut settings,
+            "controller",
+            None,
+            &json!("Hero.acontroller"),
+        )
+        .unwrap();
+        assert_eq!(settings["controller"], "Hero.acontroller");
+        context["settings"] = settings.clone();
+        assert!(text(&section(&context)).contains("open_graph/4"));
+        apply(&mut settings, "controller", None, &json!(NONE)).unwrap();
+        assert!(settings["controller"].is_null());
         apply(&mut settings, "avatar", None, &json!(NONE)).unwrap();
         assert!(settings["avatar"].is_null());
     }

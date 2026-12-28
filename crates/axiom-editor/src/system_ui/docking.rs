@@ -203,10 +203,14 @@ impl Workspace {
                         .then(|| (NodeIndex(index), drop_split(rect, point)))
                 })
         });
-        // The time line needs width: it opens beside the Console.
+        // The time line needs width: it opens beside the Console. A graph
+        // needs height too: beside the Scene.
         let wide = crate::wasm_panels::animation_tab().map(EditorTab::Panel);
+        let large = crate::wasm_panels::controller_tab().map(EditorTab::Panel);
         let beside = if wide == Some(tab) {
             EditorTab::Console
+        } else if large == Some(tab) {
+            EditorTab::Scene
         } else {
             EditorTab::Inspector
         };

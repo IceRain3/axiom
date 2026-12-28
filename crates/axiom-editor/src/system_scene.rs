@@ -510,6 +510,8 @@ struct Preview {
     runtime: GameRuntime,
     /// The changes of clips it has.
     clips: u64,
+    /// The changes of controllers it has.
+    controllers: u64,
     last: Instant,
     camera: Camera3d,
     /// The main camera node and its field of view: the camera follows its
@@ -1427,6 +1429,7 @@ impl Viewport {
         self.preview = Some(Preview {
             runtime,
             clips: 0,
+            controllers: 0,
             placed,
             placed_revision: session.revision(),
             last: Instant::now(),
@@ -1737,6 +1740,20 @@ impl Viewport {
             for (path, clip) in clips {
                 preview.runtime.replace_clip(path, clip);
             }
+        }
+        let (version, graphs) = session.controller_changes();
+        if preview.controllers != version {
+            preview.controllers = version;
+            for (path, graph) in graphs {
+                preview.runtime.replace_controller(path, graph);
+            }
+        }
+        if let Some(root) = session.watched_animator() {
+            for (name, value) in session.take_parameter_orders() {
+                preview.runtime.set_animation_parameter(root, &name, value);
+            }
+            let view = preview.runtime.game().machine_view(root);
+            session.set_machine_view(view);
         }
         // Transforms edited while playing move the running objects.
         if preview.placed_revision != session.revision() {

@@ -511,7 +511,7 @@ fn events(context: &Value) -> Vec<Ui> {
             Ui::number("Время", time, 0.01, &action("time")),
             Ui::text_input("Имя", text(event, "name"), &action("name")),
             Ui::text_input("Значение", value, &action("value")),
-            Ui::button("✕", &action("remove")).with_hint("Убрать событие"),
+            Ui::button("×", &action("remove")).with_hint("Убрать событие"),
         ])
     }));
     rows

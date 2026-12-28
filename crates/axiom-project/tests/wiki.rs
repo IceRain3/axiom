@@ -273,7 +273,8 @@ fn fill_fields(project: &mut Project, source: &str) -> axiom_core::Result<()> {
 /// The player is a model with a spine and a few clips where the example is
 /// about that.
 fn animate(root: &Path, project: &mut Project, source: &str) -> axiom_core::Result<()> {
-    if !source.contains("set_animation_layer") && !source.contains("animation_speed") {
+    let led = source.contains("set_animation(");
+    if !led && !source.contains("set_animation_layer") && !source.contains("animation_speed") {
         return Ok(());
     }
     let spine = project.high_id + 1;
@@ -292,6 +293,16 @@ fn animate(root: &Path, project: &mut Project, source: &str) -> axiom_core::Resu
         let file = format!("{name}.aanim");
         std::fs::write(root.join(&file), clip.to_string()).unwrap();
         settings.clips.push(file);
+    }
+    if led {
+        let graph = serde_json::json!({"version": 1,
+            "parameters": [{"name": "speed", "kind": "number"}, {"name": "attack", "kind": "trigger"}],
+            "layers": [{"name": "Base", "states": [
+                {"name": "Idle", "motion": {"clip": "Idle"}}, {"name": "Run", "motion": {"clip": "Run"}}],
+                "transitions": [{"from": "Idle", "to": "Run", "seconds": 0.2,
+                    "when": [{"parameter": "speed", "is": "greater", "value": 0.5}]}]}]});
+        std::fs::write(root.join("Hero.acontroller"), graph.to_string()).unwrap();
+        settings.controller = Some("Hero.acontroller".into());
     }
     project.animators.components.insert(PLAYER, settings);
     Ok(())

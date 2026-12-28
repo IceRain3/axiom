@@ -41,6 +41,7 @@ Clips move child objects by name (Armature/Hips/…). ▶ shows a clip in the Sc
 
 | Field | What it is | At first |
 | --- | --- | --- |
+| Controller | choice from a list | — none — |
 | Speed | number from -3 to 3 | 1 |
 | Loop | checkbox | on |
 | On start | checkbox | on |
