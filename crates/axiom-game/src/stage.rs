@@ -8,6 +8,7 @@ use crate::{
 };
 use axiom_animation::RuntimePose;
 use axiom_core::{Error, Result};
+use axiom_physics::parts::{self, ColliderPart};
 use axiom_physics::{Body3d, BODY_COMPONENT};
 use axiom_runtime::World;
 use glam::{Mat4, Quat, Vec3};
@@ -1393,8 +1394,31 @@ impl Stage {
             .is_some_and(|navigation| navigation.agent_matrix(node).is_some())
     }
 
-    /// Static bodies under a moving parent are carried with it (like a
-    /// kinematic child collider); dynamic bodies simulate on their own.
+    /// The Rigidbody a collider without its own belongs to, by place: the
+    /// nearest above its object. What a character or an agent carries
+    /// belongs to none, and touches nothing it stands on.
+    pub fn rigidbody_of(&self, index: usize) -> Option<usize> {
+        let bodies = self.world.components();
+        let bodies = bodies.column::<Body3d>(BODY_COMPONENT).ok()?;
+        let mut above = self.objects[index].parent;
+        for _ in 0..MAX_DEPTH {
+            let at = above?;
+            let object = &self.objects[at];
+            if self.self_driven.contains(&object.entity) || self.walks(object.node) {
+                return None;
+            }
+            let body = bodies.get(object.entity);
+            if body.is_some_and(|body| body.inverse_mass > 0.0 || body.kinematic) {
+                return Some(at);
+            }
+            above = object.parent;
+        }
+        None
+    }
+
+    /// Colliders without a Rigidbody of their own follow their objects: as
+    /// parts of the Rigidbody above, or, when there is none, just carried
+    /// along. Dynamic bodies simulate on their own.
     /// Returns the world matrices, which this does not change, when it needed
     /// them.
     pub fn carry_static_children(&mut self) -> Result<Option<Matrices>> {
@@ -1406,37 +1430,77 @@ impl Stage {
                     .is_some_and(|body| body.inverse_mass == 0.0)
         };
         let awake = self.awake();
-        if !awake.iter().any(|&at| carried(&self.objects[at])) {
+        let tied = parts::any(self.world.components());
+        if !tied && !awake.iter().any(|&at| carried(&self.objects[at])) {
             return Ok(None);
         }
         let worlds = self.matrices();
-        let moving = |entity: u32| {
-            bodies
-                .get(entity)
-                .is_some_and(|body| body.inverse_mass > 0.0)
-        };
-        let targets: Vec<(u32, Vec3, Quat)> = self
-            .awake()
-            .iter()
-            .map(|&index| (index, &self.objects[index]))
-            .filter(|(_, object)| {
-                !self.self_driven.contains(&object.entity) && !self.walks(object.node)
-            })
-            .filter_map(|(index, object)| {
-                let parent = object.parent?;
-                let body = bodies.get(object.entity)?;
-                if body.inverse_mass != 0.0 {
-                    return None;
+        let mut targets: Vec<(u32, Vec3, Quat)> = Vec::new();
+        let mut links: Vec<(u32, Option<ColliderPart>)> = Vec::new();
+        for &index in awake.iter() {
+            let object = &self.objects[index];
+            let known = tied
+                .then(|| parts::part_of(self.world.components(), object.entity))
+                .flatten();
+            let Some(parent) = object.parent else {
+                if known.is_some() {
+                    links.push((object.entity, None));
                 }
-                // Parts of a Rigidbody move with it inside the step.
-                if object.extra_of.is_some() && moving(self.objects[parent].entity) {
-                    return None;
+                continue;
+            };
+            let Some(body) = bodies.get(object.entity) else {
+                continue;
+            };
+            if body.inverse_mass != 0.0
+                || self.self_driven.contains(&object.entity)
+                || self.walks(object.node)
+            {
+                if known.is_some() {
+                    links.push((object.entity, None));
                 }
-                let (_, turn, position) = worlds[index].to_scale_rotation_translation();
-                let q = (turn * object.body_rotation.inverse()).normalize();
-                Some((object.entity, position + q * object.body_offset, q))
-            })
-            .collect();
+                continue;
+            }
+            let (_, turn, position) = worlds[index].to_scale_rotation_translation();
+            let q = (turn * object.body_rotation.inverse()).normalize();
+            let position = position + q * object.body_offset;
+            // A kinematic Rigidbody of its own is its own.
+            let above = (!body.kinematic).then_some(index);
+            let owner = above.and_then(|index| self.rigidbody_of(index));
+            let owner = owner.map(|at| self.objects[at].entity);
+            let owned = owner.and_then(|owner| Some((owner, bodies.get(owner)?)));
+            if let Some((owner, above)) = owned {
+                let back = above.orientation().conjugate();
+                let link = ColliderPart {
+                    owner,
+                    position: (back * (position - Vec3::from_array(above.position))).to_array(),
+                    rotation: (back * q).normalize().to_array(),
+                };
+                // Rounding is no movement: it would keep the body awake.
+                let far = position.abs().max_element();
+                let same = |old: ColliderPart| old.follows(&link, 1e-5 + far * 1e-6);
+                if !known.is_some_and(same) {
+                    links.push((object.entity, Some(link)));
+                }
+                if above.inverse_mass > 0.0 {
+                    // It moves with the body inside the step.
+                    continue;
+                }
+            } else if object.extra_of.is_some() {
+                let of = self.objects[parent].entity;
+                if known.is_none_or(|known| known.owner != of) {
+                    links.push((object.entity, Some(ColliderPart::of(of))));
+                }
+            } else if known.is_some() {
+                links.push((object.entity, None));
+            }
+            targets.push((object.entity, position, q));
+        }
+        for (entity, link) in links {
+            match link {
+                Some(link) => parts::place(&mut self.world, entity, link)?,
+                None => parts::detach(&mut self.world, entity)?,
+            }
+        }
         let bodies = self
             .world
             .components_mut()

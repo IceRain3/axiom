@@ -1289,21 +1289,30 @@ impl Behaviors {
                 continue;
             }
             for (own, other) in [(a, b), (b, a)] {
-                let (Some(own), Some(other)) = (stage.owner_of(own), stage.owner_of(other)) else {
+                let (Some(object), Some(other)) = (stage.owner_of(own), stage.owner_of(other))
+                else {
                     continue;
                 };
                 let other = stage.id_of(other);
-                let lists = contacts.entry(own).or_default();
-                match event.phase {
-                    ContactPhase::Begin => {
-                        lists.entered.push((other, trigger));
-                        lists.touching.push(other);
+                let mut tell = |own: u32| {
+                    let lists = contacts.entry(own).or_default();
+                    match event.phase {
+                        ContactPhase::Begin => {
+                            lists.entered.push((other, trigger));
+                            lists.touching.push(other);
+                        }
+                        ContactPhase::Stay => {
+                            lists.stayed.push((other, trigger));
+                            lists.touching.push(other);
+                        }
+                        ContactPhase::End => lists.exited.push((other, trigger)),
                     }
-                    ContactPhase::Stay => {
-                        lists.stayed.push((other, trigger));
-                        lists.touching.push(other);
-                    }
-                    ContactPhase::End => lists.exited.push((other, trigger)),
+                };
+                tell(object);
+                // The object whose Rigidbody it is hears of it as well.
+                let body = axiom_physics::parts::owner(stage.world.components(), own);
+                if let Some(body) = stage.owner_of(body).filter(|body| *body != object) {
+                    tell(body);
                 }
             }
         }

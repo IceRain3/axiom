@@ -8,6 +8,9 @@ fn axes(body: &Body3d) -> [Vec3; 3] {
 }
 
 pub(crate) fn world_extents(body: &Body3d) -> Vec3 {
+    if body.shape == ColliderShape::None {
+        return Vec3::ZERO;
+    }
     let e = Vec3::from_array(body.half_extents);
     if body.shape == ColliderShape::Capsule && body.angular.is_some() {
         let radius = e.x;

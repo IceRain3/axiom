@@ -227,7 +227,8 @@ impl ContactTracker {
         self.moving.dedup();
         for &at in &self.moving {
             let (a, left) = (ids[at], &values[at]);
-            if left.collision.layers & self.config.layers == 0 {
+            if left.collision.layers & self.config.layers == 0 || left.shape == ColliderShape::None
+            {
                 continue;
             }
             left.validate()?;

@@ -878,6 +878,9 @@ pub(crate) fn contact(a: &Body3d, b: &Body3d, shapes: &Shapes, tolerance: f32) -
         normal: -contact.normal,
         ..contact
     };
+    if a.shape == ColliderShape::None || b.shape == ColliderShape::None {
+        return None;
+    }
     match (is_mesh(a.shape), is_mesh(b.shape)) {
         (true, true) => None,
         (true, false) => deepest_mesh(b, a, shapes, tolerance),

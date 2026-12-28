@@ -566,7 +566,7 @@ impl Host {
                         let round = ratio.x.max(ratio.z);
                         Vec3::new(round, ratio.y, round)
                     }
-                    ColliderShape::Mesh | ColliderShape::Terrain => Vec3::ONE,
+                    ColliderShape::Mesh | ColliderShape::Terrain | ColliderShape::None => Vec3::ONE,
                 };
                 body.half_extents = (Vec3::from_array(body.half_extents) * by).to_array();
             }))?;
@@ -1579,7 +1579,7 @@ impl Host {
                 return;
             }
             let impulse = force * scale / if per_mass { body.inverse_mass } else { 1.0 };
-            let point = at.unwrap_or(Vec3::from_array(body.position));
+            let point = at.unwrap_or(body.centre_of_mass());
             body.apply_impulse_at(impulse, point);
         }))
     }

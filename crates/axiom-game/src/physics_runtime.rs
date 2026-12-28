@@ -192,11 +192,11 @@ impl PhysicsRuntime {
                 Some(body) => body,
                 None => {
                     created.push(node);
-                    // No collider: a sphere that collides with nothing,
-                    // sized only for a reasonable inertia.
+                    // No collider of its own; the size is only for a
+                    // reasonable inertia.
                     let mut body =
                         Body3d::dynamic_sphere(world_of(node).w_axis.truncate().to_array(), 0.5);
-                    body.collision.mask = 0;
+                    body.shape = ColliderShape::None;
                     body
                 }
             };
@@ -1174,7 +1174,7 @@ fn push_vehicle(vehicle: &mut Body3d, tires: &[Tire], dt: f32) {
         let turning = body
             .angular
             .map_or(Vec3::ZERO, |angular| Vec3::from_array(angular.velocity));
-        Vec3::from_array(body.velocity) + turning.cross(point - Vec3::from_array(body.position))
+        Vec3::from_array(body.velocity) + turning.cross(point - body.centre_of_mass())
     };
     let weight = Vec3::Y * axiom_physics::GRAVITY * vehicle.gravity_scale * dt;
     // (point, direction, least and most impulse, give)

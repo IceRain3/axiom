@@ -172,6 +172,7 @@ fn overlaps(origin: DVec3, radius: f64, body: &Body3d, shapes: &Shapes) -> bool 
             (local - local.clamp(-e, e)).length_squared() <= radius * radius
         }
         ColliderShape::Sphere => relative.length_squared() <= (radius + extents(body).x).powi(2),
+        ColliderShape::None => false,
     }
 }
 
@@ -371,6 +372,7 @@ fn cast_each(
                 ColliderShape::Mesh | ColliderShape::Terrain => {
                     mesh_cast(&shapes, body, origin, dir, distance, radius)
                 }
+                ColliderShape::None => None,
                 ColliderShape::Sphere => ray_sphere(relative, dir, radius + extents(body).x),
                 ColliderShape::Box if radius == 0.0 => {
                     let rotation = body.orientation().as_dquat();

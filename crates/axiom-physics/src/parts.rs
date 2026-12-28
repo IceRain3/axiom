@@ -3,14 +3,18 @@
 //! material and layers that belongs to another entity's body. Under a
 //! dynamic body it moves and turns with it, and its contacts push that
 //! body at their point; parts never collide with their own body or with
-//! each other. Mass and inertia stay those of the owner's own shape.
+//! each other. The mass of the body is spread over all of its colliders by
+//! their volumes: that gives its centre of mass and its inertia. Zones and
+//! triangles weigh nothing.
 use crate::shapes::{self, Shapes};
-use crate::{Body3d, ColliderShape, BODY_COMPONENT};
+use crate::{Body3d, ColliderShape, Weight, BODY_COMPONENT};
 use axiom_core::{Error, Result};
 use axiom_runtime::{Column, Components, World};
-use glam::{Quat, Vec3};
+use glam::{Mat3, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::collections::BTreeMap;
+use std::f32::consts::PI;
 
 pub const PART_COMPONENT: &str = "collider_part";
 
@@ -24,6 +28,26 @@ pub struct ColliderPart {
 }
 
 impl ColliderPart {
+    /// A part of `owner` in its middle.
+    pub fn of(owner: u32) -> Self {
+        Self {
+            owner,
+            position: [0.0; 3],
+            rotation: Quat::IDENTITY.to_array(),
+        }
+    }
+
+    /// Whether this is `other` within `error` metres and radians.
+    pub fn follows(&self, other: &Self, error: f32) -> bool {
+        let away = Vec3::from_array(self.position) - Vec3::from_array(other.position);
+        let (turn, now) = (
+            Quat::from_array(self.rotation),
+            Quat::from_array(other.rotation),
+        );
+        let turned = turn - if turn.dot(now) < 0.0 { -now } else { now };
+        self.owner == other.owner && away.abs().max_element() <= error && turned.length() <= error
+    }
+
     fn validate(&self) -> Result<()> {
         let rotation = Quat::from_array(self.rotation);
         if !Vec3::from_array(self.position).is_finite()
@@ -34,6 +58,40 @@ impl ColliderPart {
         }
         Ok(())
     }
+}
+
+/// Whether any collider belongs to another body.
+pub fn any(components: &Components) -> bool {
+    let parts = components.column::<ColliderPart>(PART_COMPONENT);
+    parts.is_ok_and(|parts| parts.iter().next().is_some())
+}
+
+/// Where a collider is in the body it belongs to.
+pub fn part_of(components: &Components, part: u32) -> Option<ColliderPart> {
+    let parts = components.column::<ColliderPart>(PART_COMPONENT).ok()?;
+    parts.get(part).copied()
+}
+
+/// The body whose collider an entity's is: its own, if of no other.
+pub fn owner(components: &Components, entity: u32) -> u32 {
+    part_of(components, entity).map_or(entity, |part| part.owner)
+}
+
+/// Make a collider a part of `owner` at that place in it; what it is
+/// already is left alone but for where it is.
+pub fn place(world: &mut World, part: u32, link: ColliderPart) -> Result<()> {
+    if part_of(world.components(), part).is_none_or(|old| old.owner != link.owner) {
+        attach(world, part, link.owner)?;
+    }
+    world.insert_component(part, PART_COMPONENT, link)
+}
+
+/// Let a collider be of no other body again.
+pub fn detach(world: &mut World, part: u32) -> Result<()> {
+    if part_of(world.components(), part).is_some() {
+        world.remove_component(part, PART_COMPONENT)?;
+    }
+    Ok(())
 }
 
 /// Make the collider of `part` belong to `owner` where both are now. The
@@ -197,6 +255,29 @@ impl Links {
         }
     }
 
+    /// Spread the mass of every body over its colliders.
+    pub(crate) fn weigh(&self, bodies: &mut [Body3d]) {
+        for body in bodies.iter_mut().filter(|body| body.weight.is_some()) {
+            body.weight = None;
+        }
+        let mut sums: BTreeMap<usize, Sum> = BTreeMap::new();
+        for part in &self.parts {
+            let sum = sums.entry(part.owner).or_insert_with(|| {
+                let mut sum = Sum {
+                    mass: 0.0,
+                    centre: Vec3::ZERO,
+                    inertia: Mat3::ZERO,
+                };
+                sum.add(&bodies[part.owner], Vec3::ZERO, Quat::IDENTITY);
+                sum
+            });
+            sum.add(&bodies[part.index], part.position, part.rotation);
+        }
+        for (owner, sum) in sums {
+            bodies[owner].weight = sum.weight();
+        }
+    }
+
     /// The body's shape where its owner has it now.
     fn shape(&self, body: usize, own: &Body3d, owner: &Body3d) -> Body3d {
         match self.part_of[body] {
@@ -280,6 +361,78 @@ impl Links {
         (a.friction, a.restitution, b.friction, b.restitution) = materials;
         bodies[left_owner] = a;
         bodies[right_owner] = b;
+    }
+}
+
+/// The masses of colliders put together, one kilogram to a cubic metre.
+struct Sum {
+    mass: f32,
+    /// Times the mass.
+    centre: Vec3,
+    /// Around the middle of the body.
+    inertia: Mat3,
+}
+
+/// The inertia of a mass in one point, seen from `away`.
+fn point_inertia(mass: f32, away: Vec3) -> Mat3 {
+    let outer = Mat3::from_cols(away * away.x, away * away.y, away * away.z);
+    (Mat3::from_diagonal(Vec3::splat(away.length_squared())) - outer) * mass
+}
+
+impl Sum {
+    fn add(&mut self, body: &Body3d, position: Vec3, rotation: Quat) {
+        if body.trigger {
+            return;
+        }
+        let e = Vec3::from_array(body.half_extents);
+        let squares = e * e;
+        let (mass, inertia) = match body.shape {
+            ColliderShape::Box => {
+                let mass = 8.0 * e.x * e.y * e.z;
+                let across = Vec3::new(
+                    squares.y + squares.z,
+                    squares.x + squares.z,
+                    squares.x + squares.y,
+                );
+                (mass, across * (mass / 3.0))
+            }
+            ColliderShape::Sphere => {
+                let mass = 4.0 / 3.0 * PI * e.x.powi(3);
+                (mass, Vec3::splat(0.4 * mass * squares.x))
+            }
+            ColliderShape::Capsule => {
+                // A cylinder between two half balls.
+                let (r2, half) = (squares.x, (e.y - e.x).max(0.0));
+                let (tube, ball) = (2.0 * PI * r2 * half, 4.0 / 3.0 * PI * e.x.powi(3));
+                let along = 0.5 * tube * r2 + 0.4 * ball * r2;
+                let across = tube * (r2 / 4.0 + half * half / 3.0)
+                    + ball * (0.4 * r2 + half * half + 0.75 * half * e.x);
+                (tube + ball, Vec3::new(across, along, across))
+            }
+            ColliderShape::Mesh | ColliderShape::Terrain | ColliderShape::None => return,
+        };
+        let turn = Mat3::from_quat(rotation);
+        self.mass += mass;
+        self.centre += position * mass;
+        self.inertia +=
+            turn * Mat3::from_diagonal(inertia) * turn.transpose() + point_inertia(mass, position);
+    }
+
+    fn weight(&self) -> Option<Weight> {
+        let centre = self.centre / self.mass;
+        let inertia = self.inertia * (1.0 / self.mass) - point_inertia(1.0, centre);
+        let inverse = inertia.inverse();
+        (self.mass > 0.0 && inverse.is_finite()).then(|| Weight {
+            centre: centre.to_array(),
+            inverse: [
+                inverse.x_axis.x,
+                inverse.y_axis.y,
+                inverse.z_axis.z,
+                inverse.x_axis.y,
+                inverse.x_axis.z,
+                inverse.y_axis.z,
+            ],
+        })
     }
 }
 
@@ -374,7 +527,7 @@ mod tests {
         arm.shape = ColliderShape::Box;
         let arm = add(&mut world, arm);
         attach(&mut world, arm, owner).unwrap();
-        for _ in 0..40 {
+        for _ in 0..48 {
             world.step(1).unwrap();
         }
         // The arm lands first and lifts its side.

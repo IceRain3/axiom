@@ -1293,6 +1293,8 @@ impl Game {
         stage.set_looks(scene_setup.looks);
         stage.set_texts(scene_setup.texts);
         stage.set_pools(&scene_setup.pools)?;
+        // Colliders are told whose they are before anybody asks.
+        stage.carry_static_children()?;
         stage.checkpoint = stage.world.checkpoint()?;
         let mut game = Self {
             stage,
@@ -3184,6 +3186,8 @@ impl Game {
     }
 }
 
+#[cfg(test)]
+mod compound_tests;
 #[cfg(test)]
 mod script_mesh_tests;
 #[cfg(all(test, feature = "modules"))]

@@ -152,7 +152,8 @@ impl Stage {
                 self.body(index)
                     .is_some_and(|body| body.inverse_mass > 0.0 || body.kinematic)
             };
-            let carried = self.index.get(&owner).is_some_and(|&owner| moves(owner));
+            let carried = self.index.get(&owner).is_some_and(|&owner| moves(owner))
+                || self.rigidbody_of(index).is_some();
             if moves(index) || carried {
                 continue;
             }

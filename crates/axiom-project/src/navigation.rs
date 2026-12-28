@@ -91,14 +91,19 @@ impl Project {
             .chain(self.navigation.obstacles.keys())
             .copied()
             .collect();
+        let bodies = self.rules.iter().flat_map(|rules| &rules.bodies);
+        let moving = bodies.filter(|body| body.dynamic).map(|body| body.node);
+        let moving: BTreeSet<u32> = moving.collect();
         let mut solids = Vec::new();
         for (node, matrix) in scene.iter() {
             let owner = self.owner_of(node.id);
             if skip.contains(&node.id) || skip.contains(&owner) || under_canvas(node.id) {
                 continue;
             }
-            // A further collider of a Rigidbody moves with it.
-            if owner != node.id && self.collider(owner).is_some_and(|body| body.dynamic) {
+            // The colliders under a Rigidbody move with it.
+            let above = |id: &u32| parents.get(id).copied().flatten();
+            let mut line = std::iter::successors(above(&node.id), above).take(256);
+            if !moving.is_empty() && line.any(|id| moving.contains(&id)) {
                 continue;
             }
             // Mesh and Terrain colliders bake from their meshes below.

@@ -35,6 +35,16 @@ A body turns only if **Rotation** is on (or `ctx.freeze_rotation = false`).
 
 `ctx.mass`, `ctx.gravity_scale` (0: does not fall), `ctx.damping`, `ctx.friction`, `ctx.bounciness`, `ctx.trigger`, `ctx.angular_velocity`. `ctx.kinematic = true` freezes the body: only the script moves it, yet it pushes others. What lies on it rides along: move a lift or a platform with `ctx.position` a little every tick. More than a metre in one tick is a jump to another place and carries nobody.
 
+## A body of several colliders
+
+A collider on a child without a Rigidbody of its own is a part of the nearest Rigidbody above it. That is how a chair, a dumbbell or a car is put together: the Rigidbody on the root, boxes on the children.
+
+- The mass is spread by volume over all of the colliders, and the body turns around their common centre of mass. Triggers and Mesh Colliders weigh nothing.
+- Give a part another parent, switch it off or take its collider away, and the body changes in the same tick.
+- A child with a Rigidbody of its own is a body of its own. Tie them with a joint if you need to.
+- `on_collision_enter`, `on_trigger_enter` and the others are called on the part and on the object with the Rigidbody. A ray answers with the id of the part.
+- The parts of a kinematic body go along with it. Under a Character Controller they are hit zones and are not in its way.
+
 ## Rays
 
 ```rust

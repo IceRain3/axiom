@@ -64,6 +64,7 @@ pub(crate) fn step_full(
     index: &mut BodyIndex,
 ) {
     let links = Links::new(parts, bodies.len());
+    links.weigh(bodies);
     // Bodies moved from outside begin the step where they were, so that
     // what lies on them goes with them, and end it where they were put.
     let carried: Vec<(usize, [f32; 3], Turn)> = bodies
@@ -401,11 +402,9 @@ pub(crate) fn apply_contact(a: &mut Body3d, b: &mut Body3d, contact: shapes::Con
 }
 
 fn integrate_rotation(body: &mut Body3d, dt: f32) {
-    if let Some(angular) = &mut body.angular {
+    if let Some(angular) = body.angular {
         let delta = Quat::from_scaled_axis(Vec3::from_array(angular.velocity) * dt);
-        angular.orientation = (delta * Quat::from_array(angular.orientation))
-            .normalize()
-            .to_array();
+        body.turn_to(delta * Quat::from_array(angular.orientation));
     }
 }
 
@@ -432,6 +431,22 @@ fn resolve(a: &mut Body3d, b: &mut Body3d) {
             };
             apply_contact(a, b, contact, mass);
         }
+        return;
+    }
+    if a.weight.is_some() || b.weight.is_some() {
+        // Its middle is not where the mass is.
+        let round = |body: &Body3d| body.shape == ColliderShape::Sphere;
+        let point = match (round(a), round(b)) {
+            (true, _) => pa + normal * (a.half_extents[0] - depth * 0.5),
+            (_, true) => pb - normal * (b.half_extents[0] - depth * 0.5),
+            _ => geometry::contact_point(a, b, normal, depth),
+        };
+        let contact = shapes::Contact {
+            normal,
+            depth,
+            point,
+        };
+        apply_contact(a, b, contact, mass);
         return;
     }
     let weight_a = a.inverse_mass / mass;
@@ -527,7 +542,7 @@ impl Touching {
         dt: f32,
     ) -> Self {
         let (wa, wb) = (a.inverse_mass / mass, b.inverse_mass / mass);
-        let (pa, pb) = (Vec3::from_array(a.position), Vec3::from_array(b.position));
+        let (pa, pb) = (a.centre_of_mass(), b.centre_of_mass());
         let restitution = a.restitution.min(b.restitution);
         let (inertia_a, inertia_b) = (inertia(a, wa), inertia(b, wb));
         let mut pushes = [Push::default(); geometry::MAX_POINTS];
@@ -615,7 +630,7 @@ impl Touching {
         push: f32,
         mass: f32,
     ) -> Vec3 {
-        let origin = Vec3::from_array(a.position);
+        let origin = a.centre_of_mass();
         let mut sum = Vec3::ZERO;
         for (point, share) in self.pushes[..self.count].iter_mut().zip(shares) {
             point.normal = push * share * mass;
@@ -707,7 +722,8 @@ fn share_weight(bodies: &mut [Body3d], piles: &mut [(f32, usize, usize, Touching
             inverse => {
                 let pull = -GRAVITY * body.gravity_scale.max(0.0) * dt;
                 let down = (-body.velocity[1]).clamp(0.0, pull) / inverse;
-                Vec3::new(body.position[0], 1.0, body.position[2]) * down
+                let centre = body.centre_of_mass();
+                Vec3::new(centre.x, 1.0, centre.z) * down
             }
         })
         .collect();
@@ -720,7 +736,7 @@ fn share_weight(bodies: &mut [Body3d], piles: &mut [(f32, usize, usize, Touching
             continue;
         }
         let (mut a, mut b) = (bodies[*first], bodies[*second]);
-        let shares = touching.shares(Vec3::from_array(a.position), part / part.y);
+        let shares = touching.shares(a.centre_of_mass(), part / part.y);
         let mass = a.inverse_mass + b.inverse_mass;
         load[lower] += touching.start(&mut a, &mut b, &shares, part.y, mass);
         (bodies[*first], bodies[*second]) = (a, b);
@@ -1030,7 +1046,7 @@ fn settle(
 fn leaps(body: &Body3d, dt: f32) -> bool {
     body.inverse_mass > 0.0
         && !body.trigger
-        && body.shape != ColliderShape::Sphere
+        && !matches!(body.shape, ColliderShape::Sphere | ColliderShape::None)
         && Vec3::from_array(body.velocity).length() * dt > core_radius(body)
 }
 
@@ -1128,8 +1144,8 @@ fn apply_change(body: &mut Body3d, offset: Vec3, change: Vec3, weight: f32) {
 /// Single-point contact impulse for oriented shapes, using world inertia
 /// and recomputed tangential velocity after the normal impulse.
 fn resolve_at_point(a: &mut Body3d, b: &mut Body3d, normal: Vec3, point: Vec3, mass: f32) {
-    let ra = point - Vec3::from_array(a.position);
-    let rb = point - Vec3::from_array(b.position);
+    let ra = point - a.centre_of_mass();
+    let rb = point - b.centre_of_mass();
     let wa = a.inverse_mass / mass;
     let wb = b.inverse_mass / mass;
     let relative = surface_velocity(b, rb) - surface_velocity(a, ra);

@@ -228,7 +228,7 @@ pub(crate) struct Hold {
 pub(crate) enum Pieces {
     Body {
         physics: PhysicsRuntime,
-        body: Option<Body3d>,
+        body: Option<Box<Body3d>>,
         hold: Hold,
         driven: bool,
     },
@@ -259,7 +259,7 @@ impl Stage {
                         self.world.park(joint)?;
                     }
                 }
-                let body = self.body(index).copied();
+                let body = self.body(index).copied().map(Box::new);
                 if body.is_some() {
                     self.world.remove_component(entity, BODY_COMPONENT)?;
                 }
@@ -330,7 +330,7 @@ impl Stage {
                 let own = self.physics.get_or_insert_with(Default::default);
                 own.absorb(physics, id);
                 if let Some(body) = body {
-                    self.world.insert_component(entity, BODY_COMPONENT, body)?;
+                    self.world.insert_component(entity, BODY_COMPONENT, *body)?;
                 }
                 let object = &mut self.objects[index];
                 object.body_offset = hold.offset;

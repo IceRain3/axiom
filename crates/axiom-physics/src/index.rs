@@ -492,6 +492,9 @@ impl BodyIndex {
 }
 
 fn bounds(body: &Body3d, extents: Vec3) -> Option<Bounds> {
+    if body.shape == crate::ColliderShape::None {
+        return None;
+    }
     let bounds = Bounds::around(Vec3::from_array(body.position), extents);
     (bounds.min.is_finite() && bounds.max.is_finite()).then_some(bounds)
 }

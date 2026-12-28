@@ -16,7 +16,7 @@ mod solver;
 
 use axiom_core::{Error, Plugin, PluginContext, Result};
 use axiom_runtime::{Components, Entity, World};
-use glam::{Quat, Vec3};
+use glam::{Mat3, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -38,6 +38,9 @@ pub enum ColliderShape {
     Capsule,
     Mesh,
     Terrain,
+    /// Nothing: a body without a collider of its own, which touches only
+    /// with its [`parts`].
+    None,
 }
 
 impl ColliderShape {
@@ -121,6 +124,25 @@ impl CollisionFilter {
     }
 }
 
+/// How the mass of a body of several colliders lies: worked out from their
+/// volumes by the solver, None for a body of one shape.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Weight {
+    /// The centre of mass, in the frame of the body.
+    pub centre: [f32; 3],
+    /// The inverse inertia of one kilogram about it, in the same frame:
+    /// xx, yy, zz, xy, xz, yz.
+    pub inverse: [f32; 6],
+}
+
+impl Weight {
+    fn turning(&self) -> Mat3 {
+        let [xx, yy, zz, xy, xz, yz] = self.inverse;
+        Mat3::from_cols_array(&[xx, xy, xz, xy, yy, yz, xz, yz, zz])
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Body3d {
@@ -167,6 +189,8 @@ pub struct Body3d {
     /// until something pushes it. Kept by the solver.
     #[serde(default, skip_serializing_if = "is_zero_u8")]
     pub rest: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weight: Option<Weight>,
 }
 
 /// Steps after which a lying body that hardly moves is stopped: half a
@@ -225,6 +249,7 @@ impl Body3d {
             locks: 0,
             angular_damping: 0.0,
             rest: 0,
+            weight: None,
         }
     }
 
@@ -278,6 +303,28 @@ impl Body3d {
         })
     }
 
+    /// Where the mass of the body is, in the world. It turns around this
+    /// point, and [`Self::velocity`] is the speed of it.
+    pub fn centre_of_mass(&self) -> Vec3 {
+        let position = Vec3::from_array(self.position);
+        match &self.weight {
+            Some(weight) => position + self.orientation() * Vec3::from_array(weight.centre),
+            None => position,
+        }
+    }
+
+    /// Turn the body around its centre of mass.
+    pub(crate) fn turn_to(&mut self, orientation: Quat) {
+        let centre = self.centre_of_mass();
+        if let Some(angular) = &mut self.angular {
+            angular.orientation = orientation.normalize().to_array();
+        }
+        if let Some(weight) = &self.weight {
+            let arm = self.orientation() * Vec3::from_array(weight.centre);
+            self.position = (centre - arm).to_array();
+        }
+    }
+
     pub(crate) fn oriented_box(&self) -> bool {
         self.shape == ColliderShape::Box && self.angular.is_some()
     }
@@ -328,7 +375,7 @@ impl Body3d {
             return;
         }
         self.velocity = (Vec3::from_array(self.velocity) + impulse * self.inverse_mass).to_array();
-        let offset = point - Vec3::from_array(self.position);
+        let offset = point - self.centre_of_mass();
         let change = self.angular_response(offset.cross(impulse), self.inverse_mass);
         if let Some(angular) = &mut self.angular {
             angular.velocity = (Vec3::from_array(angular.velocity) + change).to_array();
@@ -374,6 +421,12 @@ impl Body3d {
         {
             return Err(Error("invalid body3d parameters".into()));
         }
+        if self.weight.is_some_and(|weight| {
+            let numbers = weight.centre.iter().chain(&weight.inverse);
+            !numbers.into_iter().all(|number| number.is_finite())
+        }) {
+            return Err(Error("invalid weight of a body".into()));
+        }
         // A kinematic one keeps it for when it is free again.
         let moves = self.inverse_mass > 0.0 || self.kinematic;
         if self.ccd && (self.shape != ColliderShape::Sphere || !moves) {
@@ -412,8 +465,13 @@ impl Body3d {
         if self.angular.is_none() || inverse_mass == 0.0 {
             return Vec3::ZERO;
         }
+        if let Some(weight) = &self.weight {
+            let rotation = self.orientation();
+            let turned = weight.turning() * (rotation.conjugate() * torque);
+            return rotation * turned * inverse_mass * self.angular_mask();
+        }
         let e = Vec3::from_array(self.half_extents);
-        if self.shape == ColliderShape::Sphere {
+        if matches!(self.shape, ColliderShape::Sphere | ColliderShape::None) {
             return torque * (2.5 * inverse_mass / e.x.powi(2)) * self.angular_mask();
         }
         let rotation = self.orientation();
@@ -467,7 +525,7 @@ impl Body3d {
                 "position": vector(-MAX_POSITION, MAX_POSITION),
                 "velocity": vector(-MAX_SPEED, MAX_SPEED),
                 "half_extents": vector(0.005, 500.0),
-                "shape": {"type": "string", "enum": ["box", "sphere", "capsule", "mesh", "terrain"], "default": "box", "description": "Sphere requires all half_extents equal to its radius; a capsule has radius X = Z and half height Y >= radius along local Y; mesh and terrain are static and name their triangles' entity in mesh."},
+                "shape": {"type": "string", "enum": ["box", "sphere", "capsule", "mesh", "terrain", "none"], "default": "box", "description": "Sphere requires all half_extents equal to its radius; a capsule has radius X = Z and half height Y >= radius along local Y; mesh and terrain are static and name their triangles' entity in mesh; none touches nothing."},
                 "angular": {"anyOf": [{"type":"null"}, {"type":"object", "additionalProperties":false, "required":["orientation","velocity"], "properties":{"orientation":{"type":"array","minItems":4,"maxItems":4,"items":{"type":"number","minimum":-1.001,"maximum":1.001}}, "velocity":vector(-MAX_ANGULAR_SPEED, MAX_ANGULAR_SPEED)}}], "description":"Optional rotation for dynamic spheres/boxes and fixed orientation for static boxes; quaternion XYZW must be unit length."},
                 "ccd": {"type":"boolean","default":false,"description":"Sweep dynamic spheres against static boxes."},
                 "collision": CollisionFilter::schema(),
@@ -481,7 +539,8 @@ impl Body3d {
                 "mesh": {"type": "integer", "minimum": 0, "maximum": u32::MAX, "default": 0, "description": "Entity holding collider_mesh triangles (mesh and terrain shapes)."},
                 "locks": {"type": "integer", "minimum": 0, "maximum": 63, "default": 0, "description": "Frozen axes: bits 0-2 position X/Y/Z, 3-5 rotation X/Y/Z."},
                 "angular_damping": {"type": "number", "minimum": 0, "maximum": 100, "default": 0},
-                "rest": {"type": "integer", "minimum": 0, "maximum": 255, "default": 0, "description": "Steps the body has lain almost still; kept by the solver."}
+                "rest": {"type": "integer", "minimum": 0, "maximum": 255, "default": 0, "description": "Steps the body has lain almost still; kept by the solver."},
+                "weight": {"anyOf": [{"type":"null"}, {"type":"object", "additionalProperties":false, "required":["centre","inverse"], "properties":{"centre":vector(-MAX_POSITION, MAX_POSITION), "inverse":{"type":"array","minItems":6,"maxItems":6,"items":{"type":"number"}}}}], "description": "How the mass of a body of several colliders lies; kept by the solver."}
             }
         })
     }

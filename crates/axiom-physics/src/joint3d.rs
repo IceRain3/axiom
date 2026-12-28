@@ -365,14 +365,15 @@ fn pair(bodies: &mut [Body3d], a: usize, b: Option<usize>) -> (&mut Body3d, Opti
     }
 }
 
-/// World pose of a joint side: (anchor point, joint frame, body position).
+/// World pose of a joint side: (anchor point, joint frame, centre of mass).
 fn side(body: Option<&Body3d>, anchor: [f32; 3], frame: [f32; 4]) -> (Vec3, Quat, Vec3) {
     let frame = Quat::from_array(frame).normalize();
     match body {
         Some(body) => {
             let q = body.orientation();
             let p = Vec3::from_array(body.position);
-            (p + q * Vec3::from_array(anchor), q * frame, p)
+            let centre = body.centre_of_mass();
+            (p + q * Vec3::from_array(anchor), q * frame, centre)
         }
         None => (Vec3::from_array(anchor), frame, Vec3::from_array(anchor)),
     }
@@ -402,17 +403,15 @@ fn linear_share(body: &Option<&mut Body3d>, n: Vec3) -> f32 {
 }
 
 fn rotate(body: &mut Body3d, delta: Vec3) {
-    if let Some(angular) = &mut body.angular {
+    if let Some(angular) = body.angular {
         let q = Quat::from_array(angular.orientation);
         let dq = Quat::from_xyzw(delta.x, delta.y, delta.z, 0.0) * q;
-        angular.orientation = Quat::from_xyzw(
+        body.turn_to(Quat::from_xyzw(
             q.x + 0.5 * dq.x,
             q.y + 0.5 * dq.y,
             q.z + 0.5 * dq.z,
             q.w + 0.5 * dq.w,
-        )
-        .normalize()
-        .to_array();
+        ));
     }
 }
 

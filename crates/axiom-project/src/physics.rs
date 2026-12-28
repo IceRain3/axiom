@@ -170,9 +170,8 @@ impl Project {
                 bodies.remove(at);
             } else if bare {
                 // The Rigidbody alone: it falls through everything.
-                body.shape = ColliderShape::Sphere;
+                body.shape = ColliderShape::None;
                 body.half_extents = [0.5; 3];
-                body.collision.mask = 0;
                 bodies[at] = body;
             } else if !walks(node) {
                 bodies[at].dynamic = true;
