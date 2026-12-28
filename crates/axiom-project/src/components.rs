@@ -421,6 +421,10 @@ impl Project {
         extra.center = wanted.center.unwrap_or(extra.center);
         extra.direction = wanted.direction.unwrap_or(extra.direction);
         extra.mesh = wanted.mesh.unwrap_or(std::mem::take(&mut extra.mesh));
+        if let Some(shape) = axiom_assets::builtin::Primitive::by_name(&extra.mesh) {
+            // As `model` takes it.
+            extra.mesh = shape.path().to_owned();
+        }
         extra.convex = wanted.convex.unwrap_or(extra.convex);
         extra.validate()?;
         let physics = &mut spec.physics;

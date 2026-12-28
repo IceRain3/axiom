@@ -12,6 +12,7 @@ use crate::{
 };
 use axiom_core::{Error, Result};
 use axiom_physics::joint3d::{self, Joint3d, JOINT_COMPONENT};
+use axiom_physics::shapes::{MeshShape, MESH_COMPONENT};
 use axiom_physics::{Body3d, BODY_COMPONENT};
 use glam::{Mat4, Quat, Vec3};
 use std::any::Any;
@@ -57,6 +58,9 @@ pub struct Change<'a> {
     pub settings: Option<serde_json::Map<String, serde_json::Value>>,
     /// Keep the settings of what goes: it is switched off, not removed.
     pub keep: bool,
+    /// The model a script gave the object instead of its own: a file, or
+    /// the name of a simple shape.
+    pub model: Option<&'a str>,
     /// Parent and place in the world of an object now.
     pub place: &'a dyn Fn(u32) -> Option<(Option<u32>, Mat4)>,
 }
@@ -68,6 +72,8 @@ pub struct Changed {
     /// have the component.
     pub game: Option<Game>,
     pub content: Content,
+    /// It is a Mesh Collider without a mesh.
+    pub bare: bool,
 }
 
 /// What is to be built.
@@ -229,6 +235,8 @@ pub(crate) enum Pieces {
     Body {
         physics: PhysicsRuntime,
         body: Option<Box<Body3d>>,
+        /// The triangles of a Mesh Collider.
+        mesh: Option<MeshShape>,
         hold: Hold,
         driven: bool,
     },
@@ -263,10 +271,17 @@ impl Stage {
                 if body.is_some() {
                     self.world.remove_component(entity, BODY_COMPONENT)?;
                 }
+                let meshes = self.world.components();
+                let meshes = meshes.column::<MeshShape>(MESH_COMPONENT);
+                let mesh = meshes.ok().and_then(|meshes| meshes.get(entity)).cloned();
+                if mesh.is_some() {
+                    self.world.remove_component(entity, MESH_COMPONENT)?;
+                }
                 let object = &self.objects[index];
                 Pieces::Body {
                     physics,
                     body,
+                    mesh,
                     hold: Hold {
                         offset: object.body_offset,
                         rotation: object.body_rotation,
@@ -324,11 +339,16 @@ impl Stage {
             Pieces::Body {
                 physics,
                 body,
+                mesh,
                 hold,
                 driven,
             } => {
                 let own = self.physics.get_or_insert_with(Default::default);
                 own.absorb(physics, id);
+                if let Some(mesh) = mesh {
+                    axiom_physics::shapes::initialize(&mut self.world)?;
+                    self.world.insert_component(entity, MESH_COMPONENT, mesh)?;
+                }
                 if let Some(body) = body {
                     self.world.insert_component(entity, BODY_COMPONENT, *body)?;
                 }
@@ -559,9 +579,9 @@ impl Stage {
                 }
             }
             let mut old = old;
-            if let Pieces::Body { body, .. } = &mut old {
-                // It comes with the entity.
-                *body = None;
+            if let Pieces::Body { body, mesh, .. } = &mut old {
+                // They come with the entity.
+                (*body, *mesh) = (None, None);
             }
             self.push(index, old, &|entity| entity)?;
         }

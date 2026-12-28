@@ -51,6 +51,11 @@ impl Primitive {
         }
     }
 
+    /// The shape scripts call by its name ("Cube").
+    pub fn by_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|item| item.name() == name)
+    }
+
     pub fn from_path(path: &Path) -> Option<Self> {
         Self::ALL
             .into_iter()

@@ -614,6 +614,10 @@ impl Host {
                 settings
             },
             keep,
+            model: stage
+                .looks
+                .get(&node)
+                .and_then(|look| look.model.as_deref()),
             place: &place,
         };
         let changed = supplier
@@ -681,6 +685,12 @@ impl Host {
                 .or_insert(crate::growth::Pieces::None);
         }
         self.stage.retire_copies(node);
+        if changed.bare {
+            let title = &self.stage.objects[index].name;
+            let text = format!("the Mesh Collider of \"{title}\" touches nothing: the object has no mesh; set its model first, or name a file in the field mesh");
+            self.log
+                .push_as(crate::behaviors::LogKind::Warning, None, &text);
+        }
         self.growth.push(Growth::Changed {
             node,
             content: changed.content,

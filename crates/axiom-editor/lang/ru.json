@@ -383,6 +383,7 @@
  "unknown object": "такого объекта нет",
  "unknown object {}": "объекта {} нет",
  "the convex collider of \"{}\" is simpler than its mesh: a hull has at most {} faces, so details up to {} m were left out ({} vertices in the mesh); give it a simpler mesh or several colliders": "выпуклый коллайдер объекта «{}» проще его меша: у оболочки не больше {} граней, поэтому детали до {} м отброшены (вершин в меше: {}). Дайте коллайдеру простой меш или соберите форму из нескольких коллайдеров",
+ "the Mesh Collider of \"{}\" touches nothing: the object has no mesh; set its model first, or name a file in the field mesh": "коллайдер меша на «{}» ничего не касается: у объекта нет меша. Сначала задайте ему model или назовите файл в поле mesh",
  "used by the open scene: {}; remove those references first": "используется в открытой сцене: {t}. Сначала уберите его оттуда",
  "{}  ·  {}": "{t}  ·  {t}",
  "{} (Material)": "{} (материал)",

@@ -181,6 +181,7 @@ impl Supplier for Parts {
                 kind: Kind::Shown,
                 game: None,
                 content: Arc::new(object),
+                bare: false,
             });
         }
         if change.keep {
@@ -195,12 +196,16 @@ impl Supplier for Parts {
             ));
         }
         let kind = name.kind();
+        let mut bare = false;
         let game = if kind == Kind::Shown {
             None
         } else {
             // Its game has what it is tied to as well, where that is now;
             // of its mesh only what the component needs.
             let mut part = object.clone();
+            if let Some(model) = change.model {
+                part.wear(node, model);
+            }
             let needs_mesh = matches!(
                 name,
                 Name::Physics(axiom_game::physics::PhysicsKind::Cloth)
@@ -209,6 +214,9 @@ impl Supplier for Parts {
                 && part.collider(node).is_some_and(|spec| {
                     spec.shape == ColliderShape::Mesh && spec.collider.mesh.is_empty()
                 });
+            bare = part.has_bare_collider(node)
+                && change.settings.is_some()
+                && matches!(name, Name::Collider(ColliderShape::Mesh));
             if !needs_mesh {
                 part.strip(node);
             }
@@ -230,6 +238,7 @@ impl Supplier for Parts {
             kind,
             game,
             content: Arc::new(object),
+            bare,
         })
     }
 
@@ -402,6 +411,19 @@ impl Project {
                 .get_or_insert_with(|| axiom_game::Rules::physics_only(Vec::new()))
                 .bodies
                 .extend(bodies);
+        }
+    }
+
+    /// Let the Mesh Collider of an object without a mesh of its own be that
+    /// of the model it has now.
+    fn wear(&mut self, id: u32, model: &str) {
+        let shape = axiom_assets::builtin::Primitive::by_name(model);
+        let path = shape.map_or(model, |shape| shape.path());
+        for body in self.rules.iter_mut().flat_map(|rules| &mut rules.bodies) {
+            let mesh = body.shape == ColliderShape::Mesh && body.collider.mesh.is_empty();
+            if body.node == id && mesh {
+                body.collider.mesh = path.to_owned();
+            }
         }
     }
 

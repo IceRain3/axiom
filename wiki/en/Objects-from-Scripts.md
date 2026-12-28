@@ -97,7 +97,7 @@ fn start(ctx) {
 | `enable_component(name, yes/no)`, `component_enabled(name)` | switch it off and on; it keeps its settings |
 | `remove_component(name)`, `has_component(name)` | remove it; whether it is there |
 
-The name is that of the menu: `"Rigidbody"`, `"Box Collider"`, `"Audio Source"`, `"NavMesh Agent"`, `"Image"`. Spaces and capitals do not matter. A script goes by its path: `"Scripts/Door.rhai"`, and its fields are `ctx.fields`. Fields are named as in the scene file; `print(id.component_settings("Light"))` shows them. Colliders have `size` or `radius`, `height`, `center`, `friction`, `bounciness`, `trigger`, `layers`, `mask`.
+The name is that of the menu: `"Rigidbody"`, `"Box Collider"`, `"Audio Source"`, `"NavMesh Agent"`, `"Image"`. Spaces and capitals do not matter. A script goes by its path: `"Scripts/Door.rhai"`, and its fields are `ctx.fields`. Fields are named as in the scene file; `print(id.component_settings("Light"))` shows them. Colliders have `size` or `radius`, `height`, `center`, `friction`, `bounciness`, `trigger`, `layers`, `mask`. A Mesh Collider takes the model the object has now, or the file in the field `mesh`, which may be `"Cube"` as well. Without a mesh the console warns.
 
 A joint or a constant force adds a Rigidbody by itself. Collider and body are one: without the collider the body goes. Not to be added from code: the listener and filters of sound, materials of the parts of a mesh. A component that is switched off does not get into a copy of the object.
 

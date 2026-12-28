@@ -782,3 +782,65 @@ fn elements_changed_in_place_are_read_copied_and_put_back() {
         assert!(ui.is_none_or(|ui| !ui.images.contains_key(&2)));
     }
 }
+
+/// Mesh Colliders as scripts add them to objects made by code.
+#[test]
+fn mesh_colliders_of_made_objects_work() {
+    let bench = Bench::new("solid");
+    let mut game = bench.play(
+        r#"
+        fn ball(ctx, name, at) {
+            let ball = ctx.create_object(name, at);
+            ball.add_component("Sphere Collider", #{ radius: 0.25 });
+            ball.add_component("Rigidbody", #{ rotate: true });
+            ball
+        }
+        fn start(ctx) {
+            // Three ways to say which mesh, 10 m apart.
+            let own = ctx.create_object("Own", vec3(0, 0, 0));
+            own.model = "Cube";
+            own.add_component("Mesh Collider");
+            let path = ctx.create_object("Path", vec3(10, 0, 0));
+            path.add_component("Mesh Collider", #{ mesh: "__axiom_builtin__/cube.json" });
+            let name = ctx.create_object("Name", vec3(20, 0, 0));
+            name.add_component("Mesh Collider", #{ mesh: "Cube" });
+            for x in [0, 10, 20] {
+                ball(ctx, "Ball" + x, vec3(x, 2, 0));
+            }
+            // One without any mesh.
+            let none = ctx.create_object("Nothing", vec3(30, 0, 0));
+            none.add_component("Mesh Collider");
+            ctx.after(0.05, "look");
+            ctx.after(3.0, "over");
+        }
+        fn look(ctx) {
+            let rays = [];
+            for x in [0, 10, 20, 30] {
+                let hit = ctx.raycast(vec3(x + 0.1, 0.9, 0.1), vec3(0, -1, 0), 5.0);
+                rays.push(if hit == () { () } else { hit.point.y });
+            }
+            ctx.save("rays", rays);
+        }
+        fn over(ctx) {
+            ctx.save("balls", [ctx.find("Ball0").y, ctx.find("Ball10").y, ctx.find("Ball20").y]);
+            ctx.save("over", true);
+        }"#,
+    );
+    let seen = until(&mut game, "over", json!(true));
+    let near = |value: &Value, wanted: f64, error: f64| {
+        let value = value.as_f64().unwrap_or_else(|| panic!("{value} {seen:?}"));
+        assert!((value - wanted).abs() < error, "{value} {wanted}: {seen:?}");
+    };
+    for at in 0..3 {
+        near(&seen["rays"][at], 0.5, 0.01);
+        near(&seen["balls"][at], 0.75, 0.02);
+    }
+    assert_eq!(seen["rays"][3], Value::Null);
+    let told = game.game().drain_script_logs();
+    let about: Vec<_> = told
+        .iter()
+        .filter(|line| line.text.contains("Mesh Collider"))
+        .collect();
+    assert_eq!(about.len(), 1, "{told:?}");
+    assert!(about[0].text.contains("Nothing"), "{told:?}");
+}
