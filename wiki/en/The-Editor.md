@@ -26,6 +26,8 @@ Any tab can be pulled out into a window of its own and put back.
 | Move in steps | **Snap** or hold **Ctrl** |
 | World or object axes | **X** |
 
+A new object comes where the scene's camera looks, a child in the middle of its parent.
+
 ## Language
 
 **File › Settings › General › Language**: Russian or English. It changes at once and is remembered, like the theme and the zoom.

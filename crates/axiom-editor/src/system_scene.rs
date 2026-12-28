@@ -3166,6 +3166,7 @@ impl SceneView for Viewport {
             self.shortcuts(ui, &response, session);
         }
         self.navigate(ui, &response, rect);
+        session.set_view_point(self.orbit.target);
         let painter = ui.painter_at(rect);
         let camera = self.orbit.camera();
         let Ok(vp) = camera.view_projection(rect.width() / rect.height()) else {

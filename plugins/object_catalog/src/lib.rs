@@ -214,7 +214,7 @@ impl Catalog {
         }
         let created = host::call(
             "project_session.add_object",
-            json!({"type": kind, "parent": target["parent"]}),
+            json!({"type": kind, "parent": target["parent"], "at": target["at"]}),
         );
         match created {
             Ok(_) => {
@@ -349,9 +349,9 @@ mod tests {
         mock::install(move |name, input| {
             log.borrow_mut().push((name.to_owned(), input.clone()));
             match name {
-                "project_session.add_object_target" => {
-                    Ok(json!({"open": true, "parent": 7, "parent_name": "Car"}))
-                }
+                "project_session.add_object_target" => Ok(
+                    json!({"open": true, "parent": 7, "parent_name": "Car", "at": [0.0, 0.0, 0.0]}),
+                ),
                 "project_session.add_object" if input["type"] == "camera" => {
                     Err(PluginError::invalid("a scene has one camera too many"))
                 }
@@ -380,7 +380,10 @@ mod tests {
                 "project_session.add_object",
             ]
         );
-        assert_eq!(sent[1].1, json!({"type": "point_light", "parent": 7}));
+        assert_eq!(
+            sent[1].1,
+            json!({"type": "point_light", "parent": 7, "at": [0.0, 0.0, 0.0]})
+        );
         mock::clear();
     }
 }

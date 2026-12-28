@@ -82,6 +82,8 @@ pub struct ProjectSession {
     add_request: Option<AddRequest>,
     /// Where the open Add Object window creates objects (None: closed).
     catalog_target: Option<AddRequest>,
+    /// What the Scene view looks at.
+    view_point: [f32; 3],
     delete_request: Option<DeleteRequest>,
     /// Revision of the last open or save; other revisions are unsaved.
     saved_revision: u64,
@@ -385,6 +387,7 @@ impl ProjectSession {
             selected_file: None,
             add_request: None,
             catalog_target: None,
+            view_point: [0.0; 3],
             delete_request: None,
             saved_revision: 0,
             open_request: None,
@@ -2379,7 +2382,37 @@ impl ProjectSession {
         self.catalog_target = target;
     }
 
+    /// Where the Scene view looks, for new objects of the Add Object window.
+    pub fn view_point(&self) -> [f32; 3] {
+        self.view_point
+    }
+
+    pub(crate) fn set_view_point(&mut self, point: glam::Vec3) {
+        if point.is_finite() {
+            // Neat numbers in the Inspector.
+            self.view_point = point.to_array().map(|v| (v * 1000.0).round() / 1000.0);
+        }
+    }
+
+    /// [`Self::add_object_at`] where such an object always is at first.
     pub fn add_object(&mut self, request: AddRequest, kind: ObjectType) -> Result<u32> {
+        self.add_object_at(request, kind, None)
+    }
+
+    /// Create an object and select it. `at` is a point of the world, above
+    /// which cameras and lamps are put; for a child it is a place in its
+    /// parent, taken as it is. Objects of the interface have their own places.
+    pub fn add_object_at(
+        &mut self,
+        request: AddRequest,
+        kind: ObjectType,
+        at: Option<[f32; 3]>,
+    ) -> Result<u32> {
+        if at.is_some_and(|at| !at.iter().all(|v| v.is_finite() && v.abs() <= 1e5)) {
+            return Err(Error(
+                "the place of an object is three numbers up to 100000".into(),
+            ));
+        }
         if request.generation != self.document_generation {
             return Err(Error("the project changed; reopen Add Object".into()));
         }
@@ -2490,6 +2523,14 @@ impl ProjectSession {
                 Some(path)
             }
         };
+        let interface =
+            matches!(kind, ObjectType::Canvas) || under_canvas(&candidate, request.parent);
+        if let Some(at) = at.filter(|_| !interface) {
+            transform.translation = match request.parent {
+                Some(_) => at,
+                None => std::array::from_fn(|axis| at[axis] + transform.translation[axis]),
+            };
+        }
         candidate.high_id = id;
         candidate.scene.nodes.push(Node {
             id,
@@ -3049,6 +3090,7 @@ impl ProjectSession {
             selected_file: None,
             add_request: None,
             catalog_target: None,
+            view_point: [0.0; 3],
             delete_request: None,
             saved_revision: revision,
             open_request: None,
@@ -4119,6 +4161,48 @@ mod tests {
         );
         assert!(session.add_object(request, ObjectType::Empty).is_err());
         assert_eq!(session.project().scene.nodes.len(), 2);
+    }
+
+    #[test]
+    fn new_objects_come_where_the_view_looks() {
+        use axiom_assets::builtin::Primitive;
+        let root = Temp::new();
+        let mut session = ProjectSession::new(&root.0).unwrap();
+        session.set_view_point(glam::Vec3::new(4.00004, 0.0, -2.0));
+        assert_eq!(session.view_point(), [4.0, 0.0, -2.0]);
+        session.set_view_point(glam::Vec3::NAN);
+        let at = Some(session.view_point());
+        let mut add = |parent: Option<u32>, kind: ObjectType, at: Option<[f32; 3]>| {
+            let generation = session.document_generation();
+            let id = session.add_object_at(AddRequest { parent, generation }, kind, at)?;
+            let nodes = &session.project().scene.nodes;
+            let node = nodes.iter().find(|node| node.id == id).unwrap();
+            Ok::<_, Error>((id, node.transform.translation))
+        };
+        let cube = ObjectType::Mesh(Primitive::Cube);
+        let lamp = ObjectType::Light(axiom_project::LightKind::Point);
+        let (parent, place) = add(None, cube, at).unwrap();
+        assert_eq!(place, [4.0, 0.0, -2.0]);
+        assert_eq!(add(None, lamp, at).unwrap().1, [4.0, 2.0, -2.0]);
+        assert_eq!(
+            add(None, ObjectType::Camera, at).unwrap().1,
+            [4.0, 2.0, 6.0]
+        );
+        // A child is in the middle of its parent, a lamp too.
+        assert_eq!(add(Some(parent), lamp, Some([0.0; 3])).unwrap().1, [0.0; 3]);
+        // Nobody said where: as it always was.
+        assert_eq!(add(None, cube, None).unwrap().1, [0.0; 3]);
+        assert_eq!(add(None, lamp, None).unwrap().1, [0.0, 2.0, 0.0]);
+        // The interface has places of its own.
+        let (canvas, place) = add(None, ObjectType::Canvas, at).unwrap();
+        assert_eq!(place, [0.0; 3]);
+        assert_eq!(
+            add(Some(canvas), ObjectType::Empty, at).unwrap().1,
+            [0.0; 3]
+        );
+        for wrong in [[f32::NAN, 0.0, 0.0], [0.0, 1e6, 0.0]] {
+            assert!(add(None, cube, Some(wrong)).is_err());
+        }
     }
 
     #[test]

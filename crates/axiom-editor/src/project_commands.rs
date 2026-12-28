@@ -2698,8 +2698,8 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
     )?;
     context.command(
         "add_object",
-        "Create an object and select it: type empty, camera, directional_light, point_light, spot_light, audio_source, particle_system, event_system (an EventSystem with its Standalone Input Module; one per scene), canvas (a screen Canvas with Rect Transform, Canvas Scaler and Graphic Raycaster, plus an EventSystem object when the scene has none), cube, sphere, cylinder, capsule, plane, quad or circle; optional parent id. Returns {id}.",
-        json!({"type":"object","properties":{"type":{"type":"string"},"parent":{"type":["integer","null"]}},"required":["type"],"additionalProperties":false}),
+        "Create an object and select it: type empty, camera, directional_light, point_light, spot_light, audio_source, particle_system, event_system (an EventSystem with its Standalone Input Module; one per scene), canvas (a screen Canvas with Rect Transform, Canvas Scaler and Graphic Raycaster, plus an EventSystem object when the scene has none), cube, sphere, cylinder, capsule, plane, quad or circle; optional parent id; optional at [x, y, z]: a point of the world (cameras and lamps are put above it), or for a child its place in the parent. Without at: the middle of the world. Returns {id}.",
+        json!({"type":"object","properties":{"type":{"type":"string"},"parent":{"type":["integer","null"]},"at":{"type":["array","null"],"items":{"type":"number"},"minItems":3,"maxItems":3}},"required":["type"],"additionalProperties":false}),
         json!({"type":"object","properties":{"id":{"type":"integer"}}}),
         |services, input| {
             #[derive(Deserialize)]
@@ -2709,8 +2709,10 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
                 kind: String,
                 #[serde(default)]
                 parent: Option<u32>,
+                #[serde(default)]
+                at: Option<[f32; 3]>,
             }
-            let AddObject { kind, parent } = parse(input)?;
+            let AddObject { kind, parent, at } = parse(input)?;
             let kind = crate::object_catalog::ObjectType::parse(&kind)
                 .ok_or_else(|| Error(format!("unknown object type {kind}")))?;
             let session = session_mut(services)?;
@@ -2718,7 +2720,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
                 parent,
                 generation: session.document_generation(),
             };
-            let id = session.add_object(request, kind)?;
+            let id = session.add_object_at(request, kind, at)?;
             Ok(json!({ "id": id }))
         },
     )?;
@@ -2902,7 +2904,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
     )?;
     context.read_command(
         "add_object_target",
-        "Add Object window context: {open, parent (id or null), parent_name, generation}. Create with add_object {type, parent}, then close with close_add_object.",
+        "Add Object window context: {open, parent (id or null), parent_name, at (where the Scene view looks, or the middle of the parent), generation}. Create with add_object {type, parent, at}, then close with close_add_object.",
         json!({"type":"object","additionalProperties":false}),
         json!({"type":"object"}),
         |services, _input| {
@@ -2922,6 +2924,10 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
                 "open": target.is_some(),
                 "parent": parent,
                 "parent_name": parent_name,
+                "at": match parent {
+                    Some(_) => [0.0; 3],
+                    None => session.view_point(),
+                },
                 "generation": session.document_generation(),
             }))
         },
