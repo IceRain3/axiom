@@ -8,8 +8,8 @@ use axiom_core::{Error, Result};
 use axiom_project::Project;
 use std::path::{Component, Path, PathBuf};
 
-const MAX_COPY_ENTRIES: usize = 2000;
-const MAX_COPY_DEPTH: usize = 16;
+pub(crate) const MAX_COPY_ENTRIES: usize = 2000;
+pub(crate) const MAX_COPY_DEPTH: usize = 16;
 const MAX_NAME: usize = 128;
 
 fn io(error: std::io::Error) -> Error {
@@ -79,14 +79,14 @@ pub(crate) fn resolve(root: &Path, relative: &str, allow_root: bool) -> Result<P
     Ok(canonical)
 }
 
-fn relative(root: &Path, path: &Path) -> String {
+pub(crate) fn relative(root: &Path, path: &Path) -> String {
     path.strip_prefix(root)
         .unwrap_or(path)
         .to_string_lossy()
         .replace('\\', "/")
 }
 
-fn join(parent: &str, name: &str) -> String {
+pub(crate) fn join(parent: &str, name: &str) -> String {
     if parent.is_empty() {
         name.to_owned()
     } else {
@@ -135,7 +135,7 @@ pub(crate) fn valid_name(name: &str) -> Result<&str> {
 }
 
 /// Split "name.ext" (and "name.axiom.json") for numbering copies.
-fn split_extension(name: &str) -> (&str, &str) {
+pub(crate) fn split_extension(name: &str) -> (&str, &str) {
     let lower = name.to_ascii_lowercase();
     if lower.ends_with(".axiom.json") && name.len() > ".axiom.json".len() {
         return name.split_at(name.len() - ".axiom.json".len());
@@ -147,7 +147,7 @@ fn split_extension(name: &str) -> (&str, &str) {
 }
 
 /// `name`, or `name 1`, `name 2`… that does not exist in `dir` yet.
-fn unique_name(dir: &Path, name: &str) -> Result<String> {
+pub(crate) fn unique_name(dir: &Path, name: &str) -> Result<String> {
     if std::fs::symlink_metadata(dir.join(name)).is_err() {
         return Ok(name.to_owned());
     }
@@ -172,7 +172,7 @@ fn target_name(dir: &Path, name: &str, unique: bool) -> Result<String> {
     Ok(name.to_owned())
 }
 
-fn folder(session: &ProjectSession, parent: &str) -> Result<PathBuf> {
+pub(crate) fn folder(session: &ProjectSession, parent: &str) -> Result<PathBuf> {
     let path = resolve(session.root(), parent, true)?;
     if !path.is_dir() {
         return Err(Error("not a folder".into()));
@@ -428,16 +428,21 @@ pub fn move_to(session: &mut ProjectSession, path: &str, folder: &str) -> Result
     relocate(session, path, folder, &name)
 }
 
-fn copy_dir(from: &Path, to: &Path, depth: usize, count: &mut usize) -> Result<()> {
+pub(crate) fn copy_dir(from: &Path, to: &Path, depth: usize, count: &mut usize) -> Result<()> {
     if depth > MAX_COPY_DEPTH {
-        return Err(Error("folder is too deep to duplicate".into()));
+        return Err(Error(format!(
+            "{}: folders within folders go deeper than {MAX_COPY_DEPTH}; copy an inner one by itself",
+            from.display()
+        )));
     }
     std::fs::create_dir(to).map_err(io)?;
     for entry in std::fs::read_dir(from).map_err(io)? {
         let entry = entry.map_err(io)?;
         *count += 1;
         if *count > MAX_COPY_ENTRIES {
-            return Err(Error("folder has too many files to duplicate".into()));
+            return Err(Error(format!(
+                "at most {MAX_COPY_ENTRIES} files are copied at once, there are more; copy them in parts"
+            )));
         }
         let kind = entry.file_type().map_err(io)?;
         let target = to.join(entry.file_name());

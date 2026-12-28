@@ -417,6 +417,7 @@ impl Browser {
             footer,
             renaming: self.renaming.clone(),
             accept: vec![FOLDERS.into()],
+            folder: (!self.searching()).then(|| self.dir.clone()),
         };
         let mut right = Vec::new();
         if self.searching() {
@@ -441,6 +442,7 @@ impl Browser {
                         MenuItem::new("Удалить", "delete", true),
                     ],
                     accept: vec![FILES.into()],
+                    folders: true,
                     ..Tree::default()
                 }),
                 Ui::column(right),
@@ -625,10 +627,10 @@ impl Browser {
             tree_action(&event.action, &event.value).filter(|(widget, _)| widget == FOLDERS)
         {
             return match action {
-                TreeAction::Select(Some(path)) => {
-                    self.navigate(path);
                 // It does not ask for double clicks.
                 TreeAction::Open(_) => Ok(()),
+                TreeAction::Select(Some(path)) => {
+                    self.navigate(path);
                     Ok(())
                 }
                 TreeAction::Select(None) => Ok(()),

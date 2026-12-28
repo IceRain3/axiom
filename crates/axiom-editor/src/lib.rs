@@ -13,6 +13,8 @@ pub mod branding;
 #[cfg(feature = "desktop")]
 pub(crate) mod control;
 #[cfg(feature = "desktop")]
+pub(crate) mod file_drops;
+#[cfg(feature = "desktop")]
 pub(crate) mod gizmo;
 #[cfg(feature = "desktop")]
 pub mod i18n;

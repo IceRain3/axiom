@@ -82,6 +82,8 @@ pub struct ProjectSession {
     add_request: Option<AddRequest>,
     /// Where the open Add Object window creates objects (None: closed).
     catalog_target: Option<AddRequest>,
+    /// Files that are being copied into the project.
+    pub(crate) bringing: Option<crate::authoring::bring::Bringing>,
     /// What the Scene view looks at, and the object it was asked to show.
     view_point: [f32; 3],
     frame_request: Option<u32>,
@@ -388,6 +390,7 @@ impl ProjectSession {
             selected_file: None,
             add_request: None,
             catalog_target: None,
+            bringing: None,
             view_point: [0.0; 3],
             frame_request: None,
             delete_request: None,
@@ -3105,6 +3108,7 @@ impl ProjectSession {
             selected_file: None,
             add_request: None,
             catalog_target: None,
+            bringing: None,
             view_point: [0.0; 3],
             frame_request: None,
             delete_request: None,

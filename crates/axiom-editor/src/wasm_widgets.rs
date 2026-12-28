@@ -2,6 +2,8 @@
 //! or rich interaction: the asset browser, file icons and image previews,
 //! trees, split panes and breadcrumbs. Plugins describe the model; every
 //! interaction becomes an event for `ui_event` (see `axiom_plugin_sdk::ui`).
+use crate::authoring::bring::Place;
+use crate::file_drops;
 use crate::i18n::t;
 use crate::wasm_panels::PanelKey;
 use axiom_plugin_sdk::ui::Ui;
@@ -4225,6 +4227,9 @@ fn tree_rows(
             Color32::TRANSPARENT
         };
         ui.painter().rect_filled(rect, 0.0, fill);
+        if tree.folders {
+            file_drops::offer(ui, rect, || Place::Folder(row.id.clone()));
+        }
         if hovered_drop {
             ui.painter().rect_stroke(
                 rect,
@@ -4679,6 +4684,10 @@ pub(crate) fn assets(ui: &mut egui::Ui, assets: &Assets, key: &PanelKey, events:
         .show(ui, |ui| {
             ui.set_min_height(height);
             let background = ui.interact(ui.max_rect(), id.with("background"), Sense::click());
+            let area = ui.max_rect().intersect(ui.clip_rect());
+            if let Some(folder) = &assets.folder {
+                file_drops::offer(ui, area, || Place::Folder(folder.clone()));
+            }
             if items.is_empty() && !assets.empty.is_empty() {
                 ui.add_space(12.0);
                 ui.vertical_centered(|ui| ui.weak(t(&assets.empty)));
@@ -4715,6 +4724,10 @@ pub(crate) fn assets(ui: &mut egui::Ui, assets: &Assets, key: &PanelKey, events:
                                 ui.visuals().selection.stroke,
                                 egui::StrokeKind::Inside,
                             );
+                        }
+                        if item.folder && assets.folder.is_some() {
+                            let place = || Place::Folder(item.id.clone());
+                            file_drops::offer(ui, shown.response.rect, place);
                         }
                         let response = &mut shown.response;
                         if response.clicked() || response.secondary_clicked() {

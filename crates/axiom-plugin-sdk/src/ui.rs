@@ -361,6 +361,11 @@ pub struct Assets {
     /// Start inline rename of this item (e.g. right after creating it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub renaming: Option<String>,
+    /// The project folder shown here: files dropped from outside of the
+    /// editor are copied into it, or into the folder item under the pointer
+    /// (its id is its path). The editor does that itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
     /// Widget ids of this plugin (or [`ASSET`]) whose items may be dropped
     /// onto folder items.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1051,6 +1056,10 @@ pub struct Tree {
     /// Shown instead of rows when there are none (e.g. «Ничего не найдено»).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub empty: String,
+    /// The rows are folders of the project, by path: files dropped on one
+    /// from outside of the editor are copied into it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub folders: bool,
     /// A double click on a row sends `open`. Without it, it folds and
     /// unfolds the row like its arrow.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

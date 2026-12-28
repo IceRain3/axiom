@@ -30,6 +30,15 @@ A new object comes where the scene's camera looks, a child in the middle of its 
 
 The arrow folds a branch of the Hierarchy. Elements of the interface live on the screen, not in the scene, so a double click only selects them.
 
+## Files from the file manager
+
+Drag files or folders from the Explorer straight onto the editor's window. The place they will go to lights up.
+
+- **The Project window**: files are copied into the folder under the pointer, or beside the folders into the open one.
+- **The scene**: a model is copied into `Models/`, imported and put under the pointer. All models of a folder are placed, up to 32 at once.
+
+The sources are not changed, and nothing in the project is overwritten: a name that is taken gets a number. A `.gltf` model takes its `.bin` and pictures along, an `.obj` its `.mtl` and pictures. When they are not beside the model, the Console has a warning with their names. Up to 2000 files and 16 folders within folders are copied at once.
+
 ## Language
 
 **File › Settings › General › Language**: Russian or English. It changes at once and is remembered, like the theme and the zoom.

@@ -236,6 +236,7 @@ impl Hierarchy {
             }),
             // Scripts dragged from the Project browser attach to objects.
             accept: vec![axiom_plugin_sdk::ui::ASSET.into()],
+            ..Tree::default()
         })];
         Ui::column(children)
     }

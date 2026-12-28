@@ -2738,6 +2738,38 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
         },
     )?;
     context.command(
+        "bring_files",
+        "Copy files and folders from outside of the project, as when they are dropped on the window: into folder (a folder of the project), or models into Models/ and, imported, to the point at [x, y, z] of the scene. Nothing is overwritten; files a .gltf or an .obj needs come along. The work goes on in the background, the Console tells its end. Control channel only.",
+        json!({"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"minItems":1},"folder":{"type":"string"},"at":{"type":"array","items":{"type":"number"},"minItems":3,"maxItems":3}},"required":["paths"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            use crate::authoring::bring::{start, Place};
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Bring {
+                paths: Vec<std::path::PathBuf>,
+                #[serde(default)]
+                folder: Option<String>,
+                #[serde(default)]
+                at: Option<[f32; 3]>,
+            }
+            let Bring { paths, folder, at } = parse(input)?;
+            let session = session_mut(services)?;
+            if !session.hears_control() {
+                return Err(Error(
+                    "only the editor's control channel (--control-stdio) can do this".into(),
+                ));
+            }
+            let place = match (folder, at) {
+                (Some(folder), None) => Place::Folder(folder),
+                (None, Some(at)) if at.iter().all(|v| v.is_finite()) => Place::Scene(at),
+                _ => return Err(Error("name a folder or a point of the scene (at)".into())),
+            };
+            start(session, paths, place)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
         "set_collider",
         "Add or replace an object's collider; spec is {node, half_extents, shape, collision, dynamic, physics?: {mass, gravity_scale, damping, friction, bounciness, rotate, trigger}}.",
         json!({"type":"object","properties":{"id":{"type":"integer"},"spec":{"type":"object"}},"required":["id","spec"],"additionalProperties":false}),

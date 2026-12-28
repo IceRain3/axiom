@@ -9,7 +9,7 @@ repository.workspace = true
 
 [features]
 default = []
-desktop = ["dep:axiom-game", "dep:axiom-assets", "dep:axiom-render", "dep:egui", "dep:egui-wgpu", "dep:egui-winit", "dep:wgpu", "dep:winit", "dep:pollster", "dep:serde", "dep:serde_json", "dep:axiom-animation", "dep:axiom-project", "dep:rfd", "dep:egui_dock", "dep:image", "dep:winresource", "dep:axiom-dock-icon", "dep:axiom-wasm", "dep:axiom-plugin-sdk", "dep:axiom-audio", "dep:reqwest", "dep:url", "axiom-game/device-audio", "axiom-game/gamepad", "axiom-game/render", "axiom-project/audio", "axiom-assets/fbx-import"]
+desktop = ["dep:axiom-game", "dep:axiom-assets", "dep:axiom-render", "dep:egui", "dep:egui-wgpu", "dep:egui-winit", "dep:wgpu", "dep:winit", "dep:pollster", "dep:serde", "dep:serde_json", "dep:axiom-animation", "dep:axiom-project", "dep:rfd", "dep:egui_dock", "dep:image", "dep:winresource", "dep:axiom-dock-icon", "dep:axiom-wasm", "dep:axiom-plugin-sdk", "dep:axiom-audio", "dep:reqwest", "dep:url", "dep:winsafe", "axiom-game/device-audio", "axiom-game/gamepad", "axiom-game/render", "axiom-project/audio", "axiom-assets/fbx-import"]
 
 [dependencies]
 reqwest = { version = "0.12.28", default-features = false, features = ["blocking", "json", "rustls-tls"], optional = true }
@@ -38,6 +38,10 @@ axiom-dock-icon = { workspace = true, optional = true }
 axiom-wasm = { workspace = true, optional = true }
 axiom-plugin-sdk = { workspace = true, optional = true }
 axiom-audio = { workspace = true, features = ["output"], optional = true }
+
+[target.'cfg(windows)'.dependencies]
+# Where the cursor is while files are dragged from the Explorer.
+winsafe = { version = "=0.0.29", features = ["user"], optional = true }
 
 [build-dependencies]
 # Icons from Logo.png (build.rs).

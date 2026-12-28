@@ -558,6 +558,16 @@ struct EditAnimation {
     clock: Instant,
 }
 
+/// The line of sight through the pointer.
+fn pointer_ray(ctx: &egui::Context, rect: egui::Rect, vp: Mat4) -> Option<Ray> {
+    let point = ctx.input(|input| input.pointer.latest_pos())?;
+    let uv = Vec2::new(
+        (point.x - rect.min.x) / rect.width(),
+        (point.y - rect.min.y) / rect.height(),
+    );
+    Ray::from_viewport(vp, uv)
+}
+
 /// The sphere around some objects and all under them: around their meshes,
 /// else around their icons and colliders, else around their places. None for
 /// objects of the interface, which are not in the scene.
@@ -3064,16 +3074,7 @@ impl Viewport {
         let Some(path) = payload.asset.clone() else {
             return;
         };
-        let ray = response
-            .ctx
-            .input(|input| input.pointer.latest_pos())
-            .and_then(|point| {
-                let uv = Vec2::new(
-                    (point.x - rect.min.x) / rect.width(),
-                    (point.y - rect.min.y) / rect.height(),
-                );
-                Ray::from_viewport(vp, uv)
-            });
+        let ray = pointer_ray(&response.ctx, rect, vp);
         let target = ray.and_then(|ray| ray.pick(self.objects.iter().copied()));
         let lower = path.to_ascii_lowercase();
         let result = if lower.ends_with(".aprefab") || crate::authoring::models::is_model(&path) {
@@ -3314,6 +3315,10 @@ impl SceneView for Viewport {
         if !playing {
             self.accept_drop(&response, rect, vp, session);
         }
+        crate::file_drops::offer(ui, rect, || {
+            let at = self.place_under(pointer_ray(ui.ctx(), rect, vp), session);
+            crate::authoring::bring::Place::Scene(at.to_array())
+        });
         if let (true, Some(bone)) = (primary, bone) {
             let more = ui.input(|input| input.modifiers.ctrl || input.modifiers.command);
             let mode = if more {

@@ -89,7 +89,7 @@ fn uri_bytes(root: &Path, uri: &str, limit: u64) -> Result<Vec<u8>> {
     import::read(&import::resolve(root, Path::new(&decoded))?, limit)
 }
 
-fn percent_decode(uri: &str) -> Result<String> {
+pub(crate) fn percent_decode(uri: &str) -> Result<String> {
     let bytes = uri.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut index = 0;

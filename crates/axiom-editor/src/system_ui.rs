@@ -289,6 +289,13 @@ impl Menu {
         if session.poll_build().is_none() && session.is_building() {
             ctx.request_repaint_after(Duration::from_millis(200));
         }
+        // Files from outside are copied in the background too.
+        if crate::authoring::bring::poll(session) {
+            ctx.request_repaint();
+        } else if session.bringing.is_some() {
+            self.status = t("Файлы копируются в проект…");
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
         if !self.system_dialog {
             self.history_shortcuts(ctx, session);
             self.editor_shortcuts(ctx, session, canvas, panels);
@@ -1234,6 +1241,9 @@ struct NativeUiWindow {
     window: Arc<Window>,
     repaint: Option<Instant>,
     cursor: Option<PhysicalPosition<f64>>,
+    /// Files are dragged over the window, and those that were dropped on it.
+    files_over: bool,
+    files_dropped: Vec<PathBuf>,
     turn: FrameTurn,
     /// When the panels are to be asked again, whatever the frames drawn
     /// until then want.
@@ -1322,6 +1332,8 @@ impl NativeUiWindow {
             window,
             repaint: None,
             cursor: None,
+            files_over: false,
+            files_dropped: Vec::new(),
             turn: FrameTurn::wanted(),
             panels_due: None,
         })
@@ -1349,11 +1361,17 @@ impl NativeUiWindow {
         mut scene: Option<&mut Box<dyn SceneView>>,
         mut ui: impl FnMut(&egui::Context, &mut Canvas<'_>),
     ) -> Result<()> {
-        let window = &self.window;
-        if window.inner_size().width == 0 || window.inner_size().height == 0 {
+        if self.window.inner_size().width == 0 || self.window.inner_size().height == 0 {
             self.repaint = None;
             return Ok(());
         }
+        if self.files_over {
+            self.follow_files();
+        }
+        if self.files_over || !self.files_dropped.is_empty() {
+            let _ = crate::file_drops::take_place(&self.context);
+        }
+        let window = &self.window;
         let input = &mut self.input;
         let painter = &mut self.painter;
         let surface = &mut self.surface;
@@ -1445,10 +1463,50 @@ impl NativeUiWindow {
         } else {
             Some(Instant::now() + Duration::from_millis(32))
         };
+        if self.files_over {
+            // Nothing else tells that they are moved.
+            self.schedule_repaint(Instant::now() + Duration::from_millis(30));
+        }
         match view_error {
             Some(error) => Err(error),
             None => Ok(()),
         }
+    }
+
+    /// Let the widgets know where the cursor is while files are dragged.
+    fn follow_files(&mut self) {
+        if let Some(at) = crate::file_drops::cursor(&self.window) {
+            self.cursor = Some(at);
+        }
+        if let Some(point) = self.cursor_point() {
+            let events = &mut self.input.egui_input_mut().events;
+            events.push(egui::Event::PointerMoved(point));
+        }
+    }
+
+    /// Take files dropped on the window into the project, after the frame
+    /// that found out what they were dropped on.
+    fn bring_files(&mut self, session: &mut ProjectSession) {
+        if self.files_dropped.is_empty() {
+            return;
+        }
+        let files = std::mem::take(&mut self.files_dropped);
+        let started = match crate::file_drops::take_place(&self.context) {
+            Some(place) => crate::authoring::bring::start(session, files, place),
+            None => Err(Error(
+                "drop files on the Project window or models into the scene".into(),
+            )),
+        };
+        if let Err(error) = started {
+            session.log(
+                crate::shell::LogLevel::Warning,
+                "files",
+                error.0,
+                None,
+                None,
+            );
+        }
+        self.want();
     }
 
     fn cursor_point(&self) -> Option<egui::Pos2> {
@@ -1460,6 +1518,16 @@ impl NativeUiWindow {
     fn process_event(&mut self, event: &WindowEvent) {
         if let WindowEvent::CursorMoved { position, .. } = event {
             self.cursor = Some(*position);
+        }
+        match event {
+            WindowEvent::HoveredFile(_) => self.files_over = true,
+            WindowEvent::HoveredFileCancelled => self.files_over = false,
+            WindowEvent::DroppedFile(path) => {
+                self.files_over = false;
+                self.files_dropped.push(path.clone());
+                self.follow_files();
+            }
+            _ => {}
         }
         crate::system_scene::PhysicalKeys::note(&self.context, event);
         let response = self.input.on_window_event(&self.window, event);
@@ -2241,6 +2309,7 @@ impl Desktop<'_> {
                         panels.tool_ui(tab, ui, session, canvas);
                     });
             })?;
+            window.bring_files(session);
             let point = drop_at.and_then(|point| desktop_point(window, point));
             if let Some(point) =
                 point.and_then(|point| local_point(self.main_window.as_ref()?, point))
@@ -2468,6 +2537,7 @@ impl Desktop<'_> {
             window.draw(self.scene.as_mut(), |ctx, canvas| {
                 ui.ui(ctx, session, canvas, panels)
             })?;
+            window.bring_files(session);
             if let Some(mode) = ui.pending_dialog.take() {
                 let _ = self.proxy.send_event(UiEvent::ProjectDialog(mode));
             }

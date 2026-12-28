@@ -78,11 +78,43 @@ fn import_keeping(
     path: &str,
     before: Option<Avatar>,
 ) -> Result<Value> {
+    let root = session.root().to_path_buf();
+    let imported = convert(&root, path, before);
+    session.files_changed();
+    Ok(imported?.tell(session))
+}
+
+/// A model that was converted, with what there is to say about it.
+pub(crate) struct Imported {
+    pub path: String,
+    pub prefab: String,
+    pub report: Value,
+    pub warnings: Vec<String>,
+}
+
+impl Imported {
+    /// What the import left out goes to the Console.
+    pub fn tell(self, session: &mut ProjectSession) -> Value {
+        for warning in self.warnings {
+            session.log(
+                crate::shell::LogLevel::Warning,
+                "import",
+                warning,
+                Some(self.path.clone()),
+                None,
+            );
+        }
+        self.report
+    }
+}
+
+/// Convert a model of the asset root and write its folder and prefab. It
+/// needs no session, so that large ones are converted off the frame.
+pub(crate) fn convert(root: &Path, path: &str, before: Option<Avatar>) -> Result<Imported> {
     if !is_model(path) {
         return Err(Error(format!("{path} is not a .gltf, .glb or .fbx model")));
     }
-    let root = session.root().to_path_buf();
-    let source = crate::authoring::files::resolve(&root, path, false)?;
+    let source = crate::authoring::files::resolve(root, path, false)?;
     let prefab = prefab_path(path).ok_or_else(|| Error("bad model path".into()))?;
     if root.join(&prefab).exists() {
         return Err(Error(format!(
@@ -101,36 +133,32 @@ fn import_keeping(
         axiom_assets::gltf_import::convert(&source)?
     };
     package.write_new(&root.join(&folder))?;
-    let result = finish(session, &folder, &prefab, path, before.as_ref());
+    let result = finish(root, &folder, &prefab, path, before.as_ref());
     if result.is_err() {
         let _ = std::fs::remove_dir_all(root.join(&folder));
         let _ = std::fs::remove_file(root.join(&prefab));
     }
-    session.files_changed();
     let (nodes, meshes) = result?;
-    // What the static import left out goes to the Console.
     let left_out = package.report.warnings.iter();
     let left_out = left_out.map(|warning| format!("{path}: {warning}"));
-    for warning in left_out.chain(heavy_skin(path, package.report.skinned_vertices)) {
-        session.log(
-            crate::shell::LogLevel::Warning,
-            "import",
-            warning,
-            Some(path.to_owned()),
-            None,
-        );
-    }
-    Ok(json!({
-        "prefab": prefab,
-        "folder": folder,
-        "nodes": nodes,
-        "meshes": meshes,
-        "triangles": package.report.triangles,
-        "skins": package.report.skins,
-        "skinned_vertices": package.report.skinned_vertices,
-        "animations": package.report.animations,
-        "warnings": package.report.warnings,
-    }))
+    Ok(Imported {
+        path: path.to_owned(),
+        warnings: left_out
+            .chain(heavy_skin(path, package.report.skinned_vertices))
+            .collect(),
+        report: json!({
+            "prefab": prefab,
+            "folder": folder,
+            "nodes": nodes,
+            "meshes": meshes,
+            "triangles": package.report.triangles,
+            "skins": package.report.skins,
+            "skinned_vertices": package.report.skinned_vertices,
+            "animations": package.report.animations,
+            "warnings": package.report.warnings,
+        }),
+        prefab,
+    })
 }
 
 /// Vertices of a character ten of which move in about 7 ms.
@@ -147,13 +175,12 @@ fn heavy_skin(path: &str, vertices: usize) -> Option<String> {
 
 /// Point the package at its folder and save the prefab.
 fn finish(
-    session: &ProjectSession,
+    root: &Path,
     folder: &str,
     prefab: &str,
     source: &str,
     before: Option<&Avatar>,
 ) -> Result<(usize, usize)> {
-    let root = session.root();
     let directory = root.join(folder);
     let prefixed = |file: &str| format!("{folder}/{file}");
     // Manifests name their mesh and textures relative to the asset root.

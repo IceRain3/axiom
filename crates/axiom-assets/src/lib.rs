@@ -9,6 +9,8 @@ mod picture;
 pub mod surfaces;
 pub mod video;
 
+#[cfg(feature = "gltf-import")]
+pub mod companions;
 #[cfg(feature = "fbx-import")]
 pub mod fbx_import;
 #[cfg(feature = "gltf-import")]
