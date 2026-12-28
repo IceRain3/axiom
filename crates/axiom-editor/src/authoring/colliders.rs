@@ -169,12 +169,13 @@ pub(crate) fn rigidbody_spec(session: &ProjectSession, id: u32) -> Result<BodySp
     let spec = match session.project().collider(id) {
         Some(spec) => BodySpec {
             dynamic: true,
+            physics: spec.physics.with_rigidbody(),
             ..spec.clone()
         },
         None => {
             let mut spec = BodySpec {
                 collider: Default::default(),
-                physics: axiom_game::BodyPhysics::fresh(),
+                physics: axiom_game::BodyPhysics::fresh().with_rigidbody(),
                 node: id,
                 half_extents: [0.5; 3],
                 shape: ColliderShape::Box,
@@ -217,6 +218,7 @@ pub(crate) fn remove_rigidbody(session: &mut ProjectSession, id: u32) -> Result<
             gravity_scale: defaults.gravity_scale,
             damping: defaults.damping,
             rotate: defaults.rotate,
+            angular_damping: defaults.angular_damping,
             ..spec.physics
         },
         ..spec.clone()

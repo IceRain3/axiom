@@ -242,10 +242,10 @@ fn edit(event: &UiEvent, field: &str, id: u64) -> PluginResult<()> {
             settings["mass"] = json!(1.0);
             settings["gravity_scale"] = json!(1.0);
             settings["damping"] = json!(0.0);
-            settings["rotate"] = json!(false);
+            settings["rotate"] = json!(true);
             settings["kinematic"] = json!(false);
             settings["locks"] = json!(0);
-            settings["angular_damping"] = json!(0.0);
+            settings["angular_damping"] = json!(0.05);
             settings["continuous"] = json!(false);
         }
         _ => {

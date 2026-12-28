@@ -5077,6 +5077,8 @@ mod tests {
         crate::authoring::colliders::add_rigidbody(&mut session, cube).unwrap();
         let spec = session.project().collider(cube).unwrap().clone();
         assert!(spec.dynamic, "a fitted box collider comes with it");
+        assert!(spec.physics.rotate && spec.physics.angular_damping == 0.05);
+        assert_eq!(spec.physics.friction_combine, axiom_game::Combine::Average);
         assert!(crate::authoring::colliders::add_rigidbody(&mut session, cube).is_err());
         let mut edited = spec.clone();
         edited.physics.mass = 5.0;
@@ -5093,6 +5095,7 @@ mod tests {
         let kept = session.project().collider(cube).unwrap();
         assert!(!kept.dynamic);
         assert_eq!(kept.physics.mass, 1.0);
+        assert!(!kept.physics.rotate && kept.physics.angular_damping == 0.0);
         assert!(kept.physics.trigger && kept.physics.bounciness == 0.5);
         session.undo().unwrap();
         assert!(session.project().collider(cube).unwrap().dynamic);

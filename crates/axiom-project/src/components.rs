@@ -469,7 +469,14 @@ impl Project {
         match all {
             Some(all) => {
                 let kept = spec.physics;
-                spec.physics = read(all)?;
+                spec.physics = if spec.dynamic {
+                    read(all)?
+                } else {
+                    // A new one: what is not given is as in Add Component.
+                    let new = json_of(Some(&kept.with_rigidbody()));
+                    let given = all.as_object().cloned().unwrap_or_default();
+                    read(merged(new, &given))?
+                };
                 (spec.physics.friction, spec.physics.bounciness) = (kept.friction, kept.bounciness);
                 spec.physics.friction_combine = kept.friction_combine;
                 spec.physics.bounce_combine = kept.bounce_combine;

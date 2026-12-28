@@ -190,6 +190,15 @@ impl BodyPhysics {
         }
     }
 
+    /// With a Rigidbody added now: it turns, and slowly stops turning.
+    pub fn with_rigidbody(self) -> Self {
+        Self {
+            rotate: true,
+            angular_damping: 0.05,
+            ..self
+        }
+    }
+
     pub fn is_default(&self) -> bool {
         *self == Self::default()
     }

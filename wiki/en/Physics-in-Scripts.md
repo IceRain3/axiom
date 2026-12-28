@@ -29,7 +29,7 @@ fn update(ctx) {
 | `ctx.add_torque(f)` | spin it |
 | `other.add_explosion(force, center, radius)` | push away from the centre, weaker further off |
 
-A body turns only if **Rotation** is on (or `ctx.freeze_rotation = false`).
+A body turns only if **Rotation** is on (or `ctx.freeze_rotation = false`). It is on for new bodies. Turn it off for a hero that walks by velocity, or set `ctx.freeze_rotation = true`, or he will fall over.
 
 ## Properties of a body
 

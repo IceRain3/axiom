@@ -883,6 +883,12 @@ fn a_rigidbody_without_a_collider_falls_through() {
                 }
                 if name == "Taken" { one.remove_component("Box Collider"); }
                 ctx.save("mass" + name, one.mass);
+                let set = one.component_settings("Rigidbody");
+                ctx.save("turns" + name, [set.rotate, set.angular_damping]);
+                if name == "Seen" {
+                    one.set_component("Rigidbody", #{ rotate: false });
+                    ctx.save("still", one.component_settings("Rigidbody").rotate);
+                }
             }
             ctx.after(1.5, "over");
         }
@@ -894,6 +900,7 @@ fn a_rigidbody_without_a_collider_falls_through() {
         }"#,
     );
     let seen = until(&mut game, "over", json!(true));
+    assert_eq!(seen["still"], json!(false));
     for (name, stands) in [
         ("Alone", false),
         ("Seen", true),
@@ -904,5 +911,8 @@ fn a_rigidbody_without_a_collider_falls_through() {
         assert_eq!((height - 1.0).abs() < 0.03, stands, "{name}: {seen:?}");
         assert_eq!(height < -3.0, !stands, "{name}: {seen:?}");
         assert_eq!(seen[&format!("mass{name}")], json!(3.0));
+        let turns = &seen[&format!("turns{name}")];
+        assert_eq!(turns[0], json!(true));
+        assert!((turns[1].as_f64().unwrap() - 0.05).abs() < 1e-6, "{turns}");
     }
 }
