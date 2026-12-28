@@ -715,7 +715,7 @@
  "Неподвижен": "Immovable",
  "Неподвижное": "Fixed",
  "Непрерывно": "Continuous",
- "Нужно только шарам: коробки и капсулы и так не пролетают сквозь неподвижные коробки.": "Only spheres need it: boxes and capsules never pass through fixed boxes.",
+ "Быстрое тело останавливает всё, что на пути: стены из мешей и подвижные тела тоже. Включайте пулям и мячам: остальным хватает обычной проверки, она дешевле.": "A fast body is stopped by whatever is on its way: walls of meshes and moving bodies too. Turn it on for bullets and balls: the usual check is enough for the rest and costs less.",
  "Непрозрачность": "Opacity",
  "Несохранённые изменения": "Unsaved changes",
  "Нет": "None",

@@ -131,9 +131,9 @@ fn section(object: &Value) -> Ui {
             ))],
         ));
     }
-    if settings["continuous"] == true && collider["shape"].as_str() != Some("sphere") {
+    if settings["continuous"] == true {
         rows.push(Ui::hint(
-            "Нужно только шарам: коробки и капсулы и так не пролетают сквозь неподвижные коробки.",
+            "Быстрое тело останавливает всё, что на пути: стены из мешей и подвижные тела тоже. Включайте пулям и мячам: остальным хватает обычной проверки, она дешевле.",
         ));
     }
     if collider["shape"].as_str() == Some("none") {

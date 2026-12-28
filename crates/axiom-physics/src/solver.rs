@@ -210,10 +210,34 @@ pub(crate) fn step_full(
         Lock::tell(&locks, joints, dt);
     }
     let mut near = Vec::new();
+    // How much of their way the bodies go that look ahead: found for all of
+    // them before anybody moves.
+    let ahead: Vec<(usize, f32)> = dynamic
+        .iter()
+        .filter(|at| bodies[**at].ccd)
+        .map(|at| {
+            (
+                *at,
+                way_free(*at, (bodies, index), (&links, &ignored), shapes, dt),
+            )
+        })
+        .collect();
     for &at in &dynamic {
         let mut body = bodies[at];
         if body.ccd {
-            sweep_body(&mut body, (bodies, index), &mut near, dt);
+            let free = ahead.iter().find(|(own, _)| *own == at);
+            let free = free.map_or(1.0, |(_, free)| *free);
+            let way = Vec3::from_array(body.velocity) * dt;
+            if body.shape == ColliderShape::Sphere {
+                sweep_body(&mut body, (bodies, index), &mut near, dt * free);
+            } else {
+                body.position = (Vec3::from_array(body.position) + way * free).to_array();
+            }
+            if free < 1.0 {
+                // A little into it: the contact takes the speed.
+                let inside = way.normalize_or_zero() * (core_radius(&body) * 0.05);
+                body.position = (Vec3::from_array(body.position) + inside).to_array();
+            }
         } else if leaps(&body, dt) {
             leap(&mut body, (bodies, index), &mut near, dt);
         } else {
@@ -1731,6 +1755,92 @@ impl Apart {
         move_apart(a, b, self.normal * way_out(depth), mass);
         true
     }
+}
+
+/// The part of its way in this step a body goes before something stops it:
+/// anything but, for balls, the fixed boxes, which they bounce off exactly
+/// ([`sweep_body`]). Every collider of the body looks with a ball a little
+/// smaller than fits into it, in steps no wall is thin enough for.
+fn way_free(
+    own: usize,
+    (bodies, index): (&[Body3d], &BodyIndex),
+    (links, ignored): (&Links, &[(usize, usize)]),
+    shapes: &Shapes,
+    dt: f32,
+) -> f32 {
+    const MOST_STEPS: f32 = 512.0;
+    let velocity = Vec3::from_array(bodies[own].velocity);
+    let parts = links.bodies().filter(|part| links.owner(*part) == own);
+    let mut free = 1.0f32;
+    let mut near = Vec::new();
+    for at in parts.chain([own]) {
+        let collider = &bodies[at];
+        let core = core_radius(collider);
+        if collider.shape == ColliderShape::None
+            || collider.trigger
+            || velocity.length() * dt < core * 0.5
+        {
+            continue;
+        }
+        let start = Vec3::from_array(collider.position);
+        let way = velocity * dt;
+        let from = Bounds::around(start, Vec3::splat(core));
+        let to = Bounds::around(start + way, Vec3::splat(core));
+        index.near(&from.union(to).grown(0.05), &mut near);
+        for &other in &near {
+            let obstacle = &bodies[other];
+            let owner = links.owner(other);
+            let fixed = bodies[owner].inverse_mass == 0.0;
+            let swept = collider.shape == ColliderShape::Sphere && at == own;
+            if owner == own
+                || obstacle.trigger
+                || !collider.collision.allows(obstacle.collision)
+                || (swept && fixed && obstacle.shape == ColliderShape::Box)
+                || ignored
+                    .binary_search(&(own.min(owner), own.max(owner)))
+                    .is_ok()
+            {
+                continue;
+            }
+            // Seen from the obstacle.
+            let way = (velocity - Vec3::from_array(bodies[owner].velocity)) * dt;
+            let touches = |radius: f32, time: f32| {
+                let mut ball = Body3d::dynamic_sphere([0.0; 3], radius);
+                ball.position = (start + way * time).to_array();
+                memory::meet(&ball, obstacle, shapes, 0.0)
+            };
+            // One already a little inside is held by a smaller middle.
+            let radius = [0.8, 0.4].map(|part| core * part);
+            let Some(radius) = radius.into_iter().find(|radius| !touches(*radius, 0.0)) else {
+                continue;
+            };
+            let steps = (way.length() / radius).ceil().clamp(1.0, MOST_STEPS);
+            let mut before = 0.0;
+            for step in 1..=steps as usize {
+                let time = step as f32 / steps;
+                if before >= free {
+                    break;
+                }
+                if touches(radius, time) {
+                    let (mut low, mut high) = (before, time);
+                    for _ in 0..12 {
+                        let middle = (low + high) * 0.5;
+                        if touches(radius, middle) {
+                            high = middle;
+                        } else {
+                            low = middle;
+                        }
+                    }
+                    // Where the collider itself touches, not its middle.
+                    let back = (core - radius) / way.length();
+                    free = free.min((low - back).max(0.0));
+                    break;
+                }
+                before = time;
+            }
+        }
+    }
+    free
 }
 
 /// Whether a body moves so far in a step that it could be past a wall

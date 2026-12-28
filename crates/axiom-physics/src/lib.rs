@@ -194,7 +194,7 @@ pub struct Body3d {
     pub shape: ColliderShape,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub angular: Option<AngularMotion>,
-    /// Opt-in sweep against static boxes (dynamic spheres only).
+    /// Opt-in: it is stopped by whatever is on its way within a step.
     #[serde(default, skip_serializing_if = "is_false")]
     pub ccd: bool,
     #[serde(default, skip_serializing_if = "CollisionFilter::is_default")]
@@ -505,8 +505,8 @@ impl Body3d {
         }
         // A kinematic one keeps it for when it is free again.
         let moves = self.inverse_mass > 0.0 || self.kinematic;
-        if self.ccd && (self.shape != ColliderShape::Sphere || !moves) {
-            return Err(Error("CCD requires a dynamic sphere".into()));
+        if self.ccd && !moves {
+            return Err(Error("CCD requires a dynamic body".into()));
         }
         if let Some(angular) = self.angular {
             if self.inverse_mass == 0.0
@@ -603,7 +603,7 @@ impl Body3d {
                 "half_extents": vector(0.005, 500.0),
                 "shape": {"type": "string", "enum": ["box", "sphere", "capsule", "mesh", "terrain", "convex", "none"], "default": "box", "description": "Sphere requires all half_extents equal to its radius; a capsule has radius X = Z and half height Y >= radius along local Y; mesh and terrain are static and name their triangles' entity in mesh; convex is the hull of such, and moves; none touches nothing."},
                 "angular": {"anyOf": [{"type":"null"}, {"type":"object", "additionalProperties":false, "required":["orientation","velocity"], "properties":{"orientation":{"type":"array","minItems":4,"maxItems":4,"items":{"type":"number","minimum":-1.001,"maximum":1.001}}, "velocity":vector(-MAX_ANGULAR_SPEED, MAX_ANGULAR_SPEED)}}], "description":"Optional rotation for dynamic spheres/boxes and fixed orientation for static boxes; quaternion XYZW must be unit length."},
-                "ccd": {"type":"boolean","default":false,"description":"Sweep dynamic spheres against static boxes."},
+                "ccd": {"type":"boolean","default":false,"description":"Look for what is on the way of a fast body within a step."},
                 "collision": CollisionFilter::schema(),
                 "inverse_mass": {"type": "number", "minimum": 0, "maximum": 1000},
                 "restitution": {"type": "number", "minimum": 0, "maximum": 1},
@@ -1016,7 +1016,7 @@ mod tests {
         assert_eq!(serde_json::to_value(sphere).unwrap()["ccd"], true);
         let mut invalid = sphere;
         invalid.shape = ColliderShape::Box;
-        assert!(invalid.validate().is_err());
+        assert!(invalid.validate().is_ok());
         invalid = sphere;
         invalid.inverse_mass = 0.0;
         assert!(invalid.validate().is_err());

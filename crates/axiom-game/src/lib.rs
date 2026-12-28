@@ -155,7 +155,7 @@ pub struct BodyPhysics {
     pub locks: u8,
     /// Angular drag per second.
     pub angular_damping: f32,
-    /// Continuous collision detection (spheres).
+    /// Continuous collision detection: nothing on its way is passed through.
     pub continuous: bool,
 }
 
@@ -225,9 +225,7 @@ impl BodyPhysics {
             body.angular_damping = self.angular_damping;
         }
         // It rests while the body is kinematic.
-        body.ccd = self.continuous
-            && body.shape == ColliderShape::Sphere
-            && (body.inverse_mass > 0.0 || body.kinematic);
+        body.ccd = self.continuous && (body.inverse_mass > 0.0 || body.kinematic);
         body.gravity_scale = self.gravity_scale;
         body.damping = self.damping;
         body.friction = self.friction;
