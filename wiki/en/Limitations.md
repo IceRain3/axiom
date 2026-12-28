@@ -16,13 +16,14 @@ Names work as in Unity, but this is not C#: a finished Unity script has to be re
 
 - When the computer cannot keep up with a scene, the game runs slower, but the frame rate does not drop further because of it.
 - A cloth that hangs still for half a second falls asleep and costs nothing. It wakes when its object or a collider near it moves. In a Wind Zone or with a random acceleration it does not sleep.
-- Hundreds of moving bodies are fine, thousands are slow.
+- A thousand falling boxes are fine, two thousand are slow. Those that lie fall asleep and cost nothing. Bodies on joints do not sleep.
 - A body moves at most 200 m/s along each axis and turns at most 200 radians a second. A falling one reaches that speed in 20 seconds and keeps it.
 - If the numbers of one body still break down, only that body stops and the game goes on. An error with the name of the object appears in the **Console**.
-- A stack of up to ten crates stands still. Higher stacks and long chains wobble a little.
-- Fast boxes and capsules do not pass through fixed boxes. A sphere needs **Continuous** for that. A fast body may pass through a mesh or a terrain: put a box under a thin mesh.
+- A stack of twenty crates stands without moving. A chain with a load hundreds of times heavier than its links stretches by a few percent.
+- Fast boxes and capsules do not pass through fixed boxes. Turn on **Continuous** for a body of any shape that meshes, terrains and moving bodies are to stop as well. Two bodies flying at each other may still miss, if both go farther than their size in a tick.
 - A box and a capsule are turned with their object. Before, only the picture was turned, and “Fit to mesh” on a turned object made too big a box. If the outline of a collider in an old scene is bigger than its object, press **Fit to mesh** again.
-- A Mesh Collider with a Rigidbody collides as a box around the mesh.
+- The Mesh Collider of a moving body is a convex hull of at most 255 faces. If details that matter had to be left out, the Console tells how large they are.
+- A Mesh Collider made for a fixed object does not become a part of a body when the object is put into it while the game runs: triangles do not turn. Give it a box, a sphere or a capsule.
 - A Character Controller does not push things.
 
 ## Graphics and interface
