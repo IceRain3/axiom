@@ -110,6 +110,11 @@ const PICTURES: [&str; 15] = [
     "decal", "refl", "map_Pr", "map_Pm", "map_Tr",
 ];
 
+/// Whether a word of an `.mtl` names a picture.
+pub(crate) fn is_picture(key: &str) -> bool {
+    PICTURES.iter().any(|own| own.eq_ignore_ascii_case(key))
+}
+
 fn of_obj(path: &Path, folder: &Path) -> Result<Companions> {
     let bytes = import::read(path, crate::MAX_MESH_BYTES as u64)?;
     let mut out = materials_of(folder, &String::from_utf8_lossy(&bytes));

@@ -1,4 +1,9 @@
 {
+ "{} is a part of an imported model; use the model or its prefab": "{} — часть импортированной модели; берите саму модель или её префаб",
+ "the model could not be read: {}": "модель не удалось прочитать: {}",
+ "the model has no meshes and no animations": "в модели нет ни мешей, ни анимаций",
+ "{}: The materials {} were not found beside the model; it has a plain one.": "{}: материалы {} не найдены рядом с моделью, у неё обычный материал",
+ "{}: Texture not imported: {} was not found": "{}: картинка {} не найдена рядом с моделью",
  "{}: not found beside the model: {}": "{}: рядом с моделью не найдены: {}",
  "{}: already in the project": "{}: уже в проекте",
  "{}: models are dropped into the scene; drop other files on the Project window": "{}: в сцену бросают модели; остальные файлы бросайте в окно «Проект»",

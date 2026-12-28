@@ -48,6 +48,15 @@ pub fn kind(path: &str, dir: bool) -> &'static str {
     }
 }
 
+/// [`kind`] of a file of the project: meshes the editor made are data, not
+/// models to place.
+pub(crate) fn kind_in(root: &Path, path: &str, dir: bool) -> &'static str {
+    match kind(path, dir) {
+        "model" if super::models::is_part(root, path) => "data",
+        kind => kind,
+    }
+}
+
 /// Resolve a relative resource path to a real, alias-free path under `root`
 /// (`root` must be canonical). The empty path is the root itself.
 pub(crate) fn resolve(root: &Path, relative: &str, allow_root: bool) -> Result<PathBuf> {

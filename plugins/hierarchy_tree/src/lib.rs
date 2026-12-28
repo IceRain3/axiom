@@ -342,7 +342,7 @@ impl Hierarchy {
                 // A prefab file (or a glTF model, imported once) places an instance
                 // (in the root zone: at the root).
                 TreeAction::Drop { id: parent, item, .. }
-                    if [".aprefab", ".gltf", ".glb", ".fbx"]
+                    if [".aprefab", ".gltf", ".glb", ".fbx", ".obj"]
                         .iter()
                         .any(|extension| item.to_ascii_lowercase().ends_with(extension)) =>
                 {
@@ -377,7 +377,7 @@ impl Hierarchy {
                 )
                 .map(|_| ()),
                 TreeAction::Drop { item, .. } => Err(PluginError::invalid(format!(
-                    "drop a .rhai script, a sound (wav, ogg, mp3, flac), a material (.amat), a prefab or a model (.gltf, .glb, .fbx) onto an object ({item})"
+                    "drop a .rhai script, a sound (wav, ogg, mp3, flac), a material (.amat), a prefab or a model (.gltf, .glb, .fbx, .obj) onto an object ({item})"
                 ))),
             };
         }

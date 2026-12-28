@@ -82,7 +82,7 @@ At the top of the Inspector: a checkbox, whether the object is in the game from 
 | `.rhai` | a script |
 | `.adata` | a data asset |
 | `.amat` | a material |
-| `.gltf`, `.glb`, `.fbx` | a model: drop it into the scene and the engine converts it |
+| `.gltf`, `.glb`, `.fbx`, `.obj` | a model: drop it into the scene and the engine converts it. `.dae` and `.blend` files are not read, save them as FBX or glTF |
 | `.wav`, `.ogg`, `.mp3`, `.flac` | a sound |
 | `.png`, `.jpg` | a picture |
 | `ProjectSettings.json` | input and build settings |

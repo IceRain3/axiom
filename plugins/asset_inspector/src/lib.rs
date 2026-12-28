@@ -521,6 +521,13 @@ fn panel(context: &Value, fingers: bool) -> Ui {
                 model
             }
         }
+        Some("model") if context["unsupported"] == true => Ui::component(
+            "asset/gltf",
+            "Модель",
+            "model",
+            [],
+            [Ui::hint("Не поддерживается, сохраните как FBX или glTF.")],
+        ),
         Some(_) if context["model"].is_object() => Ui::component(
             "asset/model",
             "Меш",

@@ -1,4 +1,4 @@
-//! Bounded host-side FBX conversion (through ufbx) to the same native
+//! Bounded host-side FBX and OBJ conversion (through ufbx) to the same native
 //! package as glTF import: scene hierarchy, OBJ meshes with materials and
 //! textures, skins (`.askin`) and animation clips (`.aanim`, baked per
 //! node). Units become meters and axes right-handed Y-up, so Mixamo
@@ -7,15 +7,15 @@ use crate::gltf_import::{
     error, node_paths, reencode_png, skeleton_json, smooth_normals, split_transform, ImportReport,
     Package, MAX_CLIP_KEYS, MAX_MESH, MAX_OUTPUT, MAX_SKIN_JOINTS,
 };
-use crate::{decode_mesh, import, Manifest, NormalMap, PbrMaterial, MAX_VERTICES};
+use crate::{companions, decode_mesh, import, Manifest, NormalMap, PbrMaterial, MAX_VERTICES};
 use axiom_core::Result;
 use axiom_scene::{Document, Node, Scene, MAX_NODES};
 use glam::{Mat4, Quat, Vec3};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-/// Largest FBX file (characters with embedded textures).
+/// Largest model file (characters with embedded textures).
 const MAX_FBX: u64 = 256 * 1024 * 1024;
 /// Memory ufbx may use for one file (result and temporary).
 const MAX_UFBX_MEMORY: usize = 1024 * 1024 * 1024;
@@ -75,6 +75,8 @@ struct Builder<'a> {
     imported: BTreeMap<u32, u32>,
     /// ufbx texture element id → generated file (None: unreadable).
     textures: BTreeMap<u32, Option<String>>,
+    /// Pictures the materials of an OBJ name, by the names given to ufbx.
+    pictures: BTreeMap<String, PathBuf>,
     /// Skins waiting for node paths: (file, bone typed ids, inverse binds,
     /// influences).
     skins: Vec<PendingSkin>,
@@ -133,7 +135,9 @@ impl Builder<'_> {
 
     fn node(&mut self, node: &ufbx::Node, parent: Option<u32>, depth: usize) -> Result<()> {
         if depth > MAX_DEPTH {
-            return Err(error("FBX hierarchy is too deep"));
+            return Err(error(format!(
+                "the model has more than {MAX_DEPTH} objects under one another"
+            )));
         }
         let local = local_matrix(&node.local_transform);
         if !local.is_finite() {
@@ -198,21 +202,16 @@ impl Builder<'_> {
             Ok(texture.content.to_vec())
         } else {
             // External textures are looked for next to the model only.
-            let candidates = [
-                texture.relative_filename.to_string(),
-                texture
-                    .filename
-                    .rsplit(['/', '\\'])
-                    .next()
-                    .unwrap_or_default()
-                    .to_string(),
-            ];
-            candidates
-                .iter()
-                .filter(|name| !name.is_empty())
-                .find_map(|name| {
-                    let name = name.replace('\\', "/");
-                    let path = import::resolve(self.root, Path::new(&name)).ok()?;
+            let known = self.pictures.get(texture.filename.as_ref() as &str);
+            let names = [&texture.relative_filename, &texture.filename];
+            known
+                .cloned()
+                .or_else(|| {
+                    let beside = |name: &ufbx::String| companions::beside(self.root, name.as_ref());
+                    names.into_iter().find_map(beside)
+                })
+                .and_then(|name| {
+                    let path = import::resolve(self.root, &name).ok()?;
                     import::read(&path, crate::gltf_import::MAX_IMAGE).ok()
                 })
                 .ok_or_else(|| {
@@ -763,13 +762,66 @@ impl Builder<'_> {
     }
 }
 
-/// Import a host-selected .fbx file (binary or ASCII).
+/// The materials of an OBJ as one text for ufbx, which itself reads no files:
+/// pictures get names of our own, as theirs may have spaces and options.
+fn obj_materials(root: &Path, obj: &[u8], warnings: &mut BTreeSet<String>) -> ObjMaterials {
+    let mut out = ObjMaterials::default();
+    let files = companions::materials_of(root, &String::from_utf8_lossy(obj));
+    for name in files.missing {
+        warnings.insert(format!(
+            "The materials {name} were not found beside the model; it has a plain one."
+        ));
+    }
+    for file in files.found {
+        let Ok(bytes) = import::read(&root.join(&file), companions::MAX_MTL) else {
+            warnings.insert(format!("{} could not be read.", file.display()));
+            continue;
+        };
+        let within = file.parent().map(Path::to_owned).unwrap_or_default();
+        for line in String::from_utf8_lossy(&bytes).lines() {
+            let words = line.trim().split_once(char::is_whitespace);
+            let picture = words.filter(|(key, _)| companions::is_picture(key));
+            let Some((key, value)) = picture else {
+                out.text += line;
+                out.text += "\n";
+                continue;
+            };
+            match companions::picture_of(&root.join(&within), value) {
+                Ok(picture) => {
+                    let name = format!("picture{}", out.pictures.len());
+                    out.text += &format!("{key} {name}\n");
+                    out.pictures.insert(name, within.join(picture));
+                }
+                Err(name) => {
+                    warnings.insert(format!("Texture not imported: {name} was not found"));
+                }
+            }
+        }
+    }
+    out
+}
+
+#[derive(Default)]
+struct ObjMaterials {
+    text: String,
+    pictures: BTreeMap<String, PathBuf>,
+}
+
+/// Import a host-selected .fbx (binary or ASCII) or .obj file.
 pub fn convert(source: &Path) -> Result<Package> {
     let source = source.canonicalize().map_err(import::io_error)?;
     let root = source
         .parent()
         .ok_or_else(|| error("missing source directory"))?;
     let bytes = import::read(&source, MAX_FBX)?;
+    let mut warnings = BTreeSet::new();
+    let obj = source
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("obj"));
+    let materials = match obj {
+        true => obj_materials(root, &bytes, &mut warnings),
+        false => ObjMaterials::default(),
+    };
     let limits = || ufbx::AllocatorOpts {
         memory_limit: MAX_UFBX_MEMORY,
         ..Default::default()
@@ -787,13 +839,18 @@ pub fn convert(source: &Path) -> Result<Package> {
             clean_skin_weights: true,
             // Textures are read by the importer, only next to the model.
             load_external_files: false,
+            obj_mtl_data: materials.text.as_bytes().into(),
+            file_format: match obj {
+                true => ufbx::FileFormat::Obj,
+                false => ufbx::FileFormat::Unknown,
+            },
             node_depth_limit: MAX_DEPTH as u32,
             ..Default::default()
         },
     )
     .map_err(|problem| {
         error(format!(
-            "the FBX file could not be read: {}",
+            "the model could not be read: {}",
             problem.description.as_ref() as &str
         ))
     })?;
@@ -804,10 +861,11 @@ pub fn convert(source: &Path) -> Result<Package> {
         names: BTreeMap::new(),
         imported: BTreeMap::new(),
         textures: BTreeMap::new(),
+        pictures: materials.pictures,
         skins: Vec::new(),
         skinned_vertices: 0,
         meshes: 0,
-        warnings: BTreeSet::new(),
+        warnings,
         triangles: 0,
         output_bytes: 0,
     };
@@ -831,7 +889,7 @@ pub fn convert(source: &Path) -> Result<Package> {
         .unwrap_or_default();
     let animations = builder.write_animations(&scene, &paths, &stem)?;
     if builder.meshes == 0 && animations == 0 {
-        return Err(error("the FBX file has no meshes and no animations"));
+        return Err(error("the model has no meshes and no animations"));
     }
     let document = std::mem::take(&mut builder.document);
     let scene = Scene::new(document)?;
@@ -936,6 +994,65 @@ mod tests {
         let results = [convert(&garbage).is_err(), convert(&empty).is_err()];
         std::fs::remove_dir_all(&directory).unwrap();
         assert_eq!(results, [true, true]);
+    }
+
+    /// A box from 0 to 1, 2 and 3 metres, with a picture whose name has a
+    /// space, in a folder of its own.
+    #[test]
+    fn converts_an_obj_with_its_materials() {
+        let folder = std::env::temp_dir().join(format!("axiom-obj-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(folder.join("tex")).unwrap();
+        let mut obj = String::from("mtllib box.mtl\no Box\n");
+        for z in [0, 3] {
+            for [x, y] in [[0, 0], [1, 0], [1, 2], [0, 2]] {
+                obj += &format!("v {x} {y} {z}\n");
+            }
+        }
+        obj += "vt 0 0\nvt 1 0\nvt 1 1\nvt 0 1\nusemtl wood\n";
+        for face in [
+            "1 4 3 2", "5 6 7 8", "1 2 6 5", "2 3 7 6", "3 4 8 7", "4 1 5 8",
+        ] {
+            let corners = face.split(' ').enumerate();
+            let corners: Vec<_> = corners.map(|(at, v)| format!("{v}/{}", at + 1)).collect();
+            obj += &format!("f {}\n", corners.join(" "));
+        }
+        let mtl = "newmtl wood\nKd 0.5 0.5 0.5\nmap_Kd -s 1 1 1 tex\\old wood.ppm\n\
+                   map_Ks lost.png\n";
+        std::fs::write(folder.join("box.obj"), &obj).unwrap();
+        std::fs::write(folder.join("box.mtl"), mtl).unwrap();
+        std::fs::write(folder.join("tex/old wood.ppm"), "P3\n1 1\n255\n200 90 10\n").unwrap();
+        let package = convert(&folder.join("box.obj")).unwrap();
+        assert_eq!(package.report.triangles, 12);
+        let mesh = decode_mesh(&package.files["mesh-0.obj"]).unwrap();
+        let ends = |end: fn(f32, f32) -> f32, from: f32| {
+            let places = mesh.vertices.iter().map(|vertex| vertex.position);
+            places.fold([from; 3], |out, at| {
+                std::array::from_fn(|i| end(out[i], at[i]))
+            })
+        };
+        assert_eq!(ends(f32::min, 9.0), [0.0; 3]);
+        assert_eq!(ends(f32::max, -9.0), [1.0, 2.0, 3.0]);
+        // Faces look outwards: nothing is mirrored.
+        for face in mesh.indices.as_chunks::<3>().0 {
+            let [a, b, c] = face.map(|at| Vec3::from(mesh.vertices[at as usize].position));
+            let normal = (b - a).cross(c - a);
+            let out = (a + b + c) / 3.0 - Vec3::new(0.5, 1.0, 1.5);
+            assert!(normal.dot(out) > 0.0);
+            let told = Vec3::from(mesh.vertices[face[0] as usize].normal);
+            assert!(told.dot(normal) > 0.0);
+        }
+        let manifest = json(&package, "material-0.json");
+        assert_eq!(manifest["texture"], "texture-0.png");
+        assert!(package.files.contains_key("texture-0.png"));
+        let told = package.report.warnings.join("\n");
+        assert!(told.contains("lost.png was not found"), "{told}");
+        // Without its materials it is imported all the same.
+        std::fs::remove_file(folder.join("box.mtl")).unwrap();
+        let package = convert(&folder.join("box.obj")).unwrap();
+        assert_eq!(json(&package, "material-0.json")["texture"], "white.ppm");
+        assert!(package.report.warnings.join("\n").contains("box.mtl"));
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     /// A real-world file outside the repository: AXIOM_FBX_SAMPLE=path.

@@ -198,7 +198,7 @@ impl Copying<'_> {
     fn models_in(&self, path: &str, out: &mut Vec<String>) {
         let full = self.root.join(path);
         if full.is_file() {
-            if models::is_model(path) {
+            if models::is_model(path) && !models::is_part(self.root, path) {
                 out.push(path.to_owned());
             }
             return;

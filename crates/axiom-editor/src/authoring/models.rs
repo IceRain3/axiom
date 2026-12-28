@@ -1,4 +1,4 @@
-//! glTF/GLB/FBX import: a model file of the asset root is converted once into
+//! glTF/GLB/FBX/OBJ import: a model file of the asset root is converted once into
 //! native meshes, textures and material manifests in a folder beside it,
 //! plus a prefab (`<folder>.aprefab`) whose root holds the model's node
 //! hierarchy. Dropping a model into the Scene or Hierarchy places that
@@ -15,17 +15,48 @@ use std::path::Path;
 
 pub fn is_model(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
-    lower.ends_with(".gltf") || lower.ends_with(".glb") || lower.ends_with(".fbx")
+    [".gltf", ".glb", ".fbx", ".obj"]
+        .iter()
+        .any(|extension| lower.ends_with(extension))
+}
+
+/// Whether an `.obj` is the work of the editor: a mesh in the folder of an
+/// imported model, or of a Terrain. It is not a model to import.
+pub fn is_part(root: &Path, path: &str) -> bool {
+    let Some((folder, name)) = path.rsplit_once('/') else {
+        return false;
+    };
+    let numbered = |start: &str| {
+        let number = name.strip_prefix(start);
+        let number = number.and_then(|rest| rest.strip_suffix(".obj"));
+        number.is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+    };
+    numbered("mesh-")
+        && (root.join(format!("{folder}.aprefab")).is_file()
+            || root.join(folder).join("material-0.json").is_file())
+        || numbered("terrain-") && folder.starts_with("Terrains/")
+}
+
+fn check_model(root: &Path, path: &str) -> Result<()> {
+    if !is_model(path) {
+        return Err(Error(format!(
+            "{path} is not a .gltf, .glb, .fbx or .obj model"
+        )));
+    }
+    if is_part(root, path) {
+        return Err(Error(format!(
+            "{path} is a part of an imported model; use the model or its prefab"
+        )));
+    }
+    Ok(())
 }
 
 /// Import `path` again (Unity's Reimport): the generated folder and prefab
 /// are replaced; on failure the previous ones are restored. Objects already
 /// placed keep working, since file names are the same.
 pub fn reimport(session: &mut ProjectSession, path: &str) -> Result<Value> {
-    if !is_model(path) {
-        return Err(Error(format!("{path} is not a .gltf, .glb or .fbx model")));
-    }
     let root = session.root().to_path_buf();
+    check_model(&root, path)?;
     let prefab = prefab_path(path).ok_or_else(|| Error("bad model path".into()))?;
     let folder = prefab.trim_end_matches(".aprefab").to_owned();
     // Resolve inside the asset root before touching anything.
@@ -66,7 +97,7 @@ pub fn prefab_path(path: &str) -> Option<String> {
     Some(format!("{stem}.aprefab"))
 }
 
-/// Convert `path` (a .gltf, .glb or .fbx under the asset root). Returns
+/// Convert `path` (a .gltf, .glb, .fbx or .obj under the asset root). Returns
 /// `{prefab, folder, nodes, meshes, triangles, warnings}`.
 pub fn import(session: &mut ProjectSession, path: &str) -> Result<Value> {
     import_keeping(session, path, None)
@@ -111,9 +142,7 @@ impl Imported {
 /// Convert a model of the asset root and write its folder and prefab. It
 /// needs no session, so that large ones are converted off the frame.
 pub(crate) fn convert(root: &Path, path: &str, before: Option<Avatar>) -> Result<Imported> {
-    if !is_model(path) {
-        return Err(Error(format!("{path} is not a .gltf, .glb or .fbx model")));
-    }
+    check_model(root, path)?;
     let source = crate::authoring::files::resolve(root, path, false)?;
     let prefab = prefab_path(path).ok_or_else(|| Error("bad model path".into()))?;
     if root.join(&prefab).exists() {
@@ -127,7 +156,8 @@ pub(crate) fn convert(root: &Path, path: &str, before: Option<Avatar>) -> Result
             "{folder} already exists; delete it to import again"
         )));
     }
-    let package = if path.to_ascii_lowercase().ends_with(".fbx") {
+    let lower = path.to_ascii_lowercase();
+    let package = if lower.ends_with(".fbx") || lower.ends_with(".obj") {
         axiom_assets::fbx_import::convert(&source)?
     } else {
         axiom_assets::gltf_import::convert(&source)?
@@ -484,6 +514,38 @@ mod tests {
         assert_eq!(heavy_skin("a.fbx", HEAVY_SKIN), None);
         let text = heavy_skin("a.fbx", 69_000).unwrap();
         assert!(text.starts_with("a.fbx: ") && text.contains("69000"));
+    }
+
+    /// An OBJ is a model; the meshes an import wrote are not, though they
+    /// have the same extension, and one of that name elsewhere is.
+    #[test]
+    fn an_obj_is_a_model_but_not_the_meshes_of_an_import() {
+        use crate::authoring::files::kind_in;
+        let root = std::env::temp_dir().join(format!("axiom-obj-model-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("Models")).unwrap();
+        let root = root.canonicalize().unwrap();
+        let obj = "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
+        std::fs::write(root.join("Models/tri.obj"), obj).unwrap();
+        std::fs::write(root.join("Models/mesh-7.obj"), obj).unwrap();
+        std::fs::write(root.join("Models/old.dae"), "").unwrap();
+        let mut session = ProjectSession::new(&root).unwrap();
+        import(&mut session, "Models/tri.obj").unwrap();
+        let id =
+            crate::authoring::prefabs::instantiate(&mut session, "Models/tri.aprefab", None, None);
+        assert!(id.is_ok(), "{id:?}");
+        let part = "Models/tri/mesh-0.obj";
+        assert!(root.join(part).is_file());
+        assert_eq!(kind_in(&root, part, false), "data");
+        assert_eq!(kind_in(&root, "Models/tri.obj", false), "model");
+        assert_eq!(kind_in(&root, "Models/mesh-7.obj", false), "model");
+        assert_eq!(kind_in(&root, "Terrains/a/terrain-3.obj", false), "data");
+        let error = import(&mut session, part).unwrap_err();
+        assert!(error.0.contains("a part of an imported model"), "{error}");
+        assert!(import(&mut session, "Models/old.dae").is_err());
+        let told = crate::authoring::assets::context(&session, "Models/old.dae").unwrap();
+        assert_eq!(told["unsupported"], true);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

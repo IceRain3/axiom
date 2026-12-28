@@ -19,7 +19,7 @@ pub fn context(session: &ProjectSession, path: &str) -> Result<Value> {
     let file = crate::authoring::files::resolve(session.root(), path, false)?;
     let metadata = std::fs::metadata(&file).map_err(|error| Error(error.to_string()))?;
     let directory = metadata.is_dir();
-    let kind = crate::authoring::files::kind(path, directory);
+    let kind = crate::authoring::files::kind_in(session.root(), path, directory);
     let stamp = (metadata.modified().ok(), metadata.len());
     let details = if directory {
         Value::Null
@@ -77,6 +77,8 @@ pub fn context(session: &ProjectSession, path: &str) -> Result<Value> {
             context["model_file"] = json!({"prefab": prefab, "imported": imported, "clips": clips});
             context["avatar"] = crate::authoring::models::avatar_context(session, path);
         }
+        // Known by their names, but only their own programs read them.
+        "model" => context["unsupported"] = json!(true),
         "avatar" => {
             context["avatar"] = crate::authoring::models::avatar_context(session, path);
         }

@@ -1822,7 +1822,7 @@ fn scan(root: &Path) -> FileListing {
                 .strip_prefix(root)
                 .map(|path| path.to_string_lossy().replace('\\', "/"))
                 .unwrap_or_default();
-            let file_kind = crate::authoring::files::kind(&relative, kind.is_dir());
+            let file_kind = crate::authoring::files::kind_in(root, &relative, kind.is_dir());
             if kind.is_dir() {
                 out.push(json!({"path": relative, "dir": true, "size": 0, "kind": file_kind}));
                 if depth < MAX_FILE_DEPTH {
@@ -1875,7 +1875,7 @@ pub fn files(session: &ProjectSession) -> Value {
 /// preview of small text files.
 fn file_context(session: &ProjectSession, file: &crate::shell::FileSelection) -> Value {
     let path = file.relative_path.to_string_lossy().replace('\\', "/");
-    let kind = crate::authoring::files::kind(&path, file.directory);
+    let kind = crate::authoring::files::kind_in(session.root(), &path, file.directory);
     let text = (matches!(kind, "script" | "shader" | "data" | "text" | "scene")
         && file.size <= MAX_PREVIEW_TEXT)
         .then(|| std::fs::read(session.root().join(&file.relative_path)).ok())
@@ -3997,7 +3997,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
     )?;
     context.command(
         "import_model",
-        "Import a .gltf/.glb/.fbx model of the asset root: meshes, textures, materials, skins and animation clips (anim-N.aanim) go to a folder beside it, and <name>.aprefab holds the model (drag it into the scene). Animation-only files (Mixamo \"without skin\") give clips to add to an Animator. Returns {prefab, folder, nodes, meshes, triangles, warnings}.",
+        "Import a .gltf/.glb/.fbx/.obj model of the asset root: meshes, textures, materials, skins and animation clips (anim-N.aanim) go to a folder beside it, and <name>.aprefab holds the model (drag it into the scene). Animation-only files (Mixamo \"without skin\") give clips to add to an Animator. Returns {prefab, folder, nodes, meshes, triangles, warnings}.",
         json!({"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}),
         json!({"type":"object"}),
         |services, input| {
@@ -4012,7 +4012,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
     )?;
     context.command(
         "reimport_model",
-        "Import a .gltf/.glb/.fbx model again, replacing its generated folder and prefab (the previous ones come back if the import fails). Use after re-exporting a model or after an engine update that imports more (bones, animations). Returns what import_model returns.",
+        "Import a .gltf/.glb/.fbx/.obj model again, replacing its generated folder and prefab (the previous ones come back if the import fails). Use after re-exporting a model or after an engine update that imports more (bones, animations). Returns what import_model returns.",
         json!({"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false}),
         json!({"type":"object"}),
         |services, input| {
@@ -4165,7 +4165,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
     )?;
     context.command(
         "instantiate_prefab",
-        "Place an instance of a .aprefab file, or of a .gltf/.glb/.fbx model (imported first when needed): optional parent object and a ground point [x, y, z] (the root keeps its authored height above it). Returns {id} of the new root (selected).",
+        "Place an instance of a .aprefab file, or of a .gltf/.glb/.fbx/.obj model (imported first when needed): optional parent object and a ground point [x, y, z] (the root keeps its authored height above it). Returns {id} of the new root (selected).",
         json!({"type":"object","properties":{"path":{"type":"string"},"parent":{"type":["integer","null"]},"at":{"type":"array","items":{"type":"number"}}},"required":["path"],"additionalProperties":false}),
         json!({"type":"object","properties":{"id":{"type":"integer"}}}),
         |services, input| {
