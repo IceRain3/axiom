@@ -807,6 +807,11 @@ fn colliders_and_joints_of_made_objects_work() {
             for x in [0, 10, 20] {
                 ball(ctx, "Ball" + x, vec3(x, 2, 0));
             }
+            // As large as the object is now.
+            let wide = ctx.create_object("Wide", vec3(40, 0, 0));
+            wide.model = "Cube";
+            wide.scale = vec3(4, 1, 4);
+            wide.add_component("Box Collider");
             // One without any mesh.
             let none = ctx.create_object("Nothing", vec3(30, 0, 0));
             none.add_component("Mesh Collider");
@@ -824,7 +829,7 @@ fn colliders_and_joints_of_made_objects_work() {
         }
         fn look(ctx) {
             let rays = [];
-            for x in [0, 10, 20, 30] {
+            for x in [0, 10, 20, 30, 41.7] {
                 let hit = ctx.raycast(vec3(x + 0.1, 0.9, 0.1), vec3(0, -1, 0), 5.0);
                 rays.push(if hit == () { () } else { hit.point.y });
             }
@@ -848,6 +853,7 @@ fn colliders_and_joints_of_made_objects_work() {
         near(&seen["balls"][at], 0.75, 0.02);
     }
     assert_eq!(seen["rays"][3], Value::Null);
+    near(&seen["rays"][4], 0.5, 0.01);
     near(&seen["spring"][0], 10.0, 1e-6);
     near(&seen["spring"][1], 0.2, 1e-6);
     assert_eq!(seen["bodies"], json!([true, true]));

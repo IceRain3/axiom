@@ -164,6 +164,13 @@ impl Supplier for Parts {
         let mut object = self.empty()?;
         object.take(&whole, &BTreeSet::from([node]));
         let before = object.clone();
+        if let Some((_, world)) = (change.place)(node) {
+            // As large as scripts have made it.
+            let scale = world.to_scale_rotation_translation().0;
+            for own in object.scene.nodes.iter_mut().filter(|own| own.id == node) {
+                own.transform.scale = scale.to_array();
+            }
+        }
         // One that was switched off comes back with what it had.
         let mut settings = change.settings.clone();
         let mut asleep = self.asleep();

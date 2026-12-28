@@ -328,3 +328,36 @@ fn a_hull_of_a_very_fine_mesh_is_told_about() {
     let body = game.stage.body(0).unwrap();
     assert_eq!(body.shape, ColliderShape::Convex);
 }
+
+/// What heaps cost a whole tick of a game. A measurement: `cargo test
+/// --release -p axiom-game --lib heap_cost -- --ignored --nocapture`.
+#[test]
+#[ignore = "a measurement"]
+fn heap_cost() {
+    for count in [200u32, 500, 1000, 2000] {
+        let names: Vec<Place> = (0..count)
+            .map(|at| {
+                let (layer, place) = (at / 100, at % 100);
+                let shift = (layer % 3) as f32 * 0.17;
+                let x = ((place % 10) as f32 - 5.0) * 1.1 + shift;
+                let z = ((place / 10) as f32 - 5.0) * 1.1 - shift;
+                (at + 10, "Box", None, [x, 1.0 + layer as f32 * 1.2, z])
+            })
+            .chain([(1, "Floor", None, [0.0, -0.5, 0.0])])
+            .collect();
+        let mut bodies: Vec<_> = (0..count)
+            .map(|at| sized(at + 10, true, [0.5; 3]))
+            .collect();
+        bodies.push(sized(1, false, [60.0, 0.5, 60.0]));
+        let hand = script(1, "Hand", "fn update(ctx) { ctx.state.t = ctx.time; }");
+        let mut game = game(&names, bodies, &[hand]);
+        let mut cost = |ticks: usize| {
+            let start = std::time::Instant::now();
+            steps(&mut game, ticks);
+            start.elapsed().as_secs_f64() * 1000.0 / ticks as f64
+        };
+        let falling = cost(120);
+        cost(480);
+        println!("{count}: falling {falling:.2} ms, lying {:.2} ms", cost(60));
+    }
+}
