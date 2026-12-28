@@ -1173,85 +1173,63 @@ impl Viewport {
             if inactive {
                 continue;
             }
-            if let Some(spec) = project.collider(node.id) {
+            let empty = project.empty_nodes.contains(&node.id);
+            let collider = project.collider(node.id);
+            if let Some(spec) = collider {
                 let center = matrix.w_axis.truncate();
                 let turn = matrix.to_scale_rotation_translation().1;
                 let lines = wireframe(spec, center, turn);
                 self.collider_lines
                     .push((node.id, lines, spec.physics.trigger));
-                if own && project.empty_nodes.contains(&node.id) {
-                    let model = Mat4::from_scale_rotation_translation(
-                        Vec3::from_array(spec.half_extents) * 2.0,
-                        turn,
-                        center + turn * Vec3::from_array(spec.collider.center),
-                    );
-                    self.objects.push((node.id, model, Bounds::CUBE));
-                }
             }
-            if let Some(source) = project.audio.components.get(&node.id) {
+            let sound = project.audio.components.get(&node.id);
+            if let Some(source) = sound {
                 let range = source.spatial.then_some(source.range);
                 self.sounds.push((node.id, *matrix, range));
-                // An empty object with only a sound is picked by its icon.
-                if own
-                    && project.empty_nodes.contains(&node.id)
-                    && !project.lights.components.contains_key(&node.id)
-                    && !project.cameras.components.contains_key(&node.id)
-                    && project.collider(node.id).is_none()
-                {
-                    let pick = *matrix * Mat4::from_scale(Vec3::splat(0.6));
-                    self.objects.push((node.id, pick, Bounds::CUBE));
-                }
             }
-            if project.particles.components.contains_key(&node.id) {
+            let emitter = project.particles.components.contains_key(&node.id);
+            if emitter {
                 self.emitters.push((node.id, *matrix));
-                // An empty object with only particles is picked by its icon.
-                if own
-                    && project.empty_nodes.contains(&node.id)
-                    && !project.audio.components.contains_key(&node.id)
-                    && !project.lights.components.contains_key(&node.id)
-                    && !project.cameras.components.contains_key(&node.id)
-                    && project.collider(node.id).is_none()
-                {
-                    let pick = *matrix * Mat4::from_scale(Vec3::splat(0.6));
-                    self.objects.push((node.id, pick, Bounds::CUBE));
-                }
             }
-            if let Some(&kind) = project.effects.kinds(node.id).first() {
+            let effect = project.effects.kinds(node.id).first().copied();
+            if let Some(kind) = effect {
                 self.effect_markers
                     .push((node.id, *matrix, effect_icon(kind)));
-                // An empty object with only effects is picked by its icon.
-                if own
-                    && project.empty_nodes.contains(&node.id)
-                    && !project.particles.components.contains_key(&node.id)
-                    && !project.audio.components.contains_key(&node.id)
-                    && !project.lights.components.contains_key(&node.id)
-                    && !project.cameras.components.contains_key(&node.id)
-                    && project.collider(node.id).is_none()
-                {
-                    let pick = *matrix * Mat4::from_scale(Vec3::splat(0.6));
-                    self.objects.push((node.id, pick, Bounds::CUBE));
-                }
             }
-            if let Some(light) = project.lights.components.get(&node.id) {
+            let light = project.lights.components.get(&node.id);
+            if let Some(light) = light {
                 self.lights.push((node.id, *matrix, *light));
-                if own {
-                    let pick = *matrix * Mat4::from_scale(Vec3::splat(0.6));
-                    self.objects.push((node.id, pick, Bounds::CUBE));
-                }
-                if project.empty_nodes.contains(&node.id) {
-                    continue;
-                }
             }
-            if project.cameras.components.contains_key(&node.id) {
+            let camera = project.cameras.components.contains_key(&node.id);
+            if camera {
                 let camera = project.cameras.resolve(&scene, node.id)?;
                 if project.cameras.main == Some(node.id) {
                     self.main_camera = Some(camera);
                 }
                 self.cameras.push((node.id, camera));
-                self.objects.push((node.id, *matrix, Bounds::CUBE));
-                continue;
             }
-            if project.empty_nodes.contains(&node.id) {
+            if empty {
+                // Without a mesh it is picked by its collider or its icon.
+                let small = *matrix * Mat4::from_scale(Vec3::splat(0.6));
+                let shape = match collider {
+                    Some(spec) => {
+                        let turn = matrix.to_scale_rotation_translation().1;
+                        let center = Vec3::from_array(spec.collider.center);
+                        Some(Mat4::from_scale_rotation_translation(
+                            Vec3::from_array(spec.half_extents) * 2.0,
+                            turn,
+                            matrix.w_axis.truncate() + turn * center,
+                        ))
+                    }
+                    None if camera => Some(*matrix),
+                    None if light.is_some() || sound.is_some() || emitter || effect.is_some() => {
+                        Some(small)
+                    }
+                    None => None,
+                };
+                if let Some(shape) = shape.filter(|_| own) {
+                    self.objects.push((node.id, shape, Bounds::CUBE));
+                }
                 continue;
             }
             let (handle, color, bounds) = if let Some(slot) = self.skins.get(&node.id) {

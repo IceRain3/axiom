@@ -521,6 +521,8 @@ struct Animator {
     mixed: Pose,
     /// The pose is another one than its objects were last given.
     changed: bool,
+    /// An Animation beside an Animator: it has the bones that one leaves.
+    under: bool,
 }
 
 impl Animator {
@@ -585,6 +587,13 @@ impl Animator {
         };
         let moves = self.base.current.is_some() || layers.any(|layer| layer.moves[rig]);
         pose.local(rig).filter(|_| moves)
+    }
+
+    /// Whether a clip that plays has keys for a rig node.
+    fn drives(&self, rig: usize) -> bool {
+        let clip = self.base.current.and_then(|at| self.clips.get(at));
+        let mut layers = self.layers.iter().filter(|layer| layer.shown());
+        clip.is_some_and(|clip| clip.drives()[rig]) || layers.any(|layer| layer.moves[rig])
     }
 
     fn plays(&self) -> bool {
@@ -783,6 +792,8 @@ pub struct SceneAnimators {
     animators: Vec<Animator>,
     /// Animated (non-root) node → (animator, rig node).
     lookup: BTreeMap<u32, (usize, usize)>,
+    /// The same of the Animations beside an Animator.
+    under: BTreeMap<u32, (usize, usize)>,
     /// Some objects have no Animator any more.
     lost: bool,
     /// Clips whose movements were not all carried over, told once each.
@@ -832,7 +843,19 @@ impl SceneAnimators {
         clips: &BTreeMap<String, Arc<ModelClip>>,
         avatars: &BTreeMap<String, Arc<Avatar>>,
     ) -> Result<Self> {
-        if components.len() > MAX_ANIMATORS {
+        Self::with_animations(document, components, &BTreeMap::new(), clips, avatars)
+    }
+
+    /// [`Self::with_avatars`] and the Animations of the scene. An object may
+    /// have both: its Animator goes first.
+    pub fn with_animations(
+        document: &Document,
+        components: &BTreeMap<u32, AnimatorSettings>,
+        animations: &BTreeMap<u32, AnimatorSettings>,
+        clips: &BTreeMap<String, Arc<ModelClip>>,
+        avatars: &BTreeMap<String, Arc<Avatar>>,
+    ) -> Result<Self> {
+        if components.len() > MAX_ANIMATORS || animations.len() > MAX_ANIMATORS {
             return Err(Error(format!(
                 "a scene can have at most {MAX_ANIMATORS} Animators"
             )));
@@ -846,13 +869,13 @@ impl SceneAnimators {
             }
         }
         let mut result = Self::default();
-        for (&root, settings) in components {
+        for (&root, settings) in components.iter().chain(animations) {
             settings.validate()?;
             let &start = index
                 .get(&root)
                 .ok_or_else(|| Error("Animator on an unknown object".into()))?;
             let (rig, nodes) = rig_under(document, start, &children, |id| {
-                components.contains_key(&id)
+                components.contains_key(&id) || animations.contains_key(&id)
             })?;
             // Copies of one object, like the instances of a prefab, have the
             // same bones under the same names.
@@ -885,8 +908,14 @@ impl SceneAnimators {
                     .collect::<Result<Vec<_>>>()?,
             };
             let number = result.animators.len();
+            // Animators come first.
+            let under = number >= components.len() && components.contains_key(&root);
+            let lookup = match under {
+                true => &mut result.under,
+                false => &mut result.lookup,
+            };
             for (rig_index, &node) in nodes.iter().enumerate().skip(1) {
-                result.lookup.insert(node, (number, rig_index));
+                lookup.insert(node, (number, rig_index));
             }
             let base = Track::new(&rig);
             let mut animator = Animator {
@@ -901,6 +930,7 @@ impl SceneAnimators {
                 base,
                 rig,
                 changed: true,
+                under,
             };
             animator.restart();
             result.animators.push(animator);
@@ -917,6 +947,9 @@ impl SceneAnimators {
         let first = self.animators.len();
         let nodes = other.lookup.into_iter();
         self.lookup
+            .extend(nodes.map(|(node, (animator, rig))| (node, (animator + first, rig))));
+        let nodes = other.under.into_iter();
+        self.under
             .extend(nodes.map(|(node, (animator, rig))| (node, (animator + first, rig))));
         let mut others = other.animators;
         others
@@ -945,9 +978,10 @@ impl SceneAnimators {
 
     /// Take out those of the objects `mine` accepts.
     pub fn split(&mut self, mine: impl Fn(u32) -> bool) -> Self {
-        fn lookup(animators: &[Animator]) -> BTreeMap<u32, (usize, usize)> {
+        fn lookup(animators: &[Animator], under: bool) -> BTreeMap<u32, (usize, usize)> {
             let mut out = BTreeMap::new();
-            for (number, animator) in animators.iter().enumerate() {
+            let all = animators.iter().enumerate();
+            for (number, animator) in all.filter(|(_, own)| own.under == under) {
                 for (rig, &node) in animator.nodes.iter().enumerate().skip(1) {
                     out.insert(node, (number, rig));
                 }
@@ -956,11 +990,13 @@ impl SceneAnimators {
         }
         let all = std::mem::take(&mut self.animators).into_iter();
         let (out, kept): (Vec<_>, Vec<_>) = all.partition(|animator| mine(animator.root));
-        self.lookup = lookup(&kept);
+        self.lookup = lookup(&kept, false);
+        self.under = lookup(&kept, true);
         self.animators = kept;
         self.lost |= !out.is_empty();
         Self {
-            lookup: lookup(&out),
+            lookup: lookup(&out, false),
+            under: lookup(&out, true),
             animators: out,
             ..Self::default()
         }
@@ -1017,12 +1053,35 @@ impl SceneAnimators {
             .or_else(|| self.lookup.get(&node).map(|&(animator, _)| animator))
     }
 
+    /// The Animation beside an Animator.
+    fn beside(&self, owner: usize) -> Option<usize> {
+        if self.under.is_empty() {
+            return None;
+        }
+        let root = self.animators[owner].root;
+        let mut all = self.animators.iter();
+        all.position(|own| own.under && own.root == root)
+            .filter(|at| *at != owner)
+    }
+
     /// Apply a script request to the Animator on `node` (or the one whose
-    /// hierarchy holds it). Returns false for an unknown clip or object.
+    /// hierarchy holds it), or to the Animation beside it when it has no
+    /// such clip. Returns false for an unknown clip or object.
     pub fn apply(&mut self, request: &AnimationRequest) -> bool {
         let Some(owner) = self.owner(request.node) else {
             return false;
         };
+        let beside = self.beside(owner);
+        let done = self.apply_to(owner, request);
+        match beside {
+            Some(beside) if !done || request.action == AnimationAction::Stop => {
+                self.apply_to(beside, request) || done
+            }
+            _ => done,
+        }
+    }
+
+    fn apply_to(&mut self, owner: usize, request: &AnimationRequest) -> bool {
         let animator = &mut self.animators[owner];
         match &request.action {
             AnimationAction::Play(name) => animator.play_named(name, 0.0),
@@ -1070,6 +1129,10 @@ impl SceneAnimators {
     /// tracks). False for an unknown object or clip.
     pub fn drive(&mut self, node: u32, name: &str, time: f32) -> bool {
         let Some(owner) = self.owner(node) else {
+            return false;
+        };
+        let known = |at: &usize| self.animators[*at].find(name).is_some();
+        let Some(owner) = Some(owner).filter(known).or_else(|| self.beside(owner)) else {
             return false;
         };
         let animator = &mut self.animators[owner];
@@ -1230,8 +1293,18 @@ impl SceneAnimators {
     /// The animated local matrix of a node (relative to its parent), when
     /// an Animator with a clip drives it.
     pub fn local(&self, node: u32) -> Option<Mat4> {
-        let &(animator, rig) = self.lookup.get(&node)?;
-        self.animators[animator].local(rig)
+        let of = |lookup: &BTreeMap<u32, (usize, usize)>| {
+            let &(animator, rig) = lookup.get(&node)?;
+            let animator = &self.animators[animator];
+            Some((animator.local(rig)?, animator.drives(rig)))
+        };
+        let main = of(&self.lookup);
+        if self.under.is_empty() || main.is_some_and(|(_, drives)| drives) {
+            return main.map(|(local, _)| local);
+        }
+        // What the clip of the Animator leaves at rest an Animation has.
+        let under = of(&self.under).filter(|(_, drives)| *drives || main.is_none());
+        under.or(main).map(|(local, _)| local)
     }
 
     /// Whether objects of the scene lost their Animator since the last time.
@@ -1242,12 +1315,18 @@ impl SceneAnimators {
     /// Give the objects of the poses that changed since the last time their
     /// matrices, None where no clip drives them.
     pub(crate) fn take_changed(&mut self, mut give: impl FnMut(u32, Option<Mat4>)) {
-        for animator in &mut self.animators {
-            if !std::mem::take(&mut animator.changed) {
+        for at in 0..self.animators.len() {
+            if !std::mem::take(&mut self.animators[at].changed) {
                 continue;
             }
+            let shared = self.animators[at].under || self.beside(at).is_some();
+            let animator = &self.animators[at];
             for (rig, &node) in animator.nodes.iter().enumerate().skip(1) {
-                give(node, animator.local(rig));
+                let local = match shared {
+                    true => self.local(node),
+                    false => animator.local(rig),
+                };
+                give(node, local);
             }
         }
     }
@@ -1267,7 +1346,16 @@ impl SceneAnimators {
                     .iter()
                     .enumerate()
                     .skip(1)
-                    .filter_map(|(rig, &node)| Some((node, animator.local(rig)?)))
+                    .filter_map(|(rig, &node)| {
+                        let local = animator.local(rig)?;
+                        // Each object is given once.
+                        let (main, under) = (self.lookup.get(&node), self.under.get(&node));
+                        match (animator.under, main, under) {
+                            (true, Some(&(main, _)), _) if self.animators[main].plays() => None,
+                            (false, _, Some(_)) => Some((node, self.local(node)?)),
+                            _ => Some((node, local)),
+                        }
+                    })
             })
     }
 }
@@ -1483,6 +1571,60 @@ mod tests {
         let taken = animators.split(|node| node == 1);
         assert!(animators.take_lost() && !animators.take_lost());
         assert_eq!(taken.roots().collect::<Vec<_>>(), [1]);
+    }
+
+    /// Beside an Animator an Animation has the bones that one's clip has no
+    /// keys for, and all of them while it plays nothing.
+    #[test]
+    fn an_animation_plays_beside_an_animator() {
+        let mut clips = clips();
+        let mut arm = ModelClip::clone(&clips["Hero/anim-1.aanim"]);
+        arm.name = "Arm".into();
+        let mut channel = arm.channels[0].clone();
+        channel.path = "Armature/Hips/Arm".into();
+        arm.channels.push(channel);
+        clips.insert("Hero/arm.aanim".into(), Arc::new(arm));
+        let of = |clip: &str| AnimatorSettings {
+            clips: vec![clip.into()],
+            ..Default::default()
+        };
+        let animator = BTreeMap::from([(1, of("Hero/anim-0.aanim"))]);
+        let animation = BTreeMap::from([(1, of("Hero/arm.aanim"))]);
+        let none = BTreeMap::new();
+        let mut both =
+            SceneAnimators::with_animations(&document(), &animator, &animation, &clips, &none)
+                .unwrap();
+        both.advance(0.5);
+        let turn = |all: &SceneAnimators, node: u32| {
+            let local = all.local(node).unwrap();
+            local.to_scale_rotation_translation().1.to_scaled_axis().z
+        };
+        assert!(turn(&both, 3) > 0.1, "the hips are the Animator's");
+        assert!(turn(&both, 4) < -0.1, "the arm is the Animation's");
+        assert_eq!(both.locals().count(), 3);
+        let mut given = BTreeMap::new();
+        both.take_changed(|node, local| {
+            given.insert(node, local);
+        });
+        assert_eq!(given[&4], both.local(4));
+        // Scripts reach the clips of both.
+        let play = |name: &str| AnimationRequest {
+            node: 1,
+            action: AnimationAction::Play(name.into()),
+        };
+        assert!(both.apply(&play("Arm")) && !both.apply(&play("Fly")));
+        let part = both.split(|root| root == 1);
+        assert!(turn(&part, 4) < -0.1 && both.is_empty());
+        // Without an Animator that plays, the Animation has it all.
+        let idle = AnimatorSettings {
+            play_on_start: false,
+            ..of("Hero/anim-0.aanim")
+        };
+        let idle = BTreeMap::from([(1, idle)]);
+        let mut both =
+            SceneAnimators::with_animations(&document(), &idle, &animation, &clips, &none).unwrap();
+        both.advance(0.5);
+        assert!(turn(&both, 3) < -0.1 && both.locals().count() == 3);
     }
 
     #[test]

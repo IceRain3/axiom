@@ -27,7 +27,7 @@ components (on empty objects only); the others are effect components
 | Text Mesh | `text_mesh` | A text in the world on the object's XY plane, unlit, without a Canvas: text, line height in metres, colour, the point of the text at the object, line spacing. Scripts read and change it as `ctx.text`. Drawn over Sprite Renderers behind it; at most 1024 in a scene. |
 | Canvas Renderer | `canvas_renderer` | Cull transparent mesh. **Stored only** until Canvas UI is drawn. |
 
-Limits: Camera and Light need an object without a mesh; cameras have no
+Limits: cameras have no
 near/far clip, orthographic projection or viewport rectangle settings yet;
 the solid background colour is in linear light before tone mapping, so it
 looks darker than picked when post-processing is on.

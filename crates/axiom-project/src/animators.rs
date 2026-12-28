@@ -27,11 +27,12 @@ impl Animators {
         self.components.is_empty() && self.legacy.is_empty()
     }
 
-    /// Animators and Animations together, as the game plays them.
+    /// Animators and Animations together: of an object with both, the
+    /// Animator.
     pub fn players(&self) -> BTreeMap<u32, AnimatorSettings> {
-        let mut out = self.components.clone();
+        let mut out = self.legacy.clone();
         out.extend(
-            self.legacy
+            self.components
                 .iter()
                 .map(|(id, settings)| (*id, settings.clone())),
         );
@@ -55,15 +56,6 @@ impl Animators {
                 return Err(Error("Animator on an unknown object".into()));
             }
             settings.validate()?;
-        }
-        if self
-            .legacy
-            .keys()
-            .any(|id| self.components.contains_key(id))
-        {
-            return Err(Error(
-                "an object has an Animator or an Animation, not both".into(),
-            ));
         }
         Ok(())
     }

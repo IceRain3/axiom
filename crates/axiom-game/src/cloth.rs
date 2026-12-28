@@ -117,7 +117,8 @@ impl ClothSim {
         settings.validate()?;
         if mesh.vertices.len() > MAX_CLOTH_VERTICES {
             return Err(Error(format!(
-                "Cloth meshes have at most {MAX_CLOTH_VERTICES} vertices"
+                "object {node}: the mesh of a Cloth has at most {MAX_CLOTH_VERTICES} vertices, this one has {}; take a simpler mesh",
+                mesh.vertices.len()
             )));
         }
         if mesh.indices.len() < 3 {

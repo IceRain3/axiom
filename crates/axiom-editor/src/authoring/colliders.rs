@@ -32,7 +32,10 @@ pub(crate) fn fit(session: &ProjectSession, spec: &mut BodySpec) -> Result<()> {
     let mut lo = Vec3::splat(f32::INFINITY);
     let mut hi = Vec3::splat(f32::NEG_INFINITY);
     let mut points = Vec::new();
-    if let Some(settings) = session.project().effects.terrains.get(&spec.node) {
+    let project = session.project();
+    let terrain = project.terrain_of(spec.node);
+    let terrain = terrain.filter(|_| spec.shape == ColliderShape::Terrain || node.asset.is_none());
+    if let Some(settings) = terrain.and_then(|id| project.effects.terrains.get(&id)) {
         let size = Vec3::from_array(settings.size);
         for corner in [Vec3::ZERO, size] {
             points.push(back * (matrix.transform_point3(corner) - origin));
@@ -82,22 +85,10 @@ pub(crate) fn fit(session: &ProjectSession, spec: &mut BodySpec) -> Result<()> {
 }
 
 pub(crate) fn add_reason(session: &ProjectSession, id: u32) -> Option<&'static str> {
-    let project = session.project();
-    if project.physics.character_controllers.contains_key(&id) {
-        Some("A Character Controller is already the object's capsule.")
-    } else if project.cameras.components.contains_key(&id) {
-        Some("Camera objects do not support colliders yet.")
-    } else if project.lights.components.contains_key(&id) {
-        Some("Light objects do not take colliders.")
-    } else if project
-        .rules
-        .as_ref()
+    let rules = session.project().rules.as_ref();
+    rules
         .is_some_and(|rules| rules.pickups.contains(&id))
-    {
-        Some("Legacy pickups cannot have a physics body.")
-    } else {
-        None
-    }
+        .then_some("Legacy pickups cannot have a physics body.")
 }
 
 /// Add colliders to objects; an object with a collider gets another one
@@ -126,19 +117,10 @@ pub(crate) fn add(session: &mut ProjectSession, id: u32, shape: ColliderShape) -
                 "The object already has a collider: a Terrain Collider goes first.".into(),
             ))
         }
-        ColliderShape::Terrain if !project.effects.terrains.contains_key(&id) => {
+        ColliderShape::Terrain if project.terrain_of(id).is_none() => {
             return Err(Error(
                 "A Terrain Collider needs a Terrain on the object.".into(),
             ))
-        }
-        ColliderShape::Mesh
-            if !project
-                .scene
-                .nodes
-                .iter()
-                .any(|node| node.id == project.owner_of(id) && node.asset.is_some()) =>
-        {
-            return Err(Error("A Mesh Collider needs an object with a mesh.".into()))
         }
         _ => {}
     }
@@ -162,11 +144,7 @@ pub(crate) fn rigidbody_reason(session: &ProjectSession, id: u32) -> Option<&'st
     } else if project.collider(id).is_some() {
         None
     } else {
-        add_reason(session, id).map(|reason| match reason {
-            "Camera objects do not support colliders yet." => "Cameras cannot have a Rigidbody.",
-            "Light objects do not take colliders." => "Lights cannot have a Rigidbody.",
-            other => other,
-        })
+        add_reason(session, id)
     }
 }
 
@@ -180,19 +158,9 @@ pub(crate) fn add_rigidbody(session: &mut ProjectSession, id: u32) -> Result<()>
     session.set_collider(id, spec)
 }
 
-/// The body an object gets with a Rigidbody: its collider made dynamic, or
-/// a box fitted to its mesh.
+/// The body an object gets with a Rigidbody: its collider made dynamic, the
+/// capsule of its Character Controller, or a box fitted to its mesh.
 pub(crate) fn rigidbody_spec(session: &ProjectSession, id: u32) -> Result<BodySpec> {
-    if session
-        .project()
-        .physics
-        .character_controllers
-        .contains_key(&id)
-    {
-        return Err(Error(
-            "an object with a Character Controller cannot have a Rigidbody".into(),
-        ));
-    }
     let spec = match session.project().collider(id) {
         Some(spec) => BodySpec {
             dynamic: true,
@@ -208,7 +176,16 @@ pub(crate) fn rigidbody_spec(session: &ProjectSession, id: u32) -> Result<BodySp
                 collision: CollisionFilter::default(),
                 dynamic: true,
             };
-            fit(session, &mut spec)?;
+            let walkers = &session.project().physics.character_controllers;
+            match walkers.get(&id) {
+                // The size it moves with, not another one around it.
+                Some(capsule) => {
+                    spec.shape = ColliderShape::Capsule;
+                    spec.half_extents = capsule.half_extents();
+                    spec.collider.center = capsule.center;
+                }
+                None => fit(session, &mut spec)?,
+            }
             spec
         }
     };

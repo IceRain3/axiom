@@ -1,5 +1,7 @@
 //! Authoring host contracts. Project data is independent of its UI provider.
 mod animation;
+#[cfg(test)]
+mod together;
 
 use crate::object_catalog::{AddRequest, DeleteRequest, ObjectType};
 use crate::plugins::{OptionalProvider, PluginSettings};
@@ -626,8 +628,16 @@ impl ProjectSession {
         use axiom_project::EffectKind;
         let mut candidate = self.project.clone();
         for &id in ids {
-            if candidate.effects.has(id, kind) {
+            let terrain = kind == EffectKind::Terrain;
+            if candidate.effects.has(id, kind) || terrain && candidate.terrain_of(id).is_some() {
                 return Err(Error(format!("the object already has a {}", kind.title())));
+            }
+            // A Terrain makes a mesh of its own: beside another one it is on
+            // a hidden node.
+            let mut id = id;
+            if terrain && has_own_mesh(&candidate, id) {
+                let kind = axiom_project::Repeatable::Effect(kind);
+                (candidate, id) = candidate.stage_extra(id, kind)?;
             }
             candidate = candidate.stage_effect(id, kind, Some(None))?;
             // A Tilemap and its Tilemap Renderer come together.
@@ -640,18 +650,6 @@ impl ProjectSession {
                 candidate = candidate.stage_effect(id, partner, Some(None))?;
             }
             if kind == axiom_project::EffectKind::Terrain {
-                if candidate.scene.nodes.iter().any(|node| {
-                    node.id == id
-                        && node.asset.is_some()
-                        && !node
-                            .asset
-                            .as_deref()
-                            .is_some_and(|a| a.starts_with("Terrains/"))
-                }) {
-                    return Err(Error(
-                        "a Terrain makes its own mesh: add it to an empty object".into(),
-                    ));
-                }
                 crate::authoring::terrain::generate(&self.root, &mut candidate, id)?;
             }
         }
@@ -835,6 +833,12 @@ impl ProjectSession {
             {
                 candidate =
                     candidate.stage_event(id, EventComponentKind::EventSystem, Some(None))?;
+            }
+            // It casts its rays through a camera.
+            if kind == EventComponentKind::PhysicsRaycaster
+                && !candidate.cameras.components.contains_key(&id)
+            {
+                give_camera(&mut candidate, id);
             }
             candidate = candidate.stage_event(id, kind, Some(None))?;
         }
@@ -1386,28 +1390,13 @@ impl ProjectSession {
         }
         let mut candidate = self.project.clone();
         for &id in ids {
-            let node = candidate
-                .scene
-                .nodes
-                .iter()
-                .find(|node| node.id == id)
-                .ok_or_else(|| Error(format!("no object {id}")))?;
-            let has_mesh = node.asset.is_some();
+            if !candidate.scene.nodes.iter().any(|node| node.id == id) {
+                return Err(Error(format!("no object {id}")));
+            }
             if candidate.physics.has(id, kind) {
                 return Err(Error(format!("the object already has a {}", kind.title())));
             }
             match kind {
-                axiom_project::PhysicsKind::CharacterController
-                    if candidate.collider(id).is_some() =>
-                {
-                    return Err(Error(
-                        "a Character Controller is its own capsule: remove the object's collider and Rigidbody first"
-                            .into(),
-                    ))
-                }
-                axiom_project::PhysicsKind::Cloth if !has_mesh => {
-                    return Err(Error("Cloth needs an object with a mesh".into()))
-                }
                 // A further joint acts on its object's Rigidbody.
                 kind if kind.needs_rigidbody()
                     && !candidate
@@ -1415,11 +1404,6 @@ impl ProjectSession {
                         .is_some_and(|spec| spec.dynamic) =>
                 {
                     let id = candidate.owner_of(id);
-                    if candidate.physics.character_controllers.contains_key(&id) {
-                        return Err(Error(
-                            "an object with a Character Controller cannot have a Rigidbody".into(),
-                        ));
-                    }
                     let spec = crate::authoring::colliders::rigidbody_spec(self, id)?;
                     candidate = candidate.stage_collider(id, Some(spec))?;
                 }
@@ -2598,7 +2582,7 @@ impl ProjectSession {
         Ok(())
     }
 
-    /// Give empty objects a Camera (Add Component › Рендеринг › Camera);
+    /// Give objects a Camera (Add Component › Рендеринг › Camera);
     /// one undo step.
     pub fn add_camera(&mut self, ids: &[u32]) -> Result<()> {
         if ids.is_empty() || ids.len() > 64 {
@@ -2609,18 +2593,7 @@ impl ProjectSession {
             if candidate.cameras.components.contains_key(&id) {
                 return Err(Error("the object already has a Camera".into()));
             }
-            if !candidate.empty_nodes.contains(&id) {
-                return Err(Error(
-                    "a Camera goes on an object without a mesh (an empty object)".into(),
-                ));
-            }
-            candidate
-                .cameras
-                .components
-                .insert(id, axiom_project::CameraSettings::default());
-            if candidate.cameras.main.is_none() {
-                candidate.cameras.main = Some(id);
-            }
+            give_camera(&mut candidate, id);
         }
         candidate.validated_scene()?;
         self.publish(candidate, false)
@@ -2638,7 +2611,7 @@ impl ProjectSession {
         self.publish(candidate, false)
     }
 
-    /// Give empty objects a (point) Light; one undo step.
+    /// Give objects a (point) Light; one undo step.
     pub fn add_light(&mut self, ids: &[u32]) -> Result<()> {
         if ids.is_empty() || ids.len() > 64 {
             return Err(Error("select objects for the Light".into()));
@@ -2647,11 +2620,6 @@ impl ProjectSession {
         for &id in ids {
             if candidate.lights.components.contains_key(&id) {
                 return Err(Error("the object already has a Light".into()));
-            }
-            if !candidate.empty_nodes.contains(&id) {
-                return Err(Error(
-                    "a Light goes on an object without a mesh (an empty object)".into(),
-                ));
             }
             candidate.lights.components.insert(
                 id,
@@ -3770,6 +3738,21 @@ fn launch(mut app: Application) -> Result<()> {
     shutdown
 }
 
+/// Whether an object has a mesh that no Terrain made.
+fn has_own_mesh(project: &Project, id: u32) -> bool {
+    let mut nodes = project.scene.nodes.iter();
+    let mesh = nodes.find(|node| node.id == id);
+    let mesh = mesh.and_then(|node| node.asset.as_deref());
+    mesh.is_some_and(|path| !path.starts_with("Terrains/"))
+}
+
+/// A Camera with its defaults, the main one when there is none.
+fn give_camera(project: &mut Project, id: u32) {
+    let settings = axiom_project::CameraSettings::default();
+    project.cameras.components.insert(id, settings);
+    project.cameras.main.get_or_insert(id);
+}
+
 /// Whether `parent` is a Canvas or lies under one.
 fn under_canvas(project: &Project, parent: Option<u32>) -> bool {
     let mut current = parent;
@@ -4591,7 +4574,7 @@ mod tests {
             lights.rig.directional.direction[1] > 0.5,
             "the sun is above"
         );
-        assert!(crate::authoring::colliders::add_reason(&session, sun).is_some());
+        assert!(crate::authoring::colliders::add_reason(&session, sun).is_none());
 
         let copy = session.duplicate(None).unwrap()[0];
         assert_eq!(
@@ -5015,6 +4998,7 @@ mod tests {
         let light = session
             .add_object(request, ObjectType::Light(axiom_project::LightKind::Point))
             .unwrap();
+        crate::authoring::colliders::add_rigidbody(&mut session, light).unwrap();
         assert!(crate::authoring::colliders::rigidbody_reason(&session, light).is_some());
     }
 

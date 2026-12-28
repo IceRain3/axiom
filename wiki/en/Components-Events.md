@@ -34,8 +34,6 @@ Finds the visible objects (their meshes) of this object and its children under t
 
 Goes on an object with a camera. A ray from the camera through the pointer finds the nearest collider, and its object gets the events. “Layer mask”: the layers of the colliders that catch events (as Layer and Mask of a collider).
 
-*Goes on an object with a camera.*
-
 | Field | What it is | At first |
 | --- | --- | --- |
 | Layer mask | number | 4294967295 |

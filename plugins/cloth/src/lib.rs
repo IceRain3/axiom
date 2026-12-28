@@ -165,14 +165,13 @@ fn set_axis(settings: &mut Value, key: &str, value: &Value) -> PluginResult<bool
 }
 
 #[allow(clippy::vec_init_then_push)]
-fn top_rows(settings: &Value, id: u64, context: &Value) -> Vec<Ui> {
-    let _ = (settings, id, context);
-    #[allow(unused_mut)]
-    let mut rows: Vec<Ui> = Vec::new();
+fn top_rows(_settings: &Value, _id: u64, context: &Value) -> Vec<Ui> {
     if context["has_mesh"] == false {
-        rows.push(Ui::hint("Ткани нужен объект с мешем."));
+        return vec![Ui::hint(
+            "Нет меша: ткани не из чего получиться. Дайте объекту меш.",
+        )];
     }
-    rows
+    Vec::new()
 }
 
 fn bottom_rows(_settings: &Value, _id: u64, _context: &Value) -> Vec<Ui> {

@@ -131,6 +131,9 @@ impl Supplier for Parts {
             roots.extend(pasted.first());
         }
         project.settle_extras();
+        if let Some(fit) = project.for_game() {
+            project = fit;
+        }
         project.pools.push(Pool {
             path: wanted.pool(),
             roots,
@@ -185,6 +188,12 @@ impl Supplier for Parts {
         }
         drop(asleep);
         object.set_component(node, &name, settings.as_ref())?;
+        let walks = object.physics.character_controllers.contains_key(&node);
+        if walks && object.collider(node).is_some() {
+            return Err(Error(
+                "a Character Controller and a collider or Rigidbody cannot be put together while the game runs; put them on the object in the editor, or give the collider to a child".into(),
+            ));
+        }
         let kind = name.kind();
         let game = if kind == Kind::Shown {
             None

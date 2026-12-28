@@ -291,14 +291,6 @@ impl Project {
                 return Err(Error("unknown paste parent".into()));
             }
         }
-        // Scripts may combine them in a running game, scenes do not.
-        if clip.objects.iter().any(|object| {
-            object.collider.is_some() && (object.camera.is_some() || object.light.is_some())
-        }) {
-            return Err(Error(
-                "colliders require a non-camera, non-light object".into(),
-            ));
-        }
         let mut candidate = self.clone();
         let roots = candidate.paste_objects(clip, target)?;
         candidate.settle_extras();

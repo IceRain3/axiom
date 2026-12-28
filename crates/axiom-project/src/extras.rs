@@ -41,7 +41,8 @@ pub enum Repeatable {
 
 impl Repeatable {
     /// An effect component Unity-like objects may repeat. The others
-    /// describe the object as a whole (Grid, Terrain, Sorting Group…).
+    /// describe the object as a whole (Grid, Sorting Group…). A Terrain is
+    /// on a hidden node when its object has a mesh, and there is only one.
     pub fn effect(kind: EffectKind) -> Option<Self> {
         use EffectKind as K;
         matches!(
@@ -69,6 +70,7 @@ impl Repeatable {
                 | K::SpriteRenderer
                 | K::DecalProjector
                 | K::TextMesh
+                | K::Terrain
         )
         .then_some(Self::Effect(kind))
     }
@@ -240,11 +242,18 @@ impl Project {
         }
     }
 
-    /// A Light or a plain collider may not fit the object itself.
+    fn has_mesh(&self, id: u32) -> bool {
+        let mut nodes = self.scene.nodes.iter();
+        nodes.any(|node| node.id == id && node.asset.is_some())
+    }
+
+    /// Whether a component may leave its hidden node for the object.
     fn movable(&self, owner: u32, kind: Repeatable) -> bool {
         match kind {
-            Repeatable::Light => self.empty_nodes.contains(&owner),
+            // A Character Controller has a body of its own in a game.
             Repeatable::Collider => !self.physics.character_controllers.contains_key(&owner),
+            // A Terrain is the mesh of its node.
+            Repeatable::Effect(EffectKind::Terrain) => !self.has_mesh(owner),
             _ => true,
         }
     }
@@ -294,6 +303,9 @@ impl Project {
                 let value = some(self.effects.get(from, kind))?;
                 self.effects.set(to, kind, Some(Some(value)))?;
                 self.effects.set(from, kind, None)?;
+                if kind == EffectKind::Terrain {
+                    self.move_mesh(from, to);
+                }
             }
             Repeatable::Physics(kind) => {
                 let value = some(self.physics.get(from, kind))?;
@@ -319,6 +331,23 @@ impl Project {
         Ok(())
     }
 
+    fn move_mesh(&mut self, from: u32, to: u32) {
+        let mut nodes = self.scene.nodes.iter_mut();
+        let Some(mesh) = nodes
+            .find(|node| node.id == from)
+            .and_then(|node| node.asset.take())
+        else {
+            return;
+        };
+        self.empty_nodes.insert(from);
+        let mut nodes = self.scene.nodes.iter_mut();
+        if let Some(node) = nodes.find(|node| node.id == to) {
+            node.asset = Some(mesh);
+            self.empty_nodes.remove(&to);
+            self.meshes.empty_filters.remove(&to);
+        }
+    }
+
     pub(crate) fn validate_extras(&self) -> Result<()> {
         if self.extras.is_empty() {
             return Ok(());
@@ -338,7 +367,10 @@ impl Project {
             if self.extras.contains_key(&extra.owner) || node.parent != Some(extra.owner) {
                 return wrong("must be a direct child of its object");
             }
-            if node.transform != Transform::default() || !self.empty_nodes.contains(id) {
+            // The mesh of a Terrain is made from it.
+            let terrain = extra.component == Repeatable::Effect(EffectKind::Terrain);
+            let empty = self.empty_nodes.contains(id) || terrain && node.asset.is_some();
+            if node.transform != Transform::default() || !empty {
                 return wrong("must be empty and at its object's place");
             }
             if self.scripts.contains_key(id) || self.prefabs.contains_key(id) {
@@ -374,6 +406,13 @@ impl Project {
             .iter()
             .map(|(&id, extra)| (id, extra.owner))
             .collect()
+    }
+
+    /// Navigation components, and which objects obstacles are of.
+    pub fn obstacle_owners(&self) -> BTreeMap<u32, u32> {
+        let mut owners = self.extra_owners();
+        owners.retain(|id, _| self.navigation.obstacles.contains_key(id));
+        owners
     }
 
     /// Physics components with the repeated ones on their objects.

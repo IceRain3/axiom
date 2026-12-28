@@ -274,9 +274,9 @@ mod tests {
                 Some(Some(json!({"start": 2, "end": 3}))),
             )
             .unwrap();
-        assert!(staged
+        staged
             .stage_navigation(1, Kind::NavMeshObstacle, Some(None))
-            .is_err());
+            .unwrap();
         assert!(staged
             .stage_navigation(2, Kind::OffMeshLink, Some(Some(json!({"end": 99}))))
             .is_err());

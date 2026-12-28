@@ -35,7 +35,7 @@ World and relative force and torque applied every step to the Rigidbody. Scripts
 
 ## Character Controller
 
-A capsule that only scripts move: `ctx.move = [dx, dy, dz]` (a displacement this step) or `ctx.simple_move = [x, 0, z]` (a speed with gravity). It collides and slides along everything, climbs steps up to **Ступенька**, will not walk up slopes steeper than **Наклон** and keeps **Зазор** from surfaces; `ctx.is_grounded` tells whether it stands on walkable ground. Other bodies see it as a static capsule; it does not push them. It replaces the object's collider and Rigidbody.
+A capsule that only scripts move: `ctx.move = [dx, dy, dz]` (a displacement this step) or `ctx.simple_move = [x, 0, z]` (a speed with gravity). It collides and slides along everything, climbs steps up to **Ступенька**, will not walk up slopes steeper than **Наклон** and keeps **Зазор** from surfaces; `ctx.is_grounded` tells whether it stands on walkable ground. Other bodies see it as a static capsule; it does not push them. Its own capsule is the body of the object: a Rigidbody beside it moves nothing, and other colliders of the object are put on a hidden node when the game starts (`Project::for_game`), go along and are passed through by the character itself. While a game runs, `add_component` does not put the two together.
 
 ```rust
 fn update(ctx) {

@@ -5018,9 +5018,23 @@ mod tests {
                 "{start}{}\n{index}",
                 wiki_word(
                     "Компонент даёт объекту одну способность: рисоваться, сталкиваться, звучать. Добавляются кнопкой **Добавить компонент** внизу инспектора. Каждый пункт здесь — отдельный плагин в папке `plugins/`.\n\n\
-                     Одинаковых компонентов на объекте может быть несколько (два коллайдера, три звука), кроме тех, что описывают объект целиком: «Физическое тело», «Камера», «Аниматор», «Холст», «Кнопка» и подобных. Скрипт обращается к первому.",
+                     Одинаковых компонентов на объекте может быть несколько (два коллайдера, три звука), кроме тех, что описывают объект целиком: «Физическое тело», «Камера», «Аниматор», «Холст», «Кнопка» и подобных. Скрипт обращается к первому.\n\n\
+                     Разные компоненты можно соединять как угодно: камера, свет, звук и «Физическое тело» встанут на один куб. Когда двое двигают одно и то же, порядок такой:\n\n\
+                     - «Контроллер персонажа» двигает объект сам. «Физическое тело» рядом с ним не падает и не отлетает, а свои коллайдеры идут вместе с персонажем и ему не мешают.\n\
+                     - «Аниматор» главнее «Анимации»: кость, которую двигает клип аниматора, его. Остальные кости и время, пока аниматор ничего не играет, достаются «Анимации».\n\
+                     - Агент навигации не обходит собственное препятствие, другие агенты обходят.\n\
+                     - «Коллайдер меша» и «Ткань» без меша ничего не делают, инспектор пишет «Нет меша».\n\
+                     - Ландшафт рядом с другим мешем хранится на скрытом узле объекта, рисуются оба.\n\n\
+                     Вместе не ставятся: «Контроллер персонажа» и «Сочленённое тело» (Articulation Body); две раскладки, два рисунка или два элемента управления интерфейса на одном объекте; вторая «Система событий» в сцене.",
                     "A component gives an object one ability: to be drawn, to collide, to sound. They are added with the **Add Component** button at the bottom of the Inspector. Each one here is a plugin of its own in the `plugins/` folder.\n\n\
-                     An object can have several components of one kind (two colliders, three sounds), except those that describe the whole object: Rigidbody, Camera, Animator, Canvas, Button and the like. A script works with the first one.",
+                     An object can have several components of one kind (two colliders, three sounds), except those that describe the whole object: Rigidbody, Camera, Animator, Canvas, Button and the like. A script works with the first one.\n\n\
+                     Different components go together in any way: a camera, a light, a sound and a Rigidbody fit on one cube. When two of them move the same thing, the order is this:\n\n\
+                     - A Character Controller moves the object itself. A Rigidbody beside it neither falls nor is thrown, and its own colliders go with the character and are not in its way.\n\
+                     - An Animator goes before an Animation: a bone that the Animator's clip moves is the Animator's. The other bones, and the time when the Animator plays nothing, are the Animation's.\n\
+                     - A NavMesh Agent does not go around its own obstacle; other agents do.\n\
+                     - A Mesh Collider and a Cloth without a mesh do nothing, and the Inspector says «No mesh».\n\
+                     - A Terrain beside another mesh is kept on a hidden node of the object; both are drawn.\n\n\
+                     These do not go together: a Character Controller and an Articulation Body; two layout groups, two graphics or two controls of the interface on one object; a second Event System in a scene.",
                 )
             ),
         );
@@ -6833,12 +6847,15 @@ mod tests {
                 .clone()
         };
         assert_eq!(entries.len(), 5);
-        // A Physics Raycaster needs a camera: refused on the cube.
+        // A Physics Raycaster needs a camera, and brings it.
         let (namespace, raycaster, _) = entry("Physics Raycaster");
         run_component_entry(&namespace, &raycaster);
-        panels.apply(engine);
-        assert!(panels.status.is_some(), "no camera on the cube");
-        panels.status = None;
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        let session = engine.services().get::<ProjectSession>().unwrap();
+        assert!(!session.project().cameras.is_empty());
+        let session = engine.services_mut().get_mut::<ProjectSession>().unwrap();
+        assert!(session.undo().unwrap());
         for title in [
             "Standalone Input Module",
             "Graphic Raycaster",
@@ -7612,9 +7629,10 @@ mod tests {
         assert_eq!(panels.status, None);
         let (namespace, obstacle, _) = entry("Навигация", "NavMesh Obstacle");
         run_component_entry(&namespace, &obstacle);
-        panels.apply(engine);
-        assert!(panels.status.is_some(), "an agent is not an obstacle");
-        panels.status = None;
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        let session = engine.services_mut().get_mut::<ProjectSession>().unwrap();
+        assert!(session.undo().unwrap());
         panels.refresh(engine);
         let label = format!("Cube {other} ({other})");
         tool_event(
@@ -7913,23 +7931,15 @@ mod tests {
             current.physics.spring_joints[&frame].connected_body,
             Some(door)
         );
-        // The hero: a Character Controller, which refuses a collider.
+        // The hero: a Character Controller and a collider beside it.
         select(engine, hero);
         run("Character Controller");
         assert!(panels.apply(engine));
         assert_eq!(panels.status, None);
         run("Box Collider");
-        panels.apply(engine);
-        assert!(
-            panels
-                .status
-                .as_deref()
-                .is_some_and(|text| text.contains("Character Controller")),
-            "{:?}",
-            panels.status
-        );
-        assert!(project(engine).collider(hero).is_none());
-        panels.status = None;
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        assert!(project(engine).collider(hero).is_some());
         // The flag: cloth on a mesh, with a mesh collider refused nowhere.
         select(engine, flag);
         run("Cloth");
@@ -8236,7 +8246,7 @@ mod tests {
         );
         assert!(panels.apply(engine));
         assert!(project(engine).empty_nodes.contains(&ground));
-        // A Terrain on a mesh object is refused.
+        // A Terrain on a mesh object is on a hidden node.
         engine
             .services_mut()
             .get_mut::<ProjectSession>()
@@ -8244,11 +8254,13 @@ mod tests {
             .select(Some(target))
             .unwrap();
         run("Terrain");
+        assert!(panels.apply(engine));
+        assert_eq!(panels.status, None);
+        let terrain = project(engine).terrain_of(target).unwrap();
+        assert_ne!(terrain, target);
+        run("Terrain");
         panels.apply(engine);
-        assert!(panels
-            .status
-            .as_deref()
-            .is_some_and(|text| text.contains("empty object")));
+        assert!(panels.status.is_some(), "one Terrain on an object");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -8807,12 +8819,13 @@ mod tests {
         tool_event(CAMERA_TOOL, "section", format!("remove/{eye}"), Value::Null);
         assert!(panels.apply(engine));
         assert!(!project(engine).cameras.components.contains_key(&eye));
-        // Cameras and lights stay off objects with meshes.
+        // Cameras go on objects with meshes too.
         let cube = add(engine, "cube");
         select(engine, cube);
         run("Camera");
         assert!(panels.apply(engine));
-        assert!(panels.status.is_some());
+        assert_eq!(panels.status, None);
+        assert!(project(engine).cameras.components.contains_key(&cube));
         let _ = std::fs::remove_dir_all(&root);
     }
 

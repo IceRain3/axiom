@@ -340,11 +340,6 @@ impl NavComponents {
         if self.objects().into_iter().any(|id| !known(id)) {
             return Err(Error("navigation component on an unknown object".into()));
         }
-        if self.agents.keys().any(|id| self.obstacles.contains_key(id)) {
-            return Err(Error(
-                "an object is a NavMesh Agent or a NavMesh Obstacle, not both".into(),
-            ));
-        }
         for agent in self.agents.values() {
             agent.validate()?;
             if agent.target.is_some_and(|target| !known(target)) {
@@ -1374,6 +1369,10 @@ impl Agent {
 #[derive(Debug, Clone)]
 struct Obstacle {
     node: u32,
+    /// Its object: an agent does not avoid what is its own.
+    owner: u32,
+    /// The floors blocked by all others, for the agent on its object.
+    others: Option<Vec<bool>>,
     settings: NavMeshObstacleSettings,
     /// World footprint: centre, half-axes (x and z), vertical extent.
     center: Vec3,
@@ -1392,6 +1391,12 @@ struct Link {
     settings: OffMeshLinkSettings,
     edge: Option<LinkEdge>,
     started: bool,
+}
+
+/// The floors blocked for an agent.
+fn blocked_for<'a>(obstacles: &'a [Obstacle], all: &'a [bool], agent: u32) -> &'a [bool] {
+    let mut own = obstacles.iter().filter(|own| own.owner == agent);
+    own.find_map(|own| own.others.as_deref()).unwrap_or(all)
 }
 
 /// Agents, obstacles and links of a running game over its baked floors.
@@ -1469,6 +1474,8 @@ impl NavRuntime {
                 .iter()
                 .map(|(&node, settings)| Obstacle {
                     node,
+                    owner: node,
+                    others: None,
                     settings: *settings,
                     center: Vec3::ZERO,
                     axes: [Vec3::ZERO; 2],
@@ -1490,6 +1497,15 @@ impl NavRuntime {
                     started: false,
                 })
                 .collect(),
+        }
+    }
+
+    /// Obstacles that are components of another object than their node.
+    pub fn set_owners(&mut self, owners: &BTreeMap<u32, u32>) {
+        for obstacle in &mut self.obstacles {
+            if let Some(owner) = owners.get(&obstacle.node) {
+                obstacle.owner = *owner;
+            }
         }
     }
 
@@ -1518,6 +1534,7 @@ impl NavRuntime {
         self.blocked = vec![false; self.mesh.heights.len()];
         for obstacle in &mut self.obstacles {
             obstacle.carved_at = None;
+            obstacle.others = None;
         }
         for link in &mut self.links {
             link.started = false;
@@ -1597,6 +1614,7 @@ impl NavRuntime {
         for obstacle in &mut self.obstacles {
             obstacle.started = false;
             obstacle.carved_at = None;
+            obstacle.others = None;
             obstacle.still = 0.0;
         }
         for link in &mut self.links {
@@ -1775,7 +1793,8 @@ impl NavRuntime {
             agent.scale = scale;
             agent.yaw = yaw_of(matrix);
             let feet = translation - Vec3::Y * agent.settings.base_offset;
-            match self.mesh.nearest(feet, 2.0, &self.blocked) {
+            let blocked = blocked_for(&self.obstacles, &self.blocked, agent.node);
+            match self.mesh.nearest(feet, 2.0, blocked) {
                 Some(node) => {
                     let floor = self.mesh.position(node);
                     agent.on_navmesh = true;
@@ -1853,8 +1872,8 @@ impl NavRuntime {
             let links = self.link_edges(agent.settings.auto_traverse_off_mesh_link);
             let path = agent.destination.and_then(|to| {
                 let from = agent.position;
-                self.mesh
-                    .path(&mut self.search, from, to, &links, &self.blocked)
+                let blocked = blocked_for(&self.obstacles, &self.blocked, agent.node);
+                self.mesh.path(&mut self.search, from, to, &links, blocked)
             });
             let agent = &mut self.agents[index];
             agent.repath = false;
@@ -1979,22 +1998,38 @@ impl NavRuntime {
     }
 
     fn carve(&mut self) {
-        self.blocked.iter_mut().for_each(|blocked| *blocked = false);
+        let own =
+            |obstacle: &Obstacle| obstacle.carved_at.is_some() && self.is_agent(obstacle.owner);
+        let owners: Vec<Option<u32>> = self
+            .obstacles
+            .iter()
+            .map(|obstacle| own(obstacle).then_some(obstacle.owner))
+            .collect();
+        self.blocked = self.blocked_without(None);
+        for (at, owner) in owners.into_iter().enumerate() {
+            self.obstacles[at].others = owner.map(|owner| self.blocked_without(Some(owner)));
+        }
+    }
+
+    /// The floors obstacles block, but for those of an object.
+    fn blocked_without(&self, owner: Option<u32>) -> Vec<bool> {
+        let mut blocked = vec![false; self.mesh.heights.len()];
         let radius = self.radius;
         for obstacle in &self.obstacles {
-            if obstacle.carved_at.is_none() {
+            if obstacle.carved_at.is_none() || owner == Some(obstacle.owner) {
                 continue;
             }
-            for node in 0..self.mesh.heights.len() {
+            for (node, blocked) in blocked.iter_mut().enumerate() {
                 let point = self.mesh.position(node);
                 if point.y < obstacle.bottom - self.mesh.step || point.y > obstacle.top + 0.1 {
                     continue;
                 }
                 if obstacle_distance(obstacle, point) < radius {
-                    self.blocked[node] = true;
+                    *blocked = true;
                 }
             }
         }
+        blocked
     }
 
     fn move_agent(&mut self, index: usize, dt: f32, others: &[(Vec3, Vec3, f32, u32, bool)]) {
@@ -2002,6 +2037,7 @@ impl NavRuntime {
             .obstacles
             .iter()
             .filter(|obstacle| obstacle.started && obstacle.carved_at.is_none())
+            .filter(|obstacle| obstacle.owner != self.agents[index].node)
             .map(|obstacle| {
                 let reach = match obstacle.capsule {
                     Some(radius) => radius,
@@ -2018,7 +2054,7 @@ impl NavRuntime {
             })
             .collect();
         let mesh = &self.mesh;
-        let blocked = &self.blocked;
+        let blocked = blocked_for(&self.obstacles, &self.blocked, self.agents[index].node);
         let agent = &mut self.agents[index];
         agent.since_repath += dt;
         let settings = agent.settings;
@@ -2429,6 +2465,37 @@ mod tests {
         components
     }
 
+    /// An agent that is an obstacle too goes its way, and others go around
+    /// it, whether it carves the floors or not.
+    #[test]
+    fn agents_do_not_avoid_their_own_obstacles() {
+        for (carve, node) in [(false, 1), (true, 1), (true, 5)] {
+            let ground = floor(Vec3::new(0.0, -0.5, 0.0), Vec3::new(10.0, 0.5, 10.0));
+            let mut components = components();
+            let own = NavMeshObstacleSettings {
+                carve,
+                carve_only_stationary: false,
+                ..Default::default()
+            };
+            components.obstacles.insert(node, own);
+            let mut runtime = NavRuntime::new(&components, &[ground]);
+            // The second is on a hidden node of the agent.
+            runtime.set_owners(&BTreeMap::from([(5, 1)]));
+            let mut at = Vec3::new(-5.0, 0.0, 0.0);
+            for _ in 0..600 {
+                let world = world_of(BTreeMap::from([
+                    (1, at),
+                    (5, at),
+                    (9, Vec3::new(5.0, 0.0, 0.0)),
+                ]));
+                runtime.step(1.0 / 60.0, &world, &|_| true);
+                at = runtime.agent_matrix(1).unwrap().w_axis.truncate();
+            }
+            assert!(at.distance(Vec3::new(5.0, 0.0, 0.0)) < 0.6, "{carve}: {at}");
+            assert_eq!(runtime.blocked.iter().any(|blocked| *blocked), carve);
+        }
+    }
+
     #[test]
     fn agents_follow_targets_brake_and_stop() {
         let ground = floor(Vec3::new(0.0, -0.5, 0.0), Vec3::new(10.0, 0.5, 10.0));
@@ -2778,7 +2845,7 @@ mod tests {
         assert!(components.validate(|id| id != 9).is_err(), "unknown target");
         let mut both = components.clone();
         both.obstacles.insert(1, Default::default());
-        assert!(both.validate(|_| true).is_err());
+        both.validate(|_| true).unwrap();
         let mut bad = components.clone();
         bad.agents.get_mut(&1).unwrap().radius = 0.0;
         assert!(bad.validate(|_| true).is_err());

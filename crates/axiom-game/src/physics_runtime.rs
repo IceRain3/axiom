@@ -220,11 +220,9 @@ impl PhysicsRuntime {
         // Character controllers: a capsule each (they are kinematic).
         for (&node, settings) in &components.character_controllers {
             let entity = entity(scene, node)?;
-            if body(scene.world, entity).is_some() {
-                return Err(Error(format!(
-                    "object {node}: a Character Controller replaces its collider and Rigidbody"
-                )));
-            }
+            // It takes the place of any other body: it is what moves the
+            // object. Hosts keep the object's colliders on another node.
+            scene.frozen.remove(&entity);
             let mut capsule = Body3d::fixed(
                 (world_of(node).w_axis.truncate() + Vec3::from_array(settings.center)).to_array(),
                 settings.half_extents(),
@@ -254,8 +252,9 @@ impl PhysicsRuntime {
             joint3d::initialize(scene.world)?;
         }
         for (kind, node, settings) in joints {
-            let owner = runtime.attach_joint(scene, kind, node, settings)?;
-            runtime.joints.push((node, kind, owner));
+            if let Some(owner) = runtime.attach_joint(scene, kind, node, settings)? {
+                runtime.joints.push((node, kind, owner));
+            }
         }
         for (&node, settings) in &components.articulations {
             let Some(parent) = articulated_parent(components, scene.parents, node) else {
@@ -270,6 +269,8 @@ impl PhysicsRuntime {
             let entity = entity(scene, node)?;
             match body(scene.world, entity) {
                 Some(body) if body.inverse_mass > 0.0 => {}
+                // Forces do not move it.
+                Some(body) if body.kinematic => continue,
                 _ => {
                     return Err(Error(format!(
                         "object {node}: a Constant Force needs a Rigidbody"
@@ -292,11 +293,10 @@ impl PhysicsRuntime {
                 }
                 current = scene.parents.get(&parent).copied();
             }
-            let (vehicle, vehicle_entity) = vehicle.ok_or_else(|| {
-                Error(format!(
-                    "object {node}: a Wheel Collider needs a Rigidbody on an object above it"
-                ))
-            })?;
+            // A wheel of nothing carries nothing; the inspector tells it.
+            let Some((vehicle, vehicle_entity)) = vehicle else {
+                continue;
+            };
             enable_rotation(scene, vehicle_entity)?;
             runtime.wheels.push(Wheel {
                 node,
@@ -313,9 +313,10 @@ impl PhysicsRuntime {
             });
         }
         for (&node, settings) in &components.cloths {
-            let mesh = cloth_meshes
-                .get(&node)
-                .ok_or_else(|| Error(format!("object {node}: Cloth needs a mesh")))?;
+            // Without a mesh there is nothing to hang.
+            let Some(mesh) = cloth_meshes.get(&node) else {
+                continue;
+            };
             let pose = world_of(node);
             runtime
                 .cloths
@@ -331,10 +332,20 @@ impl PhysicsRuntime {
         kind: PhysicsKind,
         node: u32,
         settings: &JointSettings,
-    ) -> Result<u32> {
+    ) -> Result<Option<u32>> {
         let a = entity(scene, node)?;
         match body(scene.world, a) {
             Some(body) if body.inverse_mass > 0.0 => {}
+            // A joint pulls what hangs on a kinematic body, not the body.
+            Some(own) if own.kinematic => {
+                let other = settings.connected_body.map(|other| entity(scene, other));
+                let other = other
+                    .transpose()?
+                    .and_then(|other| body(scene.world, other));
+                if !other.is_some_and(|other| other.inverse_mass > 0.0) {
+                    return Ok(None);
+                }
+            }
             _ => {
                 return Err(Error(format!(
                     "object {node}: a {} needs a Rigidbody",
@@ -485,7 +496,7 @@ impl PhysicsRuntime {
             .world
             .spawn(format!("{} {node}", kind.title()), [0.0; 2], [0.0; 2])?;
         joint3d::attach(scene.world, owner, joint)?;
-        Ok(owner)
+        Ok(Some(owner))
     }
 
     fn attach_articulation(

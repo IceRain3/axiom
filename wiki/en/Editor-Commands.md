@@ -37,7 +37,7 @@ Input: `ids` (array, optional), `kind` (string).
 
 ### add_camera
 
-*change* — Give empty objects (default: the selection) a Camera (Add Component › Rendering › Camera); the first becomes the main camera if there is none. One undo step.
+*change* — Give objects (default: the selection) a Camera (Add Component › Rendering › Camera); the first becomes the main camera if there is none. One undo step.
 
 Input: `ids` (array, optional).
 
@@ -55,7 +55,7 @@ Input: `ids` (array, optional), `kind` (string).
 
 ### add_effect
 
-*change* — Add an effect component with default settings to the given objects (default: the selection): kind is halo, lens_flare, line_renderer, trail_renderer, projector, visual_effect, billboard_renderer, sprite_shape_renderer, sprite_mask, particle_system_force_field, wind_zone, grid, volume, terrain (terrain generates its mesh, only on an object without another mesh), tilemap (adds its Tilemap Renderer too), tilemap_renderer (adds the Tilemap it draws), video_player, playable_director, ui_document, flare_layer, lod_group, light_anchor (moves its light around the target), light_probe_group, light_probe_proxy_volume, occlusion_area, occlusion_portal, reflection_probe, skybox, sorting_group, sprite_renderer, streaming_controller, decal_projector, canvas_renderer or text_mesh (a text in the world, without a Canvas). One undo step.
+*change* — Add an effect component with default settings to the given objects (default: the selection): kind is halo, lens_flare, line_renderer, trail_renderer, projector, visual_effect, billboard_renderer, sprite_shape_renderer, sprite_mask, particle_system_force_field, wind_zone, grid, volume, terrain (generates its mesh; beside another mesh it is on a hidden node; one on an object), tilemap (adds its Tilemap Renderer too), tilemap_renderer (adds the Tilemap it draws), video_player, playable_director, ui_document, flare_layer, lod_group, light_anchor (moves its light around the target), light_probe_group, light_probe_proxy_volume, occlusion_area, occlusion_portal, reflection_probe, skybox, sorting_group, sprite_renderer, streaming_controller, decal_projector, canvas_renderer or text_mesh (a text in the world, without a Canvas). One undo step.
 
 Input: `ids` (array, optional), `kind` (string).
 
@@ -67,7 +67,7 @@ Input: `ids` (array, optional), `kind` (string).
 
 ### add_light
 
-*change* — Give empty objects (default: the selection) a point Light (Add Component › Rendering › Light); edit it with edit_light. One undo step.
+*change* — Give objects (default: the selection) a point Light (Add Component › Rendering › Light); edit it with edit_light. One undo step.
 
 Input: `ids` (array, optional).
 

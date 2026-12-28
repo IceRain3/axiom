@@ -7,8 +7,6 @@ Components from **Add Component › Rendering**. The values in the tables are th
 
 “Sky” is the Skybox of this object or the default sky; “Color” is a plain background. The Scene and Game windows show the background of the main camera. In Front FOV is for the objects with In Front on.
 
-*Goes on an object without a mesh.*
-
 | Field | What it is | At first |
 | --- | --- | --- |
 | Background | choice: Sky, Color | Sky |
@@ -61,8 +59,6 @@ A lens flare where the object is (usually on a light source). It disappears when
 ## Light
 
 Shines in every direction; the yellow circles in the scene are its range. Casts no shadows: only a directional light has them.
-
-*Goes on an object without a mesh.*
 
 | Field | What it is | At first |
 | --- | --- | --- |

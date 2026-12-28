@@ -9,8 +9,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 impl Project {
-    /// Physics components on known objects, and no Character Controller
-    /// on an object with a collider (it is its own capsule).
+    /// Physics components on known objects. Cloth and Mesh Colliders without
+    /// a mesh are there but do nothing.
     pub(crate) fn validate_physics(&self) -> Result<()> {
         let nodes = self.nodes_by_id();
         let known = |id: u32| nodes.contains_key(&id);
@@ -21,25 +21,9 @@ impl Project {
             self.game_physics().validate(known)?;
             self.game_constraints().validate(known)?;
         }
-        for &id in self.physics.character_controllers.keys() {
-            if self.collider(id).is_some() {
-                return Err(Error(format!(
-                    "object {id}: a Character Controller cannot share its object with a collider or Rigidbody"
-                )));
-            }
-        }
-        for &id in self.physics.cloths.keys() {
-            if !nodes.get(&id).is_some_and(|node| node.asset.is_some()) {
-                return Err(Error(format!(
-                    "object {id}: Cloth needs an object with a mesh"
-                )));
-            }
-        }
         if let Some(rules) = &self.rules {
             for body in &rules.bodies {
-                if body.shape == ColliderShape::Terrain
-                    && !self.effects.terrains.contains_key(&body.node)
-                {
+                if body.shape == ColliderShape::Terrain && self.terrain_of(body.node).is_none() {
                     return Err(Error(format!(
                         "object {}: a Terrain Collider needs a Terrain",
                         body.node
@@ -69,30 +53,21 @@ impl Project {
             let world = scene.world_matrix(body.node)?;
             match body.shape {
                 ColliderShape::Terrain => {
-                    let settings = self.effects.terrains.get(&body.node).ok_or_else(|| {
+                    let terrain = self.terrain_of(body.node).ok_or_else(|| {
                         Error(format!(
                             "object {}: a Terrain Collider needs a Terrain",
                             body.node
                         ))
                     })?;
+                    let settings = &self.effects.terrains[&terrain];
                     let heights = self
-                        .terrain_heights(root, body.node)
+                        .terrain_heights(root, terrain)
                         .unwrap_or_else(|| vec![0.0; (settings.resolution as usize).pow(2)]);
                     out.insert(body.node, terrain_mesh(settings, &heights, world));
                 }
                 ColliderShape::Mesh => {
-                    let path = if body.collider.mesh.is_empty() {
-                        nodes
-                            .get(&self.owner_of(body.node))
-                            .and_then(|node| node.asset.clone())
-                            .ok_or_else(|| {
-                                Error(format!(
-                                    "object {}: the Mesh Collider has no mesh",
-                                    body.node
-                                ))
-                            })?
-                    } else {
-                        body.collider.mesh.clone()
+                    let Some(path) = self.collider_mesh(body, &nodes) else {
+                        continue;
                     };
                     let id = store.load(root, Path::new(&path))?;
                     let asset = store.get(id)?;
@@ -129,18 +104,105 @@ impl Project {
         Ok(out)
     }
 
+    /// The mesh of a Mesh Collider: its own, or that of its object.
+    fn collider_mesh(
+        &self,
+        body: &axiom_game::BodySpec,
+        nodes: &std::collections::HashMap<u32, &axiom_scene::Node>,
+    ) -> Option<String> {
+        if !body.collider.mesh.is_empty() {
+            return Some(body.collider.mesh.clone());
+        }
+        nodes.get(&self.owner_of(body.node))?.asset.clone()
+    }
+
+    /// Whether an object has a Mesh Collider that finds no mesh.
+    pub fn has_bare_collider(&self, id: u32) -> bool {
+        self.collider(id).is_some_and(|body| {
+            body.shape == ColliderShape::Mesh
+                && self.collider_mesh(body, &self.nodes_by_id()).is_none()
+        })
+    }
+
+    /// The node with the Terrain of an object: itself, or the hidden one
+    /// when the object has a mesh of its own.
+    pub fn terrain_of(&self, id: u32) -> Option<u32> {
+        let has = |id: &u32| self.effects.terrains.contains_key(id);
+        Some(id)
+            .filter(has)
+            .or_else(|| self.extras_of(self.owner_of(id)).find(has))
+    }
+
+    /// The project as the physics of a game can take it, None when it is so
+    /// already: a Character Controller has a capsule for a body, so other
+    /// colliders of its object go with it on a hidden node, and its
+    /// Rigidbody moves nothing. A Mesh Collider without a mesh touches
+    /// nothing.
+    pub fn for_game(&self) -> Option<Project> {
+        let rules = self.rules.as_ref()?;
+        let nodes = self.nodes_by_id();
+        let walks = |id: u32| self.physics.character_controllers.contains_key(&id);
+        let bare = |body: &axiom_game::BodySpec| {
+            body.shape == ColliderShape::Mesh && self.collider_mesh(body, &nodes).is_none()
+        };
+        // The triangles of a mesh do not move: what an Articulation Body
+        // carries is the box around them, as with a Rigidbody.
+        let jointed = |body: &axiom_game::BodySpec| {
+            matches!(body.shape, ColliderShape::Mesh | ColliderShape::Terrain)
+                && !body.dynamic
+                && self.physics.articulations.contains_key(&body.node)
+        };
+        let wrong = |body: &&axiom_game::BodySpec| walks(body.node) || bare(body) || jointed(body);
+        let wrong: Vec<_> = rules.bodies.iter().filter(wrong).cloned().collect();
+        if wrong.is_empty() {
+            return None;
+        }
+        let mut out = self.clone();
+        for mut body in wrong {
+            let (node, bare) = (body.node, bare(&body));
+            let place = |out: &Project| {
+                let mut bodies = out.rules.iter().flat_map(|rules| &rules.bodies);
+                bodies.position(|own| own.node == node)
+            };
+            let bodies = &mut out.rules.as_mut()?.bodies;
+            let at = bodies.iter().position(|own| own.node == node)?;
+            if bare && (walks(node) || !body.dynamic) {
+                bodies.remove(at);
+            } else if bare {
+                // The Rigidbody alone: it falls through everything.
+                body.shape = ColliderShape::Sphere;
+                body.half_extents = [0.5; 3];
+                body.collision.mask = 0;
+                bodies[at] = body;
+            } else if !walks(node) {
+                bodies[at].dynamic = true;
+            } else {
+                body.dynamic = false;
+                let kind = crate::Repeatable::Collider;
+                let (mut moved, id) = out.stage_extra(node, kind).ok()?;
+                body.node = id;
+                let at = place(&moved)?;
+                moved.rules.as_mut()?.bodies[at] = body;
+                if self.inactive.contains(&node) {
+                    // It is switched on and off with its object.
+                    moved.inactive.remove(&id);
+                }
+                out = moved;
+            }
+        }
+        Some(out)
+    }
+
     /// The meshes of objects with Cloth (object space).
     pub fn cloth_meshes(&self, root: &Path) -> Result<BTreeMap<u32, cloth::Mesh>> {
         let mut out = BTreeMap::new();
         let mut store = AssetStore::default();
         for &id in self.physics.cloths.keys() {
-            let path = self
-                .scene
-                .nodes
-                .iter()
-                .find(|node| node.id == id)
-                .and_then(|node| node.asset.clone())
-                .ok_or_else(|| Error(format!("object {id}: Cloth needs an object with a mesh")))?;
+            let mut nodes = self.scene.nodes.iter();
+            let node = nodes.find(|node| node.id == id);
+            let Some(path) = node.and_then(|node| node.asset.clone()) else {
+                continue;
+            };
             let handle = store.load(root, Path::new(&path))?;
             let asset = store.get(handle)?;
             out.insert(
@@ -224,14 +286,20 @@ mod tests {
         assert_eq!(loaded.physics, project.physics);
         let mut runtime = project.start_portable_game(&root).unwrap();
         runtime.shutdown().unwrap();
-        // A Character Controller replaces a collider.
-        let mut conflict = project.clone();
-        conflict
+        // A Character Controller moves the object, its colliders follow.
+        let mut walker = project.clone();
+        walker
             .physics
             .character_controllers
             .insert(7, CharacterControllerSettings::default());
-        assert!(conflict.validated_scene().is_err());
-        // Cloth needs a mesh.
+        walker.validated_scene().unwrap();
+        let fit = walker.for_game().unwrap();
+        assert!(fit.collider(7).is_none() && fit.for_game().is_none());
+        let part = fit.extras_of(7).next().unwrap();
+        assert!(!fit.collider(part).unwrap().dynamic);
+        let mut runtime = walker.start_portable_game(&root).unwrap();
+        runtime.shutdown().unwrap();
+        // Cloth without a mesh does nothing.
         let empty = project
             .scene
             .nodes
@@ -241,7 +309,11 @@ mod tests {
         if let Some(empty) = empty {
             let mut cloth = project.clone();
             cloth.physics.cloths.insert(empty, ClothSettings::default());
-            assert!(cloth.validated_scene().is_err());
+            cloth
+                .start_portable_game(&root)
+                .unwrap()
+                .shutdown()
+                .unwrap();
         }
         // Deleting the connected object makes the hinge hold to the world.
         let (removed, _) = project.stage_delete(7).unwrap();

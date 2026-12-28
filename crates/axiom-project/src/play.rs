@@ -111,6 +111,14 @@ impl Project {
     /// inactive instances. Hosts (the editor's Play and built games) run
     /// this one.
     pub fn for_play(&self, root: &Path) -> Result<Playable> {
+        let mut playable = self.with_prefabs(root)?;
+        if let Some(fit) = playable.project.for_game() {
+            playable.project = fit;
+        }
+        Ok(playable)
+    }
+
+    fn with_prefabs(&self, root: &Path) -> Result<Playable> {
         let mut warnings = Vec::new();
         if self.scripts.is_empty() {
             return Ok(Playable {
@@ -427,6 +435,72 @@ mod tests {
         project.scripts.insert(1, vec![gun]);
         project.validated_scene().unwrap();
         project
+    }
+
+    /// A character with a collider larger than its capsule and a Rigidbody
+    /// walks as without them, takes them along, and stops others with them;
+    /// placed in the scene and made by a script.
+    #[test]
+    fn characters_walk_with_their_own_colliders() {
+        let root = folder("walker");
+        std::fs::write(
+            root.join("Scripts/Walk.rhai"),
+            "fn update(ctx) { ctx.simple_move = [2, 0, 0]; }",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("Scripts/Make.rhai"),
+            r#"fn update(ctx) { if ctx.frame == 1 { ctx.instantiate("Walker", vec3(0, 1, 20)); } }"#,
+        )
+        .unwrap();
+        let nodes = vec![node(1, "Ground", None), node(2, "Walker", None)];
+        let scene = Scene::new(Document { version: 1, nodes }).unwrap();
+        let mut project = Project::from_scene(&root, &scene, None, None).unwrap();
+        project.empty_nodes.extend([1, 2]);
+        project.scene.nodes[1].transform.translation = [0.0, 1.0, 0.0];
+        let body = |node: u32, half: [f32; 3], dynamic: bool| -> axiom_game::BodySpec {
+            serde_json::from_value(json!({"node": node, "half_extents": half, "dynamic": dynamic}))
+                .unwrap()
+        };
+        let bodies = vec![
+            body(1, [50.0, 0.01, 50.0], false),
+            body(2, [0.8, 1.2, 0.8], true),
+        ];
+        project.rules = Some(axiom_game::Rules::physics_only(bodies));
+        let walkers = &mut project.physics.character_controllers;
+        walkers.insert(2, Default::default());
+        project
+            .scripts
+            .insert(2, vec![ScriptComponent::new("Scripts/Walk.rhai")]);
+        let prefab = project.export_prefab(2).unwrap();
+        prefab.save(&root, "Walker.aprefab").unwrap();
+        project
+            .scripts
+            .insert(1, vec![ScriptComponent::new("Scripts/Make.rhai")]);
+        let play = project.for_play(&root).unwrap().project;
+        let mut game = play.start_portable_game(&root).unwrap();
+        for _ in 0..120 {
+            game.advance(axiom_game::FIXED_DT).unwrap();
+        }
+        let game = game.game();
+        let at = game.node_world(2).unwrap().w_axis.truncate();
+        assert!((at.x - 4.0).abs() < 0.2 && (at.y - 1.0).abs() < 0.2, "{at}");
+        // Its box is where it is, wider than the capsule.
+        let hit = |z: f32| {
+            let ray = axiom_physics::queries::Ray {
+                origin: [at.x + 5.0, 1.0, z + 0.7],
+                direction: [-1.0, 0.0, 0.0],
+                distance: 10.0,
+                filter: Default::default(),
+            };
+            let hit = axiom_physics::queries::raycast(game.world(), ray).unwrap();
+            hit.map(|hit| at.x + 5.0 - hit.distance as f32)
+        };
+        for z in [0.0, 20.0] {
+            let face = hit(z).unwrap();
+            assert!((face - at.x - 0.8).abs() < 0.1, "{z}: {face} by {at}");
+        }
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

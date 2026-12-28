@@ -258,6 +258,7 @@ pub fn object(session: &ProjectSession, id: u32) -> Result<Value> {
         "particles": project.particles.components.get(&id),
         "animator": project.animators.components.get(&id),
         "collider": project.collider(id),
+        "collider_without_mesh": project.has_bare_collider(id),
         // Further components of kinds the object has several of: commands
         // take their ids like the object's.
         "components": project
@@ -3204,7 +3205,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
     )?;
     context.command(
         "add_effect",
-        "Add an effect component with default settings to the given objects (default: the selection): kind is halo, lens_flare, line_renderer, trail_renderer, projector, visual_effect, billboard_renderer, sprite_shape_renderer, sprite_mask, particle_system_force_field, wind_zone, grid, volume, terrain (terrain generates its mesh, only on an object without another mesh), tilemap (adds its Tilemap Renderer too), tilemap_renderer (adds the Tilemap it draws), video_player, playable_director, ui_document, flare_layer, lod_group, light_anchor (moves its light around the target), light_probe_group, light_probe_proxy_volume, occlusion_area, occlusion_portal, reflection_probe, skybox, sorting_group, sprite_renderer, streaming_controller, decal_projector, canvas_renderer or text_mesh (a text in the world, without a Canvas). One undo step.",
+        "Add an effect component with default settings to the given objects (default: the selection): kind is halo, lens_flare, line_renderer, trail_renderer, projector, visual_effect, billboard_renderer, sprite_shape_renderer, sprite_mask, particle_system_force_field, wind_zone, grid, volume, terrain (generates its mesh; beside another mesh it is on a hidden node; one on an object), tilemap (adds its Tilemap Renderer too), tilemap_renderer (adds the Tilemap it draws), video_player, playable_director, ui_document, flare_layer, lod_group, light_anchor (moves its light around the target), light_probe_group, light_probe_proxy_volume, occlusion_area, occlusion_portal, reflection_probe, skybox, sorting_group, sprite_renderer, streaming_controller, decal_projector, canvas_renderer or text_mesh (a text in the world, without a Canvas). One undo step.",
         json!({"type":"object","properties":{"kind":{"type":"string"},"ids":{"type":"array","items":{"type":"integer"},"maxItems":64}},"required":["kind"],"additionalProperties":false}),
         json!({"type":"null"}),
         |services, input| {
@@ -3212,7 +3213,9 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
             let session = session_mut(services)?;
             let ids = ids.unwrap_or_else(|| session.selection().to_vec());
             let kind = effect_kind(&kind)?;
-            match Repeatable::effect(kind) {
+            // An object has one Terrain.
+            let repeatable = Repeatable::effect(kind).filter(|_| kind != axiom_project::EffectKind::Terrain);
+            match repeatable {
                 Some(repeatable) => session
                     .add_repeatable(&ids, repeatable, |session, id| session.add_effect(&[id], kind))?,
                 None => session.add_effect(&ids, kind)?,
@@ -3221,8 +3224,8 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
         },
     )?;
     for (name, doc) in [
-        ("add_camera", "Give empty objects (default: the selection) a Camera (Add Component › Rendering › Camera); the first becomes the main camera if there is none. One undo step."),
-        ("add_light", "Give empty objects (default: the selection) a point Light (Add Component › Rendering › Light); edit it with edit_light. One undo step."),
+        ("add_camera", "Give objects (default: the selection) a Camera (Add Component › Rendering › Camera); the first becomes the main camera if there is none. One undo step."),
+        ("add_light", "Give objects (default: the selection) a point Light (Add Component › Rendering › Light); edit it with edit_light. One undo step."),
     ] {
         context.command(
             name,

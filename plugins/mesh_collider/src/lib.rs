@@ -91,6 +91,9 @@ impl ColliderSection {
             .map(|axis| number(collider, &format!("/collider/center/{axis}"), 0.0))
             .collect();
         let mut children = Vec::new();
+        if object["collider_without_mesh"] == true {
+            children.push(Ui::hint("Нет меша: коллайдер ни с чем не сталкивается. Дайте объекту меш или удалите коллайдер."));
+        }
         if self.confirm_remove == Some(id) {
             children.push(Ui::row([
                 Ui::label("Удалить коллайдер?"),

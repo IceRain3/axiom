@@ -5,6 +5,16 @@ A component gives an object one ability: to be drawn, to collide, to sound. They
 
 An object can have several components of one kind (two colliders, three sounds), except those that describe the whole object: Rigidbody, Camera, Animator, Canvas, Button and the like. A script works with the first one.
 
+Different components go together in any way: a camera, a light, a sound and a Rigidbody fit on one cube. When two of them move the same thing, the order is this:
+
+- A Character Controller moves the object itself. A Rigidbody beside it neither falls nor is thrown, and its own colliders go with the character and are not in its way.
+- An Animator goes before an Animation: a bone that the Animator's clip moves is the Animator's. The other bones, and the time when the Animator plays nothing, are the Animation's.
+- A NavMesh Agent does not go around its own obstacle; other agents do.
+- A Mesh Collider and a Cloth without a mesh do nothing, and the Inspector says «No mesh».
+- A Terrain beside another mesh is kept on a hidden node of the object; both are drawn.
+
+These do not go together: a Character Controller and an Articulation Body; two layout groups, two graphics or two controls of the interface on one object; a second Event System in a scene.
+
 ### [[Audio|Components-Audio]]
 
 - Audio Chorus Filter

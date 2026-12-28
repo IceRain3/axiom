@@ -455,14 +455,6 @@ impl Project {
         self.animators.validate(self)?;
         self.validate_prefab_links()?;
         self.validate_switches()?;
-        if self
-            .lights
-            .components
-            .keys()
-            .any(|id| self.cameras.components.contains_key(id))
-        {
-            return Err(Error("a camera object cannot also be a light".into()));
-        }
         self.validate_script_bindings()?;
         self.validate_surfaces()?;
         if let Some(rules) = &self.rules {
@@ -622,6 +614,9 @@ impl Project {
     ) -> Result<R> {
         // A missing rules document means a regular scene with no built-in
         // objective, player or physics bodies, not an invalid game.
+        if let Some(fit) = self.for_game() {
+            return fit.configured_valid(root, valid, make);
+        }
         let default_rules = Rules::native(Vec::new());
         let rules = self.rules.as_ref().unwrap_or(&default_rules);
         // Kept until the game is made: what needs a file again has it.
@@ -650,7 +645,12 @@ impl Project {
                 setup.set_animation(clip.clone())?;
             }
             if !self.animators.is_empty() {
-                setup.set_avatar_animators(&self.animators.players(), &clips, &avatars)?;
+                setup.set_players_of_clips(
+                    &self.animators.components,
+                    &self.animators.legacy,
+                    &clips,
+                    &avatars,
+                )?;
             }
             setup.set_extras(self.extra_owners())?;
             setup.set_pools(self.pools.clone())?;
@@ -690,6 +690,7 @@ impl Project {
                     .collect();
                 setup.set_nav_sources(sources);
                 setup.set_navigation(self.navigation.clone(), &solids)?;
+                setup.set_obstacle_owners(&self.obstacle_owners());
             }
             if !self.events.is_empty() {
                 setup.set_events(

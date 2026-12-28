@@ -648,6 +648,13 @@ impl GameSetup<'_> {
         Ok(())
     }
 
+    /// The objects of the obstacles on hidden nodes, after the navigation.
+    pub fn set_obstacle_owners(&mut self, owners: &BTreeMap<u32, u32>) {
+        if let Some(navigation) = self.navigation {
+            navigation.set_owners(owners);
+        }
+    }
+
     /// What of the objects without a collider agents walk on or around,
     /// for floors baked again while the game runs (`ctx.build_nav_mesh`).
     pub fn set_nav_sources(&mut self, sources: Vec<(u32, navigation::NavSolid)>) {
@@ -747,12 +754,25 @@ impl GameSetup<'_> {
         clips: &BTreeMap<String, std::sync::Arc<axiom_animation::model::ModelClip>>,
         avatars: &BTreeMap<String, std::sync::Arc<axiom_animation::avatar::Avatar>>,
     ) -> Result<()> {
+        self.set_players_of_clips(components, &BTreeMap::new(), clips, avatars)
+    }
+
+    /// [`Self::set_avatar_animators`] and the Animation components. Where an
+    /// object has both, the Animator has the bones its clip moves.
+    pub fn set_players_of_clips(
+        &mut self,
+        components: &BTreeMap<u32, animators::AnimatorSettings>,
+        animations: &BTreeMap<u32, animators::AnimatorSettings>,
+        clips: &BTreeMap<String, std::sync::Arc<axiom_animation::model::ModelClip>>,
+        avatars: &BTreeMap<String, std::sync::Arc<axiom_animation::avatar::Avatar>>,
+    ) -> Result<()> {
         if !self.animators.is_empty() {
             return Err(Error("Animators are already installed".into()));
         }
         let document = self.scene.document();
-        *self.animators =
-            animators::SceneAnimators::with_avatars(document, components, clips, avatars)?;
+        *self.animators = animators::SceneAnimators::with_animations(
+            document, components, animations, clips, avatars,
+        )?;
         Ok(())
     }
 
