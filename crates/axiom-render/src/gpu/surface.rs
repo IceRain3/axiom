@@ -224,6 +224,9 @@ impl GpuContext {
 pub(crate) struct WindowScreen {
     surface: wgpu::Surface<'static>,
     device: wgpu::Device,
+    /// wgpu shows a picture by the queue and does not keep it: when a game
+    /// ends, this thread is the last to use it.
+    _queue: wgpu::Queue,
     configured: wgpu::SurfaceConfiguration,
     counts: bool,
 }
@@ -404,6 +407,7 @@ impl GpuSurface {
         let screen = WindowScreen {
             surface,
             device: self.device.clone(),
+            _queue: self.queue.clone(),
             configured,
             counts: self.counts(),
         };
