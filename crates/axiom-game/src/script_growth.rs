@@ -612,12 +612,7 @@ impl Host {
                 // What scripts changed on the other components of an
                 // element is not in the supplier's settings.
                 let before = (changed.kind == Kind::Ui)
-                    .then(|| {
-                        self.stage
-                            .ui
-                            .as_ref()
-                            .map(|ui| ui.rekey(|id| (id == node).then_some(id)))
-                    })
+                    .then(|| self.stage.ui.as_ref().map(|ui| ui.only(node)))
                     .flatten();
                 self.stage
                     .graft(index, stage, changed.kind)

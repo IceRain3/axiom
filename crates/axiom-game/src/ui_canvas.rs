@@ -59,6 +59,8 @@ impl Frame {
 
 #[derive(Default)]
 struct Painter {
+    /// What the state of its control puts on a graphic.
+    tints: BTreeMap<u32, [f32; 4]>,
     triangles: Vec<Triangle>,
     full: bool,
 }
@@ -162,8 +164,9 @@ pub struct CanvasPainter {
 
 /// A finished drawing and what it was made from.
 struct Kept {
-    components: UiComponents,
-    layout: UiLayout,
+    /// None: they had the stamp.
+    made_of: Option<(UiComponents, UiLayout)>,
+    stamp: Option<[u64; 2]>,
     widgets: WidgetRuntime,
     parents: BTreeMap<u32, u32>,
     /// Matrices of the canvases in the world.
@@ -177,9 +180,11 @@ impl Kept {
         // The ones that change most often first.
         self.widgets == *scene.widgets
             && self.worlds == worlds
-            && self.layout == *scene.layout
+            && self.stamp == scene.stamp
+            && self.made_of.as_ref().is_none_or(|(components, layout)| {
+                layout == scene.layout && components == scene.components
+            })
             && self.parents == *scene.parents
-            && self.components == *scene.components
     }
 }
 
@@ -192,6 +197,9 @@ pub struct CanvasScene<'a> {
     pub parents: &'a BTreeMap<u32, u32>,
     /// World matrix of a canvas object (world-space canvases).
     pub world: &'a dyn Fn(u32) -> Option<Mat4>,
+    /// Numbers that change with the components and the layout
+    /// ([`crate::Game::ui_stamp`]); None: they are compared.
+    pub stamp: Option<[u64; 2]>,
 }
 
 impl CanvasPainter {
@@ -359,8 +367,11 @@ impl CanvasPainter {
             let (screen, sprites) = self.paint_all(renderer, scene)?;
             self.started = true;
             self.kept = Some(Kept {
-                components: scene.components.clone(),
-                layout: scene.layout.clone(),
+                made_of: match scene.stamp {
+                    Some(_) => None,
+                    None => Some((scene.components.clone(), scene.layout.clone())),
+                },
+                stamp: scene.stamp,
                 widgets: scene.widgets.clone(),
                 parents: scene.parents.clone(),
                 worlds,
@@ -385,7 +396,10 @@ impl CanvasPainter {
         let (mut screen, mut sprites) = (Vec::<ScreenBatch>::new(), Vec::<SpriteBatch>::new());
         let mut painter = Painter::default();
         for attempt in 0..2 {
-            painter = Painter::default();
+            painter = Painter {
+                tints: scene.widgets.tints(scene.components, scene.layout),
+                ..Painter::default()
+            };
             self.paint(renderer, scene, &mut painter);
             if !painter.full || attempt == 1 {
                 break;
@@ -578,7 +592,7 @@ impl CanvasPainter {
         {
             return;
         }
-        let tint = scene.widgets.tint(components, scene.layout, node);
+        let tint = painter.tints.get(&node).copied().unwrap_or([1.0; 4]);
         let fade = |color: [f32; 4]| {
             let tinted = multiply(color, tint);
             [tinted[0], tinted[1], tinted[2], tinted[3] * rect.alpha]

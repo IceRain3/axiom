@@ -124,7 +124,7 @@ impl Host {
     pub fn ui_set(&mut self, node: u32, key: &str, value: &Dynamic) -> Outcome<()> {
         let none = |what: &str| fail(format!("{key}: the object has no {what}"));
         // Checked before anything is touched.
-        let has = |test: &dyn Fn(&UiComponents) -> bool| self.stage.ui.as_ref().is_some_and(test);
+        let has = |test: &dyn Fn(&UiComponents) -> bool| self.stage.ui.as_deref().is_some_and(test);
         let within = |value: f32, low: f32, high: f32| {
             if (low..=high).contains(&value) {
                 Ok(value)
@@ -285,7 +285,7 @@ impl crate::stage::Stage {
             return;
         }
         let ui = self.ui.get_or_insert_with(Default::default);
-        let own = ui.rekey(|id| (id == node).then_some(id));
+        let own = ui.only(node);
         self.changed
             .insert((node, Kind::Ui), crate::growth::Pieces::Ui(Box::new(own)));
     }
@@ -614,7 +614,7 @@ mod tests {
         steps(&mut game, 1);
         // As one that a script added: its text is only in the settings.
         game.stage.widgets.inputs.clear();
-        let ui = game.stage.ui.clone().unwrap();
+        let ui = game.ui_components().unwrap().clone();
         game.stage.widgets.focus(&ui, 8);
         let word = |select| TextEdit::Left { word: true, select };
         let one = |select| TextEdit::Left {

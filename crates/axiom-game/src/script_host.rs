@@ -676,7 +676,7 @@ impl Host {
             }),
             "visible" => Dynamic::from(!look.is_some_and(|look| look.hidden)),
             "typing" => {
-                let ui = stage.ui.as_ref();
+                let ui = stage.ui.as_deref();
                 let field = ui.is_some_and(|ui| ui.input_fields.contains_key(&node));
                 maybe(field.then(|| Dynamic::from(stage.widgets.focused == Some(node))))
             }
@@ -707,14 +707,14 @@ impl Host {
                     .get(&node)
                     .is_none_or(|feed| !feed.waits()),
             ),
-            "color" if crate::script_ui::draws(stage.ui.as_ref(), node) => {
-                crate::script_ui::get(stage.ui.as_ref(), node, key)
+            "color" if crate::script_ui::draws(stage.ui.as_deref(), node) => {
+                crate::script_ui::get(stage.ui.as_deref(), node, key)
             }
-            "alpha" if !crate::script_ui::fades(stage.ui.as_ref(), node) => {
+            "alpha" if !crate::script_ui::fades(stage.ui.as_deref(), node) => {
                 Dynamic::from(look.and_then(|look| look.opacity).unwrap_or(1.0))
             }
             _ if crate::script_ui::UI_KEYS.contains(&key) => {
-                crate::script_ui::get(stage.ui.as_ref(), node, key)
+                crate::script_ui::get(stage.ui.as_deref(), node, key)
             }
             "color" => rgb(look.and_then(|look| look.color).unwrap_or([1.0; 3])),
             "light_on" | "light_color" | "light_intensity" | "light_range" | "light_angle" => {
@@ -1174,10 +1174,10 @@ impl Host {
                     (_, mesh) => told(self.stage.set_collider_mesh(index, mesh))?,
                 }
             }
-            "color" if crate::script_ui::draws(self.stage.ui.as_ref(), node) => {
+            "color" if crate::script_ui::draws(self.stage.ui.as_deref(), node) => {
                 self.ui_set(node, key, value)?
             }
-            "alpha" if !crate::script_ui::fades(self.stage.ui.as_ref(), node) => {
+            "alpha" if !crate::script_ui::fades(self.stage.ui.as_deref(), node) => {
                 let alpha = want_number(key, value)?;
                 if !(0.0..=1.0).contains(&alpha) {
                     return fail("alpha is out of range");
@@ -1324,7 +1324,7 @@ impl Host {
                 .unwrap_or_else(|_| value.to_string())
         };
         let in_canvas = |ui: &crate::ui::UiComponents| ui.texts.contains_key(&node);
-        if key == "text" && !self.stage.ui.as_ref().is_some_and(in_canvas) {
+        if key == "text" && !self.stage.ui.as_deref().is_some_and(in_canvas) {
             // A Text Mesh.
             if let Some(text) = self.stage.texts.get_mut(&node) {
                 *text = words();

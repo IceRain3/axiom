@@ -970,6 +970,13 @@ impl UiComponents {
         copy!(input_fields);
     }
 
+    /// The components of one object alone.
+    pub(crate) fn only(&self, id: u32) -> UiComponents {
+        let mut out = UiComponents::default();
+        out.copy_object(self, id, id);
+        out
+    }
+
     pub fn rekey(&self, map: impl Fn(u32) -> Option<u32>) -> UiComponents {
         macro_rules! rekey {
             ($field:ident) => {
@@ -1634,6 +1641,17 @@ impl Solver {
 /// `nodes` are the scene's objects in hierarchy order (siblings in their
 /// order); `world` gives a world-space canvas object's world matrix.
 pub fn layout(components: &UiComponents, nodes: &[UiNode], screen: [f32; 2]) -> UiLayout {
+    layout_placed(components, nodes, screen, &BTreeMap::new())
+}
+
+/// [`layout`] with other rectangles for some objects, such as the handle of
+/// a slider.
+pub fn layout_placed(
+    components: &UiComponents,
+    nodes: &[UiNode],
+    screen: [f32; 2],
+    places: &BTreeMap<u32, RectTransformSettings>,
+) -> UiLayout {
     let mut out = UiLayout {
         screen,
         ..UiLayout::default()
@@ -1687,9 +1705,9 @@ pub fn layout(components: &UiComponents, nodes: &[UiNode], screen: [f32; 2]) -> 
                 .map_or(1.0, |scaler| scaler.factor(screen))
         };
         let size = if world {
-            components
-                .rect_transforms
+            places
                 .get(&root)
+                .or_else(|| components.rect_transforms.get(&root))
                 .copied()
                 .unwrap_or_default()
                 .size_delta
@@ -1726,9 +1744,9 @@ pub fn layout(components: &UiComponents, nodes: &[UiNode], screen: [f32; 2]) -> 
                 node,
                 parent,
                 children: Vec::new(),
-                rect: components
-                    .rect_transforms
+                rect: places
                     .get(&node)
+                    .or_else(|| components.rect_transforms.get(&node))
                     .copied()
                     .unwrap_or_default(),
                 group,
@@ -1873,15 +1891,14 @@ impl UiLayout {
                 .rects
                 .values()
                 .filter(|rect| rect.canvas == canvas.node && rect.node != canvas.node)
+                .filter(|rect| rect.blocks_raycasts)
+                .filter(|rect| rect.screen.is_some_and(|corners| inside(point, &corners)))
                 .collect();
             rects.sort_by_key(|rect| std::cmp::Reverse(rect.depth));
-            for rect in rects {
-                if rect.blocks_raycasts
-                    && candidate(rect.node)
-                    && rect.screen.is_some_and(|corners| inside(point, &corners))
-                {
-                    return Some(rect.node);
-                }
+            // Whether it takes the pointer is asked last: that goes up its
+            // parents.
+            if let Some(rect) = rects.into_iter().find(|rect| candidate(rect.node)) {
+                return Some(rect.node);
             }
         }
         None
@@ -1922,13 +1939,12 @@ impl UiLayout {
             .rects
             .values()
             .filter(|rect| rect.canvas == canvas && rect.node != canvas)
+            .filter(|rect| rect.blocks_raycasts && inside(point, &rect.corners))
             .collect();
         rects.sort_by_key(|rect| std::cmp::Reverse(rect.depth));
         rects
             .into_iter()
-            .find(|rect| {
-                rect.blocks_raycasts && candidate(rect.node) && inside(point, &rect.corners)
-            })
+            .find(|rect| candidate(rect.node))
             .map(|rect| (rect.node, distance))
     }
 }

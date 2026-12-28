@@ -7,7 +7,8 @@
 //! changes while the game runs (values, hover and press states, typed
 //! text) and turns pointer events into script calls.
 use crate::events::{EventData, EventKind};
-use crate::ui::{UiComponents, UiLayout};
+use crate::ui::{RectTransformSettings, UiComponents, UiLayout};
+use crate::ui_state::LiveControls;
 use axiom_core::{Error, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1057,13 +1058,23 @@ impl WidgetRuntime {
     /// The tint a control's state puts on `graphic` (the node whose
     /// colour is drawn).
     pub fn tint(&self, components: &UiComponents, layout: &UiLayout, graphic: u32) -> [f32; 4] {
+        let tints = self.tints(components, layout);
+        tints.get(&graphic).copied().unwrap_or([1.0; 4])
+    }
+
+    /// The tints of all graphics that have one.
+    pub(crate) fn tints(
+        &self,
+        components: &UiComponents,
+        layout: &UiLayout,
+    ) -> BTreeMap<u32, [f32; 4]> {
+        let mut tints = BTreeMap::new();
         for (&node, rect) in &layout.rects {
             let Some(selectable) = selectable(components, node) else {
                 continue;
             };
-            if selectable.transition != Transition::ColorTint
-                || selectable.target_graphic.unwrap_or(node) != graphic
-            {
+            let graphic = selectable.target_graphic.unwrap_or(node);
+            if selectable.transition != Transition::ColorTint || tints.contains_key(&graphic) {
                 continue;
             }
             let colors = &selectable.colors;
@@ -1074,9 +1085,9 @@ impl WidgetRuntime {
                 WidgetState::Selected => colors.selected,
                 WidgetState::Disabled => colors.disabled,
             };
-            return color.map(|v| (v * colors.multiplier).min(1.0));
+            tints.insert(graphic, color.map(|v| (v * colors.multiplier).min(1.0)));
         }
-        [1.0; 4]
+        tints
     }
 
     fn push(&mut self, node: u32, calls: &[UiCall], value: WidgetValue) {
@@ -1431,8 +1442,22 @@ impl WidgetRuntime {
     /// and with inertia content keeps moving, slowing by
     /// `deceleration_rate` per second.
     pub fn tick(&mut self, components: &UiComponents, layout: &UiLayout, dt: f32) {
+        let all: Vec<u32> = components.scroll_rects.keys().copied().collect();
+        self.tick_of(components, &all, layout, dt);
+    }
+
+    pub(crate) fn tick_of(
+        &mut self,
+        components: &UiComponents,
+        scroll_rects: &[u32],
+        layout: &UiLayout,
+        dt: f32,
+    ) {
         self.blink(components, dt);
-        for (&node, scroll) in &components.scroll_rects {
+        for &node in scroll_rects {
+            let Some(scroll) = components.scroll_rects.get(&node) else {
+                continue;
+            };
             if self.scroll_drags.contains(&node) {
                 continue;
             }
@@ -1601,8 +1626,31 @@ impl WidgetRuntime {
     /// scrolled content placed, toggles' check marks shown or hidden.
     pub fn drive(&self, components: &UiComponents) -> UiComponents {
         let mut driven = components.clone();
-        let set_anchors = |driven: &mut UiComponents, node: u32, min: [f32; 2], max: [f32; 2]| {
-            let rect = driven.rect_transforms.entry(node).or_default();
+        let all = LiveControls {
+            sliders: components.sliders.keys().copied().collect(),
+            scrollbars: components.scrollbars.keys().copied().collect(),
+            scroll_rects: components.scroll_rects.keys().copied().collect(),
+            toggles: Vec::new(),
+        };
+        driven.rect_transforms.extend(self.places(components, &all));
+        driven
+    }
+
+    /// The rectangles that controls place: fills, handles and scrolled
+    /// content.
+    pub(crate) fn places(
+        &self,
+        components: &UiComponents,
+        controls: &LiveControls,
+    ) -> BTreeMap<u32, RectTransformSettings> {
+        type Places = BTreeMap<u32, RectTransformSettings>;
+        let mut driven = Places::new();
+        let own = |node: u32| {
+            let rect = components.rect_transforms.get(&node);
+            rect.copied().unwrap_or_default()
+        };
+        let set_anchors = |driven: &mut Places, node: u32, min: [f32; 2], max: [f32; 2]| {
+            let rect = driven.entry(node).or_insert_with(|| own(node));
             rect.anchor_min = min;
             rect.anchor_max = max;
             rect.anchored_position = [0.0, 0.0];
@@ -1613,8 +1661,11 @@ impl WidgetRuntime {
             // A handle keeps its width (or height) across the bar.
             rect.size_delta = [20.0, 20.0];
         };
-        for (&node, slider) in &components.sliders {
-            let value = self.sliders.get(&node).copied().unwrap_or(slider.value);
+        for node in &controls.sliders {
+            let Some(slider) = components.sliders.get(node) else {
+                continue;
+            };
+            let value = self.sliders.get(node).copied().unwrap_or(slider.value);
             let t = slider.normalized(value);
             let (vertical, reversed) = (slider.direction.vertical(), slider.direction.reversed());
             let axis = |start: f32, end: f32| -> ([f32; 2], [f32; 2]) {
@@ -1635,7 +1686,7 @@ impl WidgetRuntime {
             if let Some(handle) = slider.handle_rect {
                 let at = if reversed { 1.0 - t } else { t };
                 let (min, max) = axis(at, at);
-                let rect = driven.rect_transforms.entry(handle).or_default();
+                let rect = driven.entry(handle).or_insert_with(|| own(handle));
                 let size = rect.size_delta;
                 rect.anchor_min = min;
                 rect.anchor_max = max;
@@ -1655,11 +1706,14 @@ impl WidgetRuntime {
                 }
             }
         }
-        for (&node, bar) in &components.scrollbars {
+        for node in &controls.scrollbars {
+            let Some(bar) = components.scrollbars.get(node) else {
+                continue;
+            };
             let Some(handle) = bar.handle_rect else {
                 continue;
             };
-            let value = self.scrollbars.get(&node).copied().unwrap_or(bar.value);
+            let value = self.scrollbars.get(node).copied().unwrap_or(bar.value);
             let size = bar.size.clamp(0.0, 1.0);
             let mut start = value * (1.0 - size);
             if bar.direction.reversed() {
@@ -1672,11 +1726,13 @@ impl WidgetRuntime {
             };
             set_anchors(&mut driven, handle, min, max);
         }
-        for (&node, scroll) in &components.scroll_rects {
-            let (Some(content), Some(offset)) = (scroll.content, self.scrolls.get(&node)) else {
+        for node in &controls.scroll_rects {
+            let content = components.scroll_rects.get(node);
+            let content = content.and_then(|scroll| scroll.content);
+            let (Some(content), Some(offset)) = (content, self.scrolls.get(node)) else {
                 continue;
             };
-            let rect = driven.rect_transforms.entry(content).or_default();
+            let rect = driven.entry(content).or_insert_with(|| own(content));
             rect.anchored_position[0] += offset[0];
             rect.anchored_position[1] += offset[1];
         }
@@ -1687,6 +1743,9 @@ impl WidgetRuntime {
     /// (masked for passwords), a Dropdown caption's, or its own.
     pub fn text_of(&self, components: &UiComponents, node: u32) -> Option<String> {
         for (&field_node, field) in &components.input_fields {
+            if ![field.text_component, field.placeholder].contains(&Some(node)) {
+                continue;
+            }
             let typed = self
                 .inputs
                 .get(&field_node)
@@ -1727,15 +1786,19 @@ impl WidgetRuntime {
 
     /// Objects hidden now: check marks of toggles that are off.
     pub fn hidden(&self, components: &UiComponents) -> BTreeSet<u32> {
-        components
-            .toggles
-            .iter()
+        let all: Vec<u32> = components.toggles.keys().copied().collect();
+        self.hidden_of(components, &all)
+    }
+
+    pub(crate) fn hidden_of(&self, components: &UiComponents, toggles: &[u32]) -> BTreeSet<u32> {
+        let toggles = toggles.iter();
+        toggles
+            .filter_map(|id| Some((id, components.toggles.get(id)?)))
             .filter(|(id, toggle)| !self.toggles.get(id).copied().unwrap_or(toggle.is_on))
             .filter_map(|(_, toggle)| toggle.graphic)
             .collect()
     }
 
-    /// A control's value for scripts (`ctx.value`).
     /// Lay the UI out with the controls applied: fills, handles and
     /// scrolled content placed, check marks of toggles that are off hidden.
     pub fn layout(
@@ -1744,25 +1807,13 @@ impl WidgetRuntime {
         nodes: Vec<crate::ui::UiNode>,
         screen: [f32; 2],
     ) -> crate::ui::UiLayout {
-        let hidden = self.hidden(components);
-        let nodes: Vec<crate::ui::UiNode> = nodes
-            .into_iter()
-            .map(|node| crate::ui::UiNode {
-                alive: node.alive && !hidden.contains(&node.node),
-                ..node
-            })
-            .collect();
-        // Only these place other objects; else there is nothing to copy.
-        let places = !(components.sliders.is_empty()
-            && components.scrollbars.is_empty()
-            && components.scroll_rects.is_empty());
-        if places {
-            crate::ui::layout(&self.drive(components), &nodes, screen)
-        } else {
-            crate::ui::layout(components, &nodes, screen)
-        }
+        let mut state = crate::ui_state::UiState::default();
+        state.take(components, nodes);
+        let layout = state.lay_out(components, self, screen);
+        layout.unwrap_or_default()
     }
 
+    /// A control's value for scripts (`ctx.value`).
     pub fn value(&self, components: &UiComponents, node: u32) -> Option<WidgetValue> {
         if let Some(toggle) = components.toggles.get(&node) {
             return Some(WidgetValue::Flag(

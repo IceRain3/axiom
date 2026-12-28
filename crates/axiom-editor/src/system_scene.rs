@@ -1588,6 +1588,7 @@ impl Viewport {
             widgets: game.widgets(),
             parents: &parents,
             world: &world,
+            stamp: None,
         };
         if let Some(at) = self.canvas.caret_at(&scene, &request) {
             preview.runtime.place_caret(at, request.select);
@@ -3617,6 +3618,7 @@ impl SceneView for Viewport {
                         widgets,
                         parents: &snapshot.parents,
                         world: &world,
+                        stamp: game.and_then(|game| game.ui_stamp()),
                     },
                 )?;
             }
@@ -4967,6 +4969,7 @@ mod tests {
                 widgets: &widgets,
                 parents: &parents,
                 world: &|_| None,
+                stamp: None,
             };
             renderer.effects_mut().clear();
             painter.draw(&mut renderer, &scene).unwrap();
@@ -5055,6 +5058,7 @@ mod tests {
                 widgets,
                 parents: &parents,
                 world: &world,
+                stamp: None,
             };
             // The same picture as from a painter that has kept nothing.
             let mut shot = |painter: &mut CanvasPainter| {

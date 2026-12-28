@@ -64,6 +64,7 @@ pub mod ui_document;
 pub mod ui_edit;
 #[cfg(feature = "render")]
 pub mod ui_render;
+mod ui_state;
 pub mod ui_widgets;
 #[cfg(feature = "render")]
 pub mod video_render;
@@ -312,7 +313,7 @@ pub struct GameSetup<'a> {
     events: &'a mut Option<events::EventRuntime>,
     event_bounds: &'a mut BTreeMap<String, (Vec3, Vec3)>,
     players: &'a mut players::PlayerRuntime,
-    ui: &'a mut Option<ui::UiComponents>,
+    ui: &'a mut Option<ui_state::Tracked>,
     navigation: &'a mut Option<navigation::NavRuntime>,
     constraints: &'a mut Option<constraints::ConstraintComponents>,
     /// Mesh and Terrain colliders waiting for their triangles.
@@ -659,7 +660,7 @@ impl GameSetup<'_> {
             return Ok(());
         }
         components.validate(|id| self.entities.contains_key(&id))?;
-        *self.ui = Some(components);
+        *self.ui = Some(components.into());
         Ok(())
     }
 
@@ -1254,7 +1255,7 @@ impl Game {
             players: player_runtime,
             widgets: ui_components
                 .as_ref()
-                .map(ui_widgets::WidgetRuntime::new)
+                .map(|components| ui_widgets::WidgetRuntime::new(components))
                 .unwrap_or_default(),
             ui: ui_components,
             screen: [1280.0, 720.0],
@@ -2417,13 +2418,18 @@ impl Game {
             })
             .collect();
         // Scroll Rects spring back and coast on the last layout.
-        self.stage
-            .widgets
-            .tick(components, &self.stage.ui_layout, FIXED_DT as f32);
-        self.stage.ui_layout = self
-            .stage
-            .widgets
-            .layout(components, nodes, self.stage.screen);
+        let (state, widgets) = (&mut self.stage.ui_state, &mut self.stage.widgets);
+        state.see(components, nodes);
+        let scroll_rects = &state.controls.scroll_rects;
+        widgets.tick_of(
+            components,
+            scroll_rects,
+            &self.stage.ui_layout,
+            FIXED_DT as f32,
+        );
+        if let Some(layout) = state.lay_out(components, widgets, self.stage.screen) {
+            self.stage.ui_layout = layout;
+        }
     }
 
     /// The UI controls' values and states.
@@ -2433,7 +2439,19 @@ impl Game {
 
     /// The scene's UI components (settings), if it has any.
     pub fn ui_components(&self) -> Option<&ui::UiComponents> {
-        self.stage.ui.as_ref()
+        self.stage.ui.as_deref()
+    }
+
+    /// Numbers that change with the UI components and their layout, for
+    /// hosts that keep what they drew.
+    pub fn ui_stamp(&self) -> Option<[u64; 2]> {
+        let components = self.stage.ui.as_ref()?;
+        Some(self.stage.ui_state.stamp(components))
+    }
+
+    /// How often the interface was laid out since the start.
+    pub fn ui_layouts(&self) -> u64 {
+        self.stage.ui_state.count
     }
 
     /// Text typed into the focused Input Field (characters, then
@@ -2608,7 +2626,7 @@ impl Game {
         let behaviors = self.behaviors.as_ref();
         // Put back when the step is over.
         let triggers = runtime.take_triggers();
-        let ui_components = self.stage.ui.as_ref();
+        let ui_components = self.stage.ui.as_deref();
         // Once keys go from control to control, a click takes them along.
         // Before that it selects nothing: Space stays the game's.
         let selecting = runtime.selected().is_some();
@@ -2632,6 +2650,7 @@ impl Game {
                 .keys()
                 .copied()
                 .filter(|id| components.canvases.contains_key(id))
+                .filter(|id| self.stage.live(*id).is_some())
                 .collect();
             let pointer = *runtime.pointer();
             let pointer_kinds = [

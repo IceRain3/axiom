@@ -412,7 +412,8 @@ pub(crate) struct Stage {
     /// Input devices, Player Inputs and the Player Input Manager.
     pub players: players::PlayerRuntime,
     /// Canvases and layout components, and their layout for the screen.
-    pub ui: Option<ui::UiComponents>,
+    pub ui: Option<crate::ui_state::Tracked>,
+    pub ui_state: crate::ui_state::UiState,
     pub ui_layout: ui::UiLayout,
     /// Values and states of UI controls (Toggle, Slider, Input Field…).
     pub widgets: ui_widgets::WidgetRuntime,

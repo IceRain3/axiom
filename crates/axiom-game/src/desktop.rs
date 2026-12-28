@@ -2248,6 +2248,7 @@ impl DesktopGame {
             .map(|batch| (batch.handle, batch.instances.as_slice()))
             .chain(
                 self.mesh_instances
+                    stamp: game.ui_stamp(),
                     .iter()
                     .map(|(handle, instances)| (*handle, instances.as_slice())),
             )
@@ -2401,6 +2402,7 @@ impl DesktopGame {
             }
         }
         // A shipped game (it has a title) leaves every key to its scripts.
+            stamp: None,
         if self.settings.window.title.is_some() || !pressed || repeat {
             return Ok(());
         }
