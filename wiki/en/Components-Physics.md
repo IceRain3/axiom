@@ -27,8 +27,10 @@ A box around the object. Center and Size are in meters along the axes of the obj
 | Trigger | checkbox | off |
 | Center | vector of 3 | 0, 0, 0 |
 | Size | vector of 3 | 1, 1, 1 |
-| Friction | number from 0 to 1 | 0.6 |
+| Friction | number | 0.6 |
+| Friction Combine | choice: As Before, Average, Minimum, Multiply, Maximum | Average |
 | Bounciness | number from 0 to 1 | 0 |
+| Bounce Combine | choice: As Before, Average, Minimum, Multiply, Maximum | Average |
 | Layer | number | 1 |
 | Mask | number | 4294967295 |
 
@@ -43,8 +45,10 @@ A capsule (a cylinder with spheres at the ends): its Radius, full Height and Dir
 | Radius | number | 0.5 |
 | Height | number | 1 |
 | Direction | choice: X axis, Y axis, Z axis | Y axis |
-| Friction | number from 0 to 1 | 0.6 |
+| Friction | number | 0.6 |
+| Friction Combine | choice: As Before, Average, Minimum, Multiply, Maximum | Average |
 | Bounciness | number from 0 to 1 | 0 |
+| Bounce Combine | choice: As Before, Average, Minimum, Multiply, Maximum | Average |
 | Layer | number | 1 |
 | Mask | number | 4294967295 |
 
@@ -193,14 +197,16 @@ The object turns around the Axis through the Anchor (a door, a pendulum, a wheel
 
 ## Mesh Collider
 
-Collides with the triangles of the object's mesh (for still levels and complex shapes). With a Rigidbody the collider must be Convex: then it collides as a box around the mesh (a true convex hull is not supported yet).
+Collides with the triangles of the object's mesh (for still levels and complex shapes). With a Rigidbody on the object, or on one above it, the collider is the convex hull of the mesh: pits and holes in it are closed, and it has at most 255 faces. For a detailed mesh give it a simple one of its own, or put the shape together of several colliders.
 
 | Field | What it is | At first |
 | --- | --- | --- |
 | Trigger | checkbox | off |
 | Convex | checkbox | off |
-| Friction | number from 0 to 1 | 0.6 |
+| Friction | number | 0.6 |
+| Friction Combine | choice: As Before, Average, Minimum, Multiply, Maximum | Average |
 | Bounciness | number from 0 to 1 | 0 |
+| Bounce Combine | choice: As Before, Average, Minimum, Multiply, Maximum | Average |
 | Layer | number | 1 |
 | Mask | number | 4294967295 |
 
@@ -211,8 +217,8 @@ Collides with the triangles of the object's mesh (for still levels and complex s
 | Mass (kg) | number | 1 |
 | Gravity | number from -2 to 4 | 1 |
 | Drag | number from 0 to 10 | 0 |
-| Angular drag | number from 0 to 10 | 0 |
-| Rotation: rolls and tumbles | checkbox | off |
+| Angular drag | number from 0 to 10 | 0.05 |
+| Rotation: rolls and tumbles | checkbox | on |
 | Kinematic: moved by scripts only | checkbox | off |
 | Continuous: do not fly through | checkbox | off |
 | Freeze position: X | checkbox | off |
@@ -231,8 +237,10 @@ A sphere around the object: Center and Radius in world meters. Spheres with a Ri
 | Trigger | checkbox | off |
 | Center | vector of 3 | 0, 0, 0 |
 | Radius | number | 0.866 |
-| Friction | number from 0 to 1 | 0.6 |
+| Friction | number | 0.6 |
+| Friction Combine | choice: As Before, Average, Minimum, Multiply, Maximum | Average |
 | Bounciness | number from 0 to 1 | 0 |
+| Bounce Combine | choice: As Before, Average, Minimum, Multiply, Maximum | Average |
 | Layer | number | 1 |
 | Mask | number | 4294967295 |
 
@@ -266,8 +274,10 @@ Collides with the relief of this object (a grid of heights that pushes up along 
 | Field | What it is | At first |
 | --- | --- | --- |
 | Trigger | checkbox | off |
-| Friction | number from 0 to 1 | 0.6 |
+| Friction | number | 0.6 |
+| Friction Combine | choice: As Before, Average, Minimum, Multiply, Maximum | Average |
 | Bounciness | number from 0 to 1 | 0 |
+| Bounce Combine | choice: As Before, Average, Minimum, Multiply, Maximum | Average |
 | Layer | number | 1 |
 | Mask | number | 4294967295 |
 

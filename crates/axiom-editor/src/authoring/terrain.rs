@@ -8,7 +8,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 /// Folder of a terrain's files under the asset root.
-fn folder(project: &Project, id: u32) -> String {
+pub(crate) fn folder(project: &Project, id: u32) -> String {
     let name = project
         .scene
         .nodes

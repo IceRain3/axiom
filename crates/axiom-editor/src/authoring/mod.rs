@@ -6,6 +6,7 @@ pub mod colliders;
 pub mod data;
 pub mod files;
 pub mod models;
+pub(crate) mod orphans;
 pub mod prefabs;
 pub mod projects;
 pub mod script_menu;

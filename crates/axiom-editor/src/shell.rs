@@ -102,6 +102,7 @@ pub struct ProjectSession {
     /// Cached resource listing for `project_session.files`.
     files: std::sync::Mutex<Option<crate::project_commands::FileListing>>,
     history: History,
+    made_terrains: crate::authoring::orphans::MadeTerrains,
     /// Bumped by every change except object transforms, names and
     /// parents, so views can rebuild instances without reloading assets.
     content_revision: u64,
@@ -401,6 +402,7 @@ impl ProjectSession {
             files: Default::default(),
             brief_lists: Default::default(),
             history: History::default(),
+            made_terrains: Default::default(),
             content_revision: 0,
             console: Console::default(),
             play: None,
@@ -620,7 +622,7 @@ impl ProjectSession {
         // A Terrain's mesh is generated from its settings.
         let content = kind == axiom_project::EffectKind::Terrain;
         if content {
-            crate::authoring::terrain::generate(&self.root, &mut candidate, id)?;
+            self.make_terrain(&mut candidate, id)?;
             candidate.validate_assets(&self.root)?;
             self.files_changed();
         }
@@ -658,7 +660,7 @@ impl ProjectSession {
                 candidate = candidate.stage_effect(id, partner, Some(None))?;
             }
             if kind == axiom_project::EffectKind::Terrain {
-                crate::authoring::terrain::generate(&self.root, &mut candidate, id)?;
+                self.make_terrain(&mut candidate, id)?;
             }
         }
         let content = kind == axiom_project::EffectKind::Terrain;
@@ -1839,7 +1841,42 @@ impl ProjectSession {
 
     /// Copy objects (default: the selection) with children and components.
     pub fn copy_objects(&self, ids: Option<&[u32]>) -> Result<ObjectClip> {
-        self.project.export_objects(ids.unwrap_or(&self.selection))
+        let clip = self
+            .project
+            .export_objects(ids.unwrap_or(&self.selection))?;
+        let assets = clip.objects.iter().filter_map(|own| own.asset.as_deref());
+        self.made_terrains.copied(assets);
+        Ok(clip)
+    }
+
+    /// Write the files of a Terrain and remember that they are new.
+    fn make_terrain(&mut self, candidate: &mut Project, id: u32) -> Result<()> {
+        let folder = crate::authoring::terrain::folder(candidate, id);
+        if !self.root.join(&folder).exists() {
+            self.made_terrains.note(&self.root, folder);
+        }
+        crate::authoring::terrain::generate(&self.root, candidate, id)
+    }
+
+    /// Remove files of Terrains that no undo, redo or saved scene leads to.
+    fn sweep_terrains(&mut self) {
+        if self.made_terrains.is_empty() {
+            return;
+        }
+        let mut made = std::mem::take(&mut self.made_terrains);
+        let steps = self.history.undo.iter().chain(&self.history.redo);
+        let steps = steps.filter_map(|step| match step {
+            Step::Project(project) => Some(project.as_ref()),
+            Step::Clips(_) => None,
+        });
+        let played = self.play.as_ref().map(|(project, _)| project);
+        let all = [&self.project].into_iter().chain(played).chain(steps);
+        let nodes = all.flat_map(|project| &project.scene.nodes);
+        let swept = made.sweep(nodes.filter_map(|node| node.asset.as_deref()));
+        self.made_terrains = made;
+        if swept {
+            self.files_changed();
+        }
     }
 
     /// Paste a clip; the pasted roots become the selection (one undo step).
@@ -1893,6 +1930,7 @@ impl ProjectSession {
         if content {
             self.content_revision = self.content_revision.wrapping_add(1);
         }
+        self.sweep_terrains();
         Ok(())
     }
 
@@ -3130,6 +3168,7 @@ impl ProjectSession {
             files: Default::default(),
             brief_lists: Default::default(),
             history: History::default(),
+            made_terrains: Default::default(),
             content_revision: self.content_revision.wrapping_add(1),
             console: std::mem::take(&mut self.console),
             play: None,
@@ -5076,6 +5115,64 @@ mod tests {
         let before = session.particle_restarts();
         session.restart_particles();
         assert_eq!(session.particle_restarts(), before + 1);
+    }
+
+    /// Terrains added and undone leave no files once the undo cannot be
+    /// taken back; those a scene on the disk names stay.
+    #[test]
+    fn terrains_nobody_gets_back_to_leave_no_files() {
+        use axiom_project::EffectKind;
+        let root = Temp::new();
+        std::fs::create_dir_all(root.0.join("Terrains/Mine-1")).unwrap();
+        let mut session = ProjectSession::new(&root.0).unwrap();
+        let folders = || {
+            let entries = std::fs::read_dir(root.0.join("Terrains")).unwrap();
+            entries.flatten().count() - 1
+        };
+        let add = |session: &mut ProjectSession| {
+            let request = AddRequest {
+                parent: None,
+                generation: session.document_generation(),
+            };
+            let id = session.add_object(request, ObjectType::Empty).unwrap();
+            session.add_effect(&[id], EffectKind::Terrain).unwrap();
+            id
+        };
+        for _ in 0..4 {
+            add(&mut session);
+            assert_eq!(folders(), 1, "what was undone before is gone");
+            session.undo().unwrap();
+            session.undo().unwrap();
+            // It can still be done again.
+            assert_eq!(folders(), 1);
+            session.redo().unwrap();
+            session.redo().unwrap();
+            let project = session.project();
+            project.validate_assets(session.root()).unwrap();
+            session.undo().unwrap();
+            session.undo().unwrap();
+        }
+        // Saved, deleted and changed: the file on the disk needs it.
+        let id = add(&mut session);
+        session.save_new(&root.0.join("One.ascene")).unwrap();
+        session.undo().unwrap();
+        session.undo().unwrap();
+        session.add_cube().unwrap();
+        assert_eq!(folders(), 1);
+        // Another file of the author's keeps the folder.
+        session.save().unwrap();
+        add(&mut session);
+        let folder = std::fs::read_dir(root.0.join("Terrains"))
+            .unwrap()
+            .flatten();
+        let mine = folder
+            .map(|entry| entry.path())
+            .find(|path| path.join("white.ppm").exists() && !path.ends_with("Mine-1"))
+            .unwrap();
+        std::fs::write(mine.join("notes.txt"), "mine").unwrap();
+        drop(session);
+        assert_eq!(std::fs::read_dir(&mine).unwrap().count(), 1);
+        assert!(root.0.join("Terrains/Mine-1").exists(), "{id}");
     }
 
     #[test]
