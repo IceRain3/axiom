@@ -18,7 +18,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 pub const JOINT_COMPONENT: &str = "joint3d";
-pub const MAX_JOINTS: usize = 1024;
+/// Corrections below this (meters, radians) end the passes.
+pub(crate) const MOVED: f32 = 1e-5;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -50,7 +51,7 @@ impl Default for Drive {
 }
 
 impl Drive {
-    fn active(&self) -> bool {
+    pub(crate) fn active(&self) -> bool {
         self.spring > 0.0 || self.damper > 0.0
     }
 
@@ -264,10 +265,6 @@ pub fn attach(world: &mut World, owner: u32, joint: Joint3d) -> Result<()> {
     if a.inverse_mass + b == 0.0 {
         return Err(Error("a joint needs a dynamic body".into()));
     }
-    let joints = world.components().column::<Joint3d>(JOINT_COMPONENT)?;
-    if joints.get(owner).is_none() && joints.len() >= MAX_JOINTS {
-        return Err(Error(format!("at most {MAX_JOINTS} joints")));
-    }
     world.insert_component(owner, JOINT_COMPONENT, joint)
 }
 
@@ -277,6 +274,11 @@ pub(crate) struct Compiled {
     a: usize,
     b: Option<usize>,
     joint: Joint3d,
+    /// Its bodies sleep: nothing is to be done.
+    pub(crate) asleep: bool,
+    /// Its speeds are those the whole pile agrees on: what is left to
+    /// correct only moves its bodies.
+    pub(crate) settled: bool,
     /// Accumulated position-level corrections this tick (mass · length).
     linear: f32,
     angular: f32,
@@ -284,7 +286,7 @@ pub(crate) struct Compiled {
 
 pub(crate) fn compile(joints: &Column<Joint3d>, bodies: &Column<Body3d>) -> Vec<Compiled> {
     let mut result = Vec::new();
-    for (owner, joint) in joints.iter().take(MAX_JOINTS) {
+    for (owner, joint) in joints.iter() {
         if joint.broken || joint.validate().is_err() {
             continue;
         }
@@ -304,6 +306,8 @@ pub(crate) fn compile(joints: &Column<Joint3d>, bodies: &Column<Body3d>) -> Vec<
             a,
             b,
             joint: *joint,
+            asleep: false,
+            settled: false,
             linear: 0.0,
             angular: 0.0,
         });
@@ -335,7 +339,7 @@ pub(crate) fn mark_jointed(joints: &[Compiled], jointed: &mut [bool]) {
 
 /// Copy break state and feedback back onto the components.
 pub(crate) fn write_back(joints: &mut Column<Joint3d>, compiled: &[Compiled], dt: f32) {
-    for item in compiled {
+    for item in compiled.iter().filter(|item| !item.asleep) {
         if let Some(joint) = joints.get_mut(item.owner) {
             let force = item.linear / (dt * dt);
             let torque = item.angular / (dt * dt);
@@ -351,7 +355,11 @@ pub(crate) fn write_back(joints: &mut Column<Joint3d>, compiled: &[Compiled], dt
 }
 
 /// Two bodies (or one and the world) of a joint, mutably.
-fn pair(bodies: &mut [Body3d], a: usize, b: Option<usize>) -> (&mut Body3d, Option<&mut Body3d>) {
+pub(crate) fn pair(
+    bodies: &mut [Body3d],
+    a: usize,
+    b: Option<usize>,
+) -> (&mut Body3d, Option<&mut Body3d>) {
     match b {
         None => (&mut bodies[a], None),
         Some(b) if a < b => {
@@ -366,7 +374,7 @@ fn pair(bodies: &mut [Body3d], a: usize, b: Option<usize>) -> (&mut Body3d, Opti
 }
 
 /// World pose of a joint side: (anchor point, joint frame, centre of mass).
-fn side(body: Option<&Body3d>, anchor: [f32; 3], frame: [f32; 4]) -> (Vec3, Quat, Vec3) {
+pub(crate) fn side(body: Option<&Body3d>, anchor: [f32; 3], frame: [f32; 4]) -> (Vec3, Quat, Vec3) {
     let frame = Quat::from_array(frame).normalize();
     match body {
         Some(body) => {
@@ -510,7 +518,7 @@ fn angular_kick(body: &mut Body3d, n: Vec3, impulse: f32, r: Vec3, coupled: bool
 /// Keep the speeds of joined bodies within what a body may have. What one
 /// of them has too much both lose: cutting only its speed would push the
 /// pair the other way, and a fast falling one would stop in the air.
-fn limit_speeds(a: &mut Body3d, b: Option<&mut Body3d>) {
+pub(crate) fn limit_speeds(a: &mut Body3d, b: Option<&mut Body3d>) {
     if let Some(b) = b.filter(|b| a.inverse_mass > 0.0 && b.inverse_mass > 0.0) {
         let limit = Vec3::splat(crate::MAX_SPEED);
         let excess = |body: &Body3d| {
@@ -531,7 +539,7 @@ fn limit_speeds(a: &mut Body3d, b: Option<&mut Body3d>) {
 
 /// Relative rotation of b's joint frame in a's joint frame, split into a
 /// twist around X and a swing vector in the YZ plane (scaled axis).
-fn twist_swing(relative: Quat) -> (f32, Vec3) {
+pub(crate) fn twist_swing(relative: Quat) -> (f32, Vec3) {
     let relative = if relative.w < 0.0 {
         -relative
     } else {
@@ -548,6 +556,33 @@ fn twist_swing(relative: Quat) -> (f32, Vec3) {
     (angle, swing.to_scaled_axis())
 }
 
+/// How the twist and the swing change with a turn of the second body, for
+/// each of them a direction in the frame of the first. A joint that is bent
+/// does not twist and swing around the axes it has when straight.
+pub(crate) fn ways(relative: Quat, swing: Vec3) -> [Vec3; 3] {
+    const STEP: f32 = 0.01;
+    if swing.length_squared() < 1e-4 {
+        return Vec3::AXES;
+    }
+    let after = |turn: Vec3| {
+        let (twist, swing) = twist_swing(Quat::from_scaled_axis(turn) * relative);
+        Vec3::new(twist, swing.y, swing.z)
+    };
+    let columns = Vec3::AXES.map(|axis| {
+        let change = after(axis * STEP) - after(axis * -STEP);
+        // Past half a turn it begins from the other side.
+        change.map(|angle| {
+            if angle.abs() < 1.0 {
+                angle / (2.0 * STEP)
+            } else {
+                0.0
+            }
+        })
+    });
+    let rows = glam::Mat3::from_cols(columns[0], columns[1], columns[2]).transpose();
+    [rows.x_axis, rows.y_axis, rows.z_axis]
+}
+
 fn limit_range(motion: Motion, low: f32, high: f32) -> Option<(f32, f32)> {
     match motion {
         Motion::Locked => Some((0.0, 0.0)),
@@ -557,6 +592,53 @@ fn limit_range(motion: Motion, low: f32, high: f32) -> Option<(f32, f32)> {
 }
 
 impl Compiled {
+    pub(crate) fn settings(&self) -> &Joint3d {
+        &self.joint
+    }
+
+    /// How far what it holds rigidly is from where it is to be (meters or
+    /// radians).
+    pub(crate) fn off(&self, bodies: &mut [Body3d]) -> f32 {
+        let joint = &self.joint;
+        let (still, stiff) = crate::chains::locked(joint);
+        let (a, b) = pair(bodies, self.a, self.b);
+        let (wa, fa, _) = side(Some(a), joint.anchor_a, joint.frame_a);
+        let (wb, fb, _) = side(b.as_deref(), joint.anchor_b, joint.frame_b);
+        let most = |held: [bool; 3], away: Vec3| {
+            let away = held.into_iter().zip(away.to_array());
+            away.filter(|(held, _)| *held)
+                .fold(0.0f32, |most, (_, away)| most.max(away.abs()))
+        };
+        let mut off = most(still, fa.conjugate() * (wb - wa));
+        if stiff.contains(&true) {
+            let (twist, swing) = twist_swing(fa.conjugate() * fb);
+            off = off.max(most(stiff, Vec3::new(twist, swing.y, swing.z)));
+        }
+        off
+    }
+
+    /// The component it is.
+    pub(crate) fn owner(&self) -> u32 {
+        self.owner
+    }
+
+    pub(crate) fn ends(&self) -> (usize, Option<usize>) {
+        (self.a, self.b)
+    }
+
+    /// Whether something drives it on and on.
+    pub(crate) fn runs(&self) -> bool {
+        let joint = &self.joint;
+        let to = |drive: Drive, speed: [f32; 3]| drive.active() && speed != [0.0; 3];
+        to(joint.angular_drive, joint.target_angular_velocity)
+            || to(joint.linear_drive, joint.target_velocity)
+    }
+
+    pub(crate) fn bore(&mut self, force: f32, torque: f32) {
+        self.linear += force;
+        self.angular += torque;
+    }
+
     /// Springs, dampers and motors (before integration).
     pub(crate) fn drive(&mut self, bodies: &mut [Body3d], dt: f32) {
         let joint = self.joint;
@@ -725,11 +807,14 @@ impl Compiled {
     }
 
     /// Locked and limited axes, at the position level (in the iterations).
-    pub(crate) fn solve(&mut self, bodies: &mut [Body3d], dt: f32) {
+    /// With an endless `dt` they are only moved. Whether they had to be
+    /// moved a way that matters.
+    pub(crate) fn solve(&mut self, bodies: &mut [Body3d], dt: f32) -> bool {
         let joint = self.joint;
+        let dt = if self.settled { f32::INFINITY } else { dt };
         let (a, mut b) = pair(bodies, self.a, self.b);
         if a.inverse_mass + inverse_mass(&b) == 0.0 {
-            return;
+            return false;
         }
         // Angular: twist around X, swing around Y and Z.
         let soft = joint.limit_spring.active();
@@ -776,7 +861,10 @@ impl Compiled {
             // The excess is b's rotation beyond the limit in a's frame:
             // turn a toward b and b back.
             let delta = fa * excess;
-            self.angular += apply_angular(a, &mut b, delta, dt);
+            let twist = apply_angular(a, &mut b, delta, dt);
+            if dt.is_finite() {
+                self.angular += twist;
+            }
         }
         // Linear: locked axes to zero, limited ones within the radius.
         let (wa, fa, pa) = side(Some(a), joint.anchor_a, joint.frame_a);
@@ -817,16 +905,26 @@ impl Compiled {
             if w > 1e-12 {
                 let k = c / w;
                 apply_positional(a, &mut b, ra, rb, n * k, dt);
-                self.linear += k;
+                if dt.is_finite() {
+                    self.linear += k;
+                }
             }
         }
         limit_speeds(a, b);
+        c > MOVED || excess.length() > MOVED
     }
 }
+
+/// Names of limits besides the three angles.
+const CONE: u8 = 3;
+const LINEAR: u8 = 4;
 
 /// What a joint lets the speeds of its bodies be, for the passes over a
 /// pile of touching bodies.
 pub(crate) struct Hold {
+    /// One of its bodies that moves.
+    pub(crate) moving: usize,
+    owner: u32,
     a: usize,
     b: Option<usize>,
     ra: Vec3,
@@ -841,11 +939,28 @@ struct Row {
     turning: bool,
     /// Speed of `b` relative to `a` it brings about.
     target: f32,
-    /// The push may only be positive: a limit was reached, not locked.
-    one_way: bool,
+    /// Which limit of the joint it is.
+    limit: u8,
     /// Response of the pair to a push of 1.
     weight: f32,
     push: f32,
+}
+
+impl Row {
+    fn give(&self, body: &mut Body3d, r: Vec3, push: f32) {
+        let push = self.axis * push;
+        let torque = if self.turning {
+            push
+        } else {
+            let speed = push * body.inverse_mass * body.linear_mask();
+            body.velocity = (Vec3::from_array(body.velocity) + speed).to_array();
+            r.cross(push)
+        };
+        let speed = body.angular_response(torque, body.inverse_mass);
+        if let Some(angular) = &mut body.angular {
+            angular.velocity = (Vec3::from_array(angular.velocity) + speed).to_array();
+        }
+    }
 }
 
 /// The holds of the joints whose bodies touch something, themselves or by
@@ -853,19 +968,17 @@ struct Row {
 pub(crate) fn holds(
     joints: &[Compiled],
     bodies: &mut [Body3d],
-    touched: &mut [bool],
+    reached: &[usize],
     dt: f32,
 ) -> Vec<Hold> {
-    reached(joints, bodies, touched)
-        .into_iter()
-        .map(|at| joints[at].hold(bodies, dt))
-        .collect()
+    let holds = reached.iter().map(|at| joints[*at].hold(bodies, dt));
+    holds.filter(|hold| !hold.rows.is_empty()).collect()
 }
 
 /// The joints of touched bodies, themselves or by other joints; `touched`
 /// becomes true for all of those bodies.
-fn reached(joints: &[Compiled], bodies: &[Body3d], touched: &mut [bool]) -> Vec<usize> {
-    let mut left: Vec<usize> = (0..joints.len()).collect();
+pub(crate) fn reached(joints: &[Compiled], bodies: &[Body3d], touched: &mut [bool]) -> Vec<usize> {
+    let mut left: Vec<usize> = (0..joints.len()).filter(|at| !joints[*at].asleep).collect();
     let mut found = Vec::new();
     loop {
         let before = left.len();
@@ -890,233 +1003,31 @@ fn reached(joints: &[Compiled], bodies: &[Body3d], touched: &mut [bool]) -> Vec<
     found
 }
 
-/// The rigid part of a joint: all it holds still, solved at once. One
-/// direction after the other they would undo each other, the more the
-/// farther the anchor is from a body that turns easily.
-pub(crate) struct Lock {
-    joint: usize,
-    a: usize,
-    b: Option<usize>,
-    ra: Vec3,
-    rb: Vec3,
-    /// The anchor of `b`, or the point in the world.
-    middle_b: Vec3,
-    frames: (Quat, Quat),
-    /// Directions, and whether it is turning around them or moving.
-    rows: Vec<(Vec3, bool)>,
-    /// How a push along one direction changes the speed along another:
-    /// factors of the elimination, row by row.
-    answers: Vec<f64>,
-    pull: (Vec3, Vec3),
-}
-
-/// Most times all locks of a step are gone over: chains need several.
-const LOCK_PASSES: usize = 30;
-
-impl Lock {
-    /// The locks of joints whose bodies touch nothing: those that do are
-    /// part of a heap.
-    pub(crate) fn all(
-        joints: &[Compiled],
-        bodies: &mut [Body3d],
-        touched: &mut [bool],
-    ) -> Vec<Self> {
-        let mut heaped = vec![false; joints.len()];
-        for at in reached(joints, bodies, touched) {
-            heaped[at] = true;
-        }
-        let free = joints.iter().enumerate().filter(|(at, _)| !heaped[*at]);
-        free.filter_map(|(at, joint)| Self::new(at, joint, bodies))
-            .collect()
-    }
-
-    fn new(at: usize, own: &Compiled, bodies: &mut [Body3d]) -> Option<Self> {
-        let joint = &own.joint;
-        let (a, b) = pair(bodies, own.a, own.b);
-        let (wa, fa, pa) = side(Some(a), joint.anchor_a, joint.frame_a);
-        let (wb, fb, pb) = side(b.as_deref(), joint.anchor_b, joint.frame_b);
-        let mut rows = Vec::with_capacity(6);
-        let locked = |motion: &Motion| *motion == Motion::Locked;
-        for (motion, axis) in joint.linear.iter().zip(Vec3::AXES) {
-            if joint.distance.is_none() && locked(motion) {
-                rows.push((fa * axis, false));
-            }
-        }
-        for (motion, axis) in joint.angular.iter().zip(Vec3::AXES) {
-            if locked(motion) {
-                rows.push((fa * axis, true));
-            }
-        }
-        if rows.is_empty() {
-            return None;
-        }
-        let (ra, rb) = (wa - pa, wb - pb);
-        let a = Some(a);
-        // The speeds a push along a row gives: along others at the anchor,
-        // and turning.
-        let answer = |body: &Option<&mut Body3d>, r: Vec3, (axis, turning): (Vec3, bool)| {
-            let Some(body) = body.as_deref() else {
-                return (Vec3::ZERO, Vec3::ZERO);
-            };
-            if turning {
-                let turn = body.angular_response(axis, body.inverse_mass);
-                (turn.cross(r), turn)
-            } else {
-                let turn = body.angular_response(r.cross(axis), body.inverse_mass);
-                let moved = axis * body.inverse_mass * body.linear_mask();
-                (moved + turn.cross(r), turn)
-            }
-        };
-        let count = rows.len();
-        let mut answers = vec![0.0; count * count];
-        for (column, push) in rows.iter().enumerate() {
-            let (one, other) = (answer(&a, ra, *push), answer(&b, rb, *push));
-            let (moved, turned) = (one.0 + other.0, one.1 + other.1);
-            for (row, (axis, turning)) in rows.iter().enumerate() {
-                let speed = if *turning { turned } else { moved };
-                answers[row * count + column] = f64::from(speed.dot(*axis));
-            }
-        }
-        // Elimination without turning rows round: the matrix is symmetric
-        // and not negative. What nothing can move is left out.
-        for pivot in 0..count {
-            let size = answers[pivot * count + pivot];
-            if size < 1e-12 {
-                answers[pivot * count + pivot] = 0.0;
-                continue;
-            }
-            for row in pivot + 1..count {
-                let factor = answers[row * count + pivot] / size;
-                answers[row * count + pivot] = factor;
-                for column in pivot + 1..count {
-                    answers[row * count + column] -= factor * answers[pivot * count + column];
-                }
-            }
-        }
-        Some(Self {
-            joint: at,
-            a: own.a,
-            b: own.b,
-            ra,
-            rb,
-            middle_b: pb,
-            frames: (fa, fb),
-            rows,
-            answers,
-            pull: (Vec3::ZERO, Vec3::ZERO),
-        })
-    }
-
-    /// The pushes that change the speeds by `wanted`.
-    fn pushes(&self, mut wanted: [f64; 6]) -> [f64; 6] {
-        let count = self.rows.len();
-        for row in 1..count {
-            for column in 0..row {
-                if self.answers[column * count + column] > 0.0 {
-                    wanted[row] -= self.answers[row * count + column] * wanted[column];
-                }
-            }
-        }
-        for row in (0..count).rev() {
-            let size = self.answers[row * count + row];
-            if size <= 0.0 {
-                wanted[row] = 0.0;
-                continue;
-            }
-            for column in row + 1..count {
-                wanted[row] -= self.answers[row * count + column] * wanted[column];
-            }
-            wanted[row] /= size;
-        }
-        wanted
-    }
-
-    /// Change the speeds so that the bodies are where the joint wants them
-    /// after `ahead` seconds (0: so that they do not leave each other now).
-    /// Returns the largest change along a row.
-    fn pass(&mut self, bodies: &mut [Body3d], ahead: f32) -> f32 {
-        let (a, mut b) = pair(bodies, self.a, self.b);
-        let speeds = |body: Option<&Body3d>| {
-            body.map_or((Vec3::ZERO, Vec3::ZERO), |body| {
-                let turning = body
-                    .angular
-                    .map(|angular| Vec3::from_array(angular.velocity));
-                (Vec3::from_array(body.velocity), turning.unwrap_or_default())
-            })
-        };
-        let ((va, ta), (vb, tb)) = (speeds(Some(a)), speeds(b.as_deref()));
-        let (moving, turning) = if ahead > 0.0 {
-            let (qa, qb) = (
-                Quat::from_scaled_axis(ta * ahead),
-                Quat::from_scaled_axis(tb * ahead),
-            );
-            let middle_a = a.centre_of_mass();
-            let gap = (self.middle_b - middle_a) + (vb - va) * ahead + qb * self.rb - qa * self.ra;
-            let (fa, fb) = self.frames;
-            let (twist, swing) = twist_swing((qa * fa).conjugate() * (qb * fb));
-            (gap / ahead, fa * Vec3::new(twist, swing.y, swing.z) / ahead)
-        } else {
-            let moving = vb + tb.cross(self.rb) - va - ta.cross(self.ra);
-            (moving, tb - ta)
-        };
-        let mut wanted = [0.0; 6];
-        let mut changed = 0.0f32;
-        for (wanted, (axis, turns)) in wanted.iter_mut().zip(&self.rows) {
-            let speed = if *turns { turning } else { moving }.dot(*axis);
-            *wanted = -f64::from(speed);
-            changed = changed.max(speed.abs());
-        }
-        let pushes = self.pushes(wanted);
-        let (mut push, mut twist) = (Vec3::ZERO, Vec3::ZERO);
-        for (size, (axis, turns)) in pushes.iter().zip(&self.rows) {
-            *if *turns { &mut twist } else { &mut push } += *axis * *size as f32;
-        }
-        let give = |body: &mut Body3d, r: Vec3, push: Vec3, twist: Vec3| {
-            let moved = push * body.inverse_mass * body.linear_mask();
-            body.velocity = (Vec3::from_array(body.velocity) + moved).to_array();
-            let turned = body.angular_response(r.cross(push) + twist, body.inverse_mass);
-            if let Some(angular) = &mut body.angular {
-                angular.velocity = (Vec3::from_array(angular.velocity) + turned).to_array();
-            }
-        };
-        give(a, self.ra, -push, -twist);
-        if let Some(b) = &mut b {
-            give(b, self.rb, push, twist);
-        }
-        limit_speeds(a, b);
-        self.pull.0 += push;
-        self.pull.1 += twist;
-        changed
-    }
-
-    /// Solve all of them together; `ahead` as in [`Self::pass`].
-    pub(crate) fn solve(locks: &mut [Self], bodies: &mut [Body3d], ahead: f32) {
-        for pass in 0..LOCK_PASSES {
-            let mut changed = 0.0f32;
-            for at in 0..locks.len() {
-                let at = if pass % 2 == 0 {
-                    at
-                } else {
-                    locks.len() - 1 - at
-                };
-                changed = changed.max(locks[at].pass(bodies, ahead));
-            }
-            if changed < 1e-4 {
-                break;
-            }
-        }
-    }
-
-    /// Tell the joints what they had to bear.
-    pub(crate) fn tell(locks: &[Self], joints: &mut [Compiled], dt: f32) {
-        for lock in locks {
-            joints[lock.joint].linear += lock.pull.0.length() * dt;
-            joints[lock.joint].angular += lock.pull.1.length() * dt;
-        }
-    }
-}
+/// What a limit of a joint pushed with, by the component and the limit.
+pub(crate) type Pushed = ((u32, u8), f32);
 
 impl Hold {
+    /// Begin with what the limits pushed with in the last step.
+    pub(crate) fn recall(&mut self, bodies: &mut [Body3d], known: &[Pushed]) {
+        let (a, mut b) = pair(bodies, self.a, self.b);
+        for row in &mut self.rows {
+            let key = (self.owner, row.limit);
+            let Ok(at) = known.binary_search_by_key(&key, |(key, _)| *key) else {
+                continue;
+            };
+            row.push = known[at].1;
+            row.give(a, self.ra, -row.push);
+            if let Some(b) = &mut b {
+                row.give(b, self.rb, row.push);
+            }
+        }
+    }
+
+    pub(crate) fn pushed(&self) -> impl Iterator<Item = Pushed> + '_ {
+        let rows = self.rows.iter().filter(|row| row.push > 0.0);
+        rows.map(|row| ((self.owner, row.limit), row.push))
+    }
+
     pub(crate) fn bodies(&self) -> impl Iterator<Item = usize> {
         [Some(self.a), self.b].into_iter().flatten()
     }
@@ -1137,29 +1048,14 @@ impl Hold {
                 b.as_deref().map_or(Vec3::ZERO, |b| moved(b, self.rb)) - moved(a, self.ra)
             };
             let missing = row.target - speed.dot(row.axis);
-            let mut push = row.push + missing / row.weight;
-            if row.one_way {
-                push = push.max(0.0);
-            }
+            // A limit pushes back, it never pulls.
+            let push = (row.push + missing / row.weight).max(0.0);
             let change = push - row.push;
             row.push = push;
             changed = changed.max((change * row.weight).abs());
-            let give = |body: &mut Body3d, r: Vec3, push: Vec3| {
-                let torque = if row.turning {
-                    push
-                } else {
-                    let speed = push * body.inverse_mass * body.linear_mask();
-                    body.velocity = (Vec3::from_array(body.velocity) + speed).to_array();
-                    r.cross(push)
-                };
-                let speed = body.angular_response(torque, body.inverse_mass);
-                if let Some(angular) = &mut body.angular {
-                    angular.velocity = (Vec3::from_array(angular.velocity) + speed).to_array();
-                }
-            };
-            give(a, self.ra, -row.axis * change);
+            row.give(a, self.ra, -change);
             if let Some(b) = &mut b {
-                give(b, self.rb, row.axis * change);
+                row.give(b, self.rb, change);
             }
         }
         limit_speeds(a, b);
@@ -1174,60 +1070,75 @@ impl Compiled {
         let (wa, fa, pa) = side(Some(a), joint.anchor_a, joint.frame_a);
         let (wb, fb, pb) = side(b.as_deref(), joint.anchor_b, joint.frame_b);
         let (ra, rb) = (wa - pa, wb - pb);
+        let a_still = a.inverse_mass == 0.0;
         let a = Some(a);
         let mut rows = Vec::new();
         let soft = joint.limit_spring.active();
         // Reached limits: which way back, and how soon at most.
-        let mut limit = |axis: Vec3, turning: bool, value: f32, low: f32, high: f32| {
-            for (axis, room) in [(axis, value - low), (-axis, high - value)] {
-                rows.push((axis, turning, -room.max(0.0) / dt, true));
+        let mut limit = |name: u8, axis: Vec3, value: f32, low: f32, high: f32| {
+            let turning = name < LINEAR;
+            for (side, axis, room) in [(0, axis, value - low), (1, -axis, high - value)] {
+                if room == f32::INFINITY {
+                    continue;
+                }
+                rows.push((axis, turning, -room.max(0.0) / dt, name * 2 + side));
             }
         };
-        let (twist, swing) = twist_swing(fa.conjugate() * fb);
+        let relative = fa.conjugate() * fb;
+        let (twist, swing) = twist_swing(relative);
+        let ways = ways(relative, swing);
         let delta = wb - wa;
-        let mut locked = Vec::new();
+        // What is locked the chain of the joint holds ([`crate::chains`]).
+        let (still, stiff) = crate::chains::locked(&joint);
         let ranges = [
             (twist, joint.twist_low, joint.twist_high),
             (swing.y, -joint.swing_y, joint.swing_y),
             (swing.z, -joint.swing_z, joint.swing_z),
         ];
+        // Two swings with room are a cone, not each by itself.
+        let round =
+            !soft && (1..3).all(|index| joint.angular[index] == Motion::Limited && !stiff[index]);
+        if round {
+            let (y, z) = (swing.y / joint.swing_y, swing.z / joint.swing_z);
+            let part = y.hypot(z);
+            if part > 1e-3 {
+                let (y, z) = (y / joint.swing_y / part, z / joint.swing_z / part);
+                let steep = y.hypot(z);
+                let axis = fa * (ways[1] * y + ways[2] * z) / steep;
+                limit(CONE, axis, part / steep, f32::NEG_INFINITY, 1.0 / steep);
+            }
+        }
         for (index, (value, low, high)) in ranges.into_iter().enumerate() {
-            let axis = fa * Vec3::AXES[index];
-            match joint.angular[index] {
-                Motion::Locked => locked.push((axis, true)),
-                Motion::Limited if !soft => limit(axis, true, value, low, high),
-                _ => {}
+            if round && index > 0 {
+                break;
+            }
+            let axis = fa * ways[index];
+            if joint.angular[index] == Motion::Limited && !soft && !stiff[index] {
+                limit(index as u8, axis, value, low, high);
             }
         }
         if let Some(range) = joint.distance {
             let length = delta.length();
             if range.spring + range.damper == 0.0 && length > 1e-6 {
-                limit(delta / length, false, length, range.min, range.max);
+                limit(LINEAR, delta / length, length, range.min, range.max);
             }
         } else {
             let mut limited = Vec3::ZERO;
-            for (motion, axis) in joint.linear.into_iter().zip(Vec3::AXES) {
-                let axis = fa * axis;
-                match motion {
-                    Motion::Locked => locked.push((axis, false)),
-                    Motion::Limited => limited += axis * delta.dot(axis),
-                    Motion::Free => {}
+            for (index, axis) in Vec3::AXES.into_iter().enumerate() {
+                if joint.linear[index] == Motion::Limited && !still[index] {
+                    let axis = fa * axis;
+                    limited += axis * delta.dot(axis);
                 }
             }
             let length = limited.length();
             if !soft && length > 1e-6 {
                 let far = -joint.linear_limit;
-                limit(limited / length, false, length, far, joint.linear_limit);
+                limit(LINEAR, limited / length, length, far, joint.linear_limit);
             }
         }
-        rows.extend(
-            locked
-                .into_iter()
-                .map(|(axis, turning)| (axis, turning, 0.0, false)),
-        );
         let rows = rows
             .into_iter()
-            .filter_map(|(axis, turning, target, one_way)| {
+            .filter_map(|(axis, turning, target, limit)| {
                 let weight = if turning {
                     angular_inverse(&a, axis).dot(axis) + angular_inverse(&b, axis).dot(axis)
                 } else {
@@ -1237,13 +1148,19 @@ impl Compiled {
                     axis,
                     turning,
                     target,
-                    one_way,
+                    limit,
                     weight,
                     push: 0.0,
                 })
             })
             .collect();
+        let moving = match self.b {
+            Some(b) if a_still => b,
+            _ => self.a,
+        };
         Hold {
+            moving,
+            owner: self.owner,
             a: self.a,
             b: self.b,
             ra,
@@ -1265,6 +1182,8 @@ mod tests {
             a: 0,
             b: None,
             joint,
+            asleep: false,
+            settled: false,
             linear: 0.0,
             angular: 0.0,
         }];
@@ -1403,6 +1322,8 @@ mod tests {
             a: 0,
             b: None,
             joint: motor,
+            asleep: false,
+            settled: false,
             linear: 0.0,
             angular: 0.0,
         }];
@@ -1578,6 +1499,8 @@ mod tests {
                 a: 0,
                 b: Some(1),
                 joint,
+                asleep: false,
+                settled: false,
                 linear: 0.0,
                 angular: 0.0,
             };

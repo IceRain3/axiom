@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 mod ccd;
+mod chains;
 pub mod character;
 pub mod contacts;
 mod convex;
@@ -348,6 +349,27 @@ impl Body3d {
         self.angular.map_or(Quat::IDENTITY, |state| {
             Quat::from_array(state.orientation).normalize()
         })
+    }
+
+    /// Its energy of motion.
+    pub(crate) fn motion(&self) -> f32 {
+        if self.inverse_mass == 0.0 {
+            return 0.0;
+        }
+        let straight = Vec3::from_array(self.velocity).length_squared() / self.inverse_mass;
+        let turning = self.angular.map_or(0.0, |angular| {
+            let speed = Vec3::from_array(angular.velocity);
+            // How it answers to a torque, turned around.
+            let answer = |axis| self.angular_response(axis, self.inverse_mass);
+            let answers = glam::Mat3::from_cols(answer(Vec3::X), answer(Vec3::Y), answer(Vec3::Z));
+            let inertia = answers.inverse();
+            if inertia.is_finite() {
+                speed.dot(inertia * speed)
+            } else {
+                0.0
+            }
+        });
+        (straight + turning) * 0.5
     }
 
     /// Where the mass of the body is, in the world. It turns around this

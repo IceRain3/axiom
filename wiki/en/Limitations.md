@@ -16,7 +16,7 @@ Names work as in Unity, but this is not C#: a finished Unity script has to be re
 
 - When the computer cannot keep up with a scene, the game runs slower, but the frame rate does not drop further because of it.
 - A cloth that hangs still for half a second falls asleep and costs nothing. It wakes when its object or a collider near it moves. In a Wind Zone or with a random acceleration it does not sleep.
-- A thousand falling boxes are fine, two thousand are slow. Those that lie fall asleep and cost nothing. Bodies on joints do not sleep.
+- A thousand falling boxes are fine, two thousand are slow. Those that lie fall asleep and cost nothing, ragdolls too. A hundred ragdolls that fall at once are more than a thousand bodies.
 - A body moves at most 200 m/s along each axis and turns at most 200 radians a second. A falling one reaches that speed in 20 seconds and keeps it.
 - If the numbers of one body still break down, only that body stops and the game goes on. An error with the name of the object appears in the **Console**.
 - A stack of twenty crates stands without moving. A chain with a load hundreds of times heavier than its links stretches by a few percent.

@@ -5,6 +5,7 @@
 //! step only to see that nothing about it changed: its bodies, and all that
 //! touches it, are as they were. Any difference (a push, a new speed, a
 //! support that moved or is gone) wakes the whole heap.
+use crate::joint3d::{Joint3d, Pushed};
 use crate::shapes::{self, Shapes, TriMesh};
 use crate::{Body3d, ASLEEP};
 use axiom_runtime::IdMap;
@@ -42,6 +43,8 @@ struct Heap {
     /// What touches them and does not sleep with them.
     around: Vec<Seen>,
     held: Vec<Held>,
+    /// The joints of the members and their components, by these.
+    joints: Vec<(u32, Joint3d)>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -49,6 +52,8 @@ pub(crate) struct Memory {
     heaps: Vec<Heap>,
     /// Of the last step, by pair.
     held: Vec<Held>,
+    /// What the limits of joints pushed with in it.
+    pushed: Vec<Pushed>,
 }
 
 /// The entities of the bodies, and where one is after others came and went.
@@ -113,6 +118,7 @@ impl Memory {
                     members: std::mem::take(&mut heap.members),
                     around: Vec::new(),
                     held: std::mem::take(&mut heap.held),
+                    joints: Vec::new(),
                 });
             }
             same
@@ -160,6 +166,11 @@ impl Memory {
         self.heaps = kept;
     }
 
+    /// Whether the joints of a heap are others than when it fell asleep.
+    pub(crate) fn joined_anew(&self, heap: usize, joints: &[(u32, Joint3d)]) -> bool {
+        self.heaps[heap].joints != joints
+    }
+
     pub(crate) fn sleeping(&self) -> usize {
         self.heaps.len()
     }
@@ -177,7 +188,7 @@ impl Memory {
         &mut self,
         members: &[usize],
         around: &[usize],
-        held: Vec<Held>,
+        (held, joints): (Vec<Held>, Vec<(u32, Joint3d)>),
         (ids, bodies, shapes): (&[u32], &[Body3d], &Shapes),
     ) {
         let see = |list: &[usize]| {
@@ -189,7 +200,13 @@ impl Memory {
             members: see(members),
             around: see(around),
             held,
+            joints,
         });
+    }
+
+    /// What the limits of joints pushed with in the last step.
+    pub(crate) fn pushed(&mut self) -> &mut Vec<Pushed> {
+        &mut self.pushed
     }
 
     /// The pushes of the last step, by pair.

@@ -1,7 +1,7 @@
 //! Pairs from the index of bodies and sequential contact impulses.
+use crate::chains::{self, Chain};
 use crate::geometry;
 use crate::index::{BodyIndex, Bounds};
-use crate::joint3d::Lock;
 use crate::joints::Constraint;
 use crate::memory::{self, Held, Memory, AWAKE};
 use crate::parts::{self, Links};
@@ -112,10 +112,11 @@ pub(crate) fn step_full(
     let turning = !joints.is_empty() || !links.is_empty();
     let mut jointed = vec![false; if turning { bodies.len() } else { 0 }];
     joint3d::mark_jointed(joints, &mut jointed);
+    // Round bodies on joints are solved with all that holds them.
+    let hung = jointed.clone();
     let ignored = joint3d::ignored_pairs(joints);
-    // Joined bodies stay awake.
-    let mut tied = jointed.clone();
-    tied.resize(bodies.len(), false);
+    // Bodies on ropes stay awake.
+    let mut tied = vec![false; bodies.len()];
     for joint in distance {
         for at in joint.bodies() {
             tied[at] = true;
@@ -126,7 +127,7 @@ pub(crate) fn step_full(
     }
     wake_from_outside(
         (ids, bodies),
-        (&tied, &links),
+        (&tied, joints, &links),
         shapes,
         index,
         memory,
@@ -153,6 +154,12 @@ pub(crate) fn step_full(
         }
         index.kept = Some((pairs.met, pairs.counts));
     };
+    for joint in joints.iter_mut() {
+        let (a, b) = joint.ends();
+        let awake = |at: usize| heap_of[at] == AWAKE;
+        joint.asleep = !awake(a) || b.is_some_and(|b| !awake(b));
+    }
+    let groups = chains::groups(joints, bodies);
     for &at in &dynamic {
         let body = &mut bodies[at];
         let mut velocity =
@@ -170,24 +177,29 @@ pub(crate) fn step_full(
         }
         body.enforce_locks();
     }
-    for joint in joints.iter_mut() {
+    for joint in joints.iter_mut().filter(|joint| !joint.asleep) {
         joint.drive(bodies, dt);
     }
     let mut scratch = Vec::new();
     // Owners of colliders that touched during the step.
     let mut touched: Vec<(usize, usize)> = Vec::new();
     let known = memory.take_held();
+    if joints.is_empty() {
+        memory.pushed().clear();
+    }
     let (mut held, mut apart) = (Vec::new(), Vec::new());
-    if !dynamic.is_empty() && (!shapes.is_empty() || bodies.iter().any(Body3d::oriented_box)) {
+    if !dynamic.is_empty()
+        && (!shapes.is_empty() || !joints.is_empty() || bodies.iter().any(Body3d::oriented_box))
+    {
         pairs.sort(bodies, &index.extents, CONTACT_GAP);
         (held, apart) = settle(
             (ids, bodies),
             (&pairs.sorted, &index.extents),
             (&links, shapes),
-            (joints, &ignored),
-            dt,
-            &mut scratch,
-            (&known, &mut touched),
+            (joints, &groups),
+            (&ignored, &hung),
+            (dt, &mut scratch),
+            (&known, &mut touched, memory.pushed()),
         );
         // Bodies that leap or are swept may end up anywhere.
         apart.retain(|apart| {
@@ -200,15 +212,7 @@ pub(crate) fn step_full(
     }
     // Joints of bodies that touch nothing: so that they are kept after the
     // bodies have moved.
-    let mut reached = vec![false; if joints.is_empty() { 0 } else { bodies.len() }];
-    if !joints.is_empty() {
-        for &(a, b) in &touched {
-            (reached[a], reached[b]) = (true, true);
-        }
-        let mut locks = Lock::all(joints, bodies, &mut reached);
-        Lock::solve(&mut locks, bodies, dt);
-        Lock::tell(&locks, joints, dt);
-    }
+    let arrived = hold_free((joints, &groups), bodies, &touched, (dt, dt));
     let mut near = Vec::new();
     // How much of their way the bodies go that look ahead: found for all of
     // them before anybody moves.
@@ -251,6 +255,16 @@ pub(crate) fn step_full(
         bodies[at] = body;
     }
 
+    for (at, before, end) in arrived {
+        let body = &mut bodies[at];
+        // Else something was in the way.
+        if body.velocity == before.velocity {
+            body.position = end.position;
+            body.velocity = end.velocity;
+            body.angular = end.angular;
+        }
+    }
+
     let moved: Vec<usize> = carried.iter().map(|(at, ..)| links.owner(*at)).collect();
     for (index, position, turn) in carried {
         bodies[index].position = position;
@@ -264,13 +278,50 @@ pub(crate) fn step_full(
     // bodies that were moved since are looked at again.
     let mut before = vec![true; bodies.len()];
     let mut now = vec![false; bodies.len()];
+    // By contacts, in this step.
+    let mut struck = vec![false; bodies.len()];
+    let mut left = Vec::new();
     for iteration in 0..ITERATIONS {
         for joint in distance {
             joint.solve(bodies);
         }
-        for _ in 0..JOINT_PASSES {
-            for joint in joints.iter_mut() {
-                joint.solve(bodies, dt);
+        // What a joint holds rigidly is put right for the whole chain: one
+        // joint after another they would never get there.
+        for group in &groups {
+            let moved = |at: &usize| {
+                let (a, b) = joints[*at].ends();
+                before[a] || b.is_some_and(|b| before[b])
+            };
+            if group.iter().any(moved)
+                && group
+                    .iter()
+                    .any(|at| joints[*at].off(bodies) > joint3d::MOVED)
+            {
+                let mut chain = Chain::new(group, joints, bodies);
+                for at in chain.straighten(bodies, dt, integrate) {
+                    before[at] = true;
+                }
+            }
+        }
+        // What contacts moved is only moved back: how deep a fast body got
+        // would become its speed.
+        for pass in 0..JOINT_PASSES {
+            let mut busy = false;
+            for joint in joints.iter_mut().filter(|joint| !joint.asleep) {
+                let (a, b) = joint.ends();
+                let other = b.unwrap_or(a);
+                let struck = struck[a] || struck[other];
+                let pace = if struck { f32::INFINITY } else { dt };
+                if (before[a] || before[other]) && joint.solve(bodies, pace) {
+                    (before[a], before[other]) = (true, true);
+                    busy = true;
+                    if pass + 1 == JOINT_PASSES {
+                        left.extend([a, other]);
+                    }
+                }
+            }
+            if !busy {
+                break;
             }
         }
         for (at, tied) in tied.iter().enumerate() {
@@ -300,8 +351,10 @@ pub(crate) fn step_full(
                 false
             } else {
                 let (before, after) = bodies.split_at_mut(right);
-                if shapes::general(&before[left], &after[0]) {
-                    resolve_general(&mut before[left], &mut after[0], shapes, &mut scratch)
+                let tied = joined_round((&before[left], left), (&after[0], right), &hung);
+                if tied || shapes::general(&before[left], &after[0]) {
+                    let pair = (&mut before[left], &mut after[0]);
+                    resolve_general(pair, tied, shapes, &mut scratch)
                 } else {
                     resolve(&mut before[left], &mut after[0])
                 }
@@ -317,18 +370,18 @@ pub(crate) fn step_full(
                 (now[a], now[b]) = (true, true);
             }
         }
+        for (struck, now) in struck.iter_mut().zip(&now) {
+            *struck |= now;
+        }
+        // Joints that are not right yet go on.
+        for at in left.drain(..) {
+            now[at] = true;
+        }
         std::mem::swap(&mut before, &mut now);
         now.fill(false);
     }
 
-    if !joints.is_empty() {
-        for &(a, b) in &touched {
-            (reached[a], reached[b]) = (true, true);
-        }
-        let mut locks = Lock::all(joints, bodies, &mut reached);
-        Lock::solve(&mut locks, bodies, 0.0);
-        Lock::tell(&locks, joints, dt);
-    }
+    hold_free((joints, &groups), bodies, &touched, (0.0, dt));
     for &at in &dynamic {
         let body = &mut bodies[at];
         keep_in_bounds(body);
@@ -342,7 +395,7 @@ pub(crate) fn step_full(
         (ids, bodies),
         (&dynamic, &moved),
         (&touched, held),
-        (&tied, &links),
+        (&tied, joints, &links),
         shapes,
         index,
         memory,
@@ -354,11 +407,73 @@ pub(crate) fn step_full(
     index.kept = Some((pairs.met, pairs.counts));
 }
 
+/// Hold the joints of bodies that touch nothing, for where the bodies are
+/// after `ahead` seconds. Returns the bodies that did not go straight: with
+/// the speed they have for now, and as they are at the end.
+fn hold_free(
+    (joints, groups): (&mut [joint3d::Compiled], &[Vec<usize>]),
+    bodies: &mut [Body3d],
+    touched: &[(usize, usize)],
+    (ahead, dt): (f32, f32),
+) -> Vec<(usize, Body3d, Body3d)> {
+    let mut arrived = Vec::new();
+    if joints.is_empty() {
+        return arrived;
+    }
+    let mut reached = vec![false; bodies.len()];
+    for &(a, b) in touched {
+        (reached[a], reached[b]) = (true, true);
+    }
+    let mut free = vec![true; joints.len()];
+    for at in joint3d::reached(joints, bodies, &mut reached) {
+        free[at] = false;
+    }
+    for group in groups.iter().filter(|group| free[group[0]]) {
+        let mut chain = Chain::new(group, joints, bodies);
+        if ahead > 0.0 {
+            arrived.extend(chain.go(joints, bodies, ahead, integrate));
+            continue;
+        }
+        chain.solve(bodies, ahead);
+        chain.tell(joints, dt);
+    }
+    arrived
+}
+
+/// The joints of sleeping heaps by the heap and the component, without what
+/// they bore.
+fn joints_of(
+    joints: &[joint3d::Compiled],
+    heap_of: &[u32],
+    heaps: usize,
+) -> Vec<Vec<(u32, joint3d::Joint3d)>> {
+    let mut of = vec![Vec::new(); heaps];
+    for joint in joints {
+        let (a, b) = joint.ends();
+        let mut heaps = [heap_of[a], b.map_or(AWAKE, |b| heap_of[b])];
+        if heaps[0] == heaps[1] {
+            heaps[1] = AWAKE;
+        }
+        for heap in heaps.into_iter().filter(|heap| *heap != AWAKE) {
+            let settings = joint3d::Joint3d {
+                force: 0.0,
+                torque: 0.0,
+                ..*joint.settings()
+            };
+            of[heap as usize].push((joint.owner(), settings));
+        }
+    }
+    for joints in &mut of {
+        joints.sort_by_key(|(owner, _)| *owner);
+    }
+    of
+}
+
 /// Wake the heaps that were joined to something, and those something new or
 /// moved touches now.
 fn wake_from_outside(
     (ids, bodies): (&[u32], &mut [Body3d]),
-    (tied, links): (&[bool], &Links),
+    (tied, joints, links): (&[bool], &[joint3d::Compiled], &Links),
     shapes: &Shapes,
     index: &mut BodyIndex,
     memory: &mut Memory,
@@ -373,6 +488,10 @@ fn wake_from_outside(
         if *heap != AWAKE {
             wanted[*heap as usize] = true;
         }
+    }
+    let joined = joints_of(joints, heap_of, wanted.len());
+    for (heap, joints) in joined.iter().enumerate() {
+        wanted[heap] |= memory.joined_anew(heap, joints);
     }
     for at in changed {
         let dynamic = bodies[links.owner(at)].inverse_mass > 0.0;
@@ -448,7 +567,7 @@ fn fall_asleep(
     (ids, bodies): (&[u32], &mut [Body3d]),
     (dynamic, carried): (&[usize], &[usize]),
     (touched, held): (&[(usize, usize)], Vec<Held>),
-    (tied, links): (&[bool], &Links),
+    (tied, joints, links): (&[bool], &[joint3d::Compiled], &Links),
     shapes: &Shapes,
     index: &BodyIndex,
     memory: &mut Memory,
@@ -458,6 +577,35 @@ fn fall_asleep(
     for &(a, b) in touched {
         (supported[a], supported[b]) = (true, true);
     }
+    // What is joined to something fixed hangs on it, what is joined to
+    // something that lies does so with it, and what a motor turns goes on.
+    let mut hung = vec![false; if joints.is_empty() { 0 } else { bodies.len() }];
+    joint3d::mark_jointed(joints, &mut hung);
+    let mut runs = vec![false; hung.len()];
+    let mut heap_pairs = touched.to_vec();
+    let awake = joints.iter().filter(|joint| !joint.asleep);
+    for joint in awake {
+        let (a, b) = joint.ends();
+        let fixed = |at: usize| bodies[at].inverse_mass == 0.0;
+        if fixed(a) || b.is_none_or(fixed) {
+            supported[a] = true;
+            b.into_iter().for_each(|b| supported[b] = true);
+        }
+        runs[a] |= joint.runs();
+        b.into_iter().for_each(|b| runs[b] |= joint.runs());
+        heap_pairs.extend(b.map(|b| (a, b)));
+    }
+    if !joints.is_empty() {
+        let mut above = heaps_of(&heap_pairs, bodies);
+        let mut whole = vec![false; bodies.len()];
+        for &at in dynamic.iter().filter(|at| supported[**at]) {
+            whole[root(&mut above, at as u32) as usize] = true;
+        }
+        for &at in dynamic {
+            supported[at] = whole[root(&mut above, at as u32) as usize];
+        }
+    }
+    let touched = &heap_pairs[..];
     // What lies on something that is moved goes with it, however slowly.
     let mut above: Vec<u32> = Vec::new();
     for &at in carried {
@@ -474,10 +622,17 @@ fn fall_asleep(
     let mut any = false;
     for &at in dynamic {
         let body = &mut bodies[at];
-        let still = slow(body.velocity)
-            && body.angular.is_none_or(|angular| slow(angular.velocity))
+        // On joints a thin limb may turn about itself for long, though next
+        // to nothing moves: there its energy counts.
+        let still = if hung.get(at).copied().unwrap_or(false) {
+            body.motion() * 2.0 * body.inverse_mass < SLEEP_SPEED * SLEEP_SPEED
+        } else {
+            slow(body.velocity) && body.angular.is_none_or(|angular| slow(angular.velocity))
+        };
+        let still = still
             && supported[at]
             && !tied[at]
+            && !runs.get(at).copied().unwrap_or(false)
             && (riding.is_empty() || !riding.contains(&root(&mut above, at as u32)));
         body.rest = if still {
             (body.rest + 1).min(ASLEEP)
@@ -544,8 +699,23 @@ fn fall_asleep(
         }
     }
     memory.set_held(rest);
-    for (heap, (members, held)) in heaps.into_iter().zip(pushes).enumerate() {
-        let mut around = Vec::new();
+    let joined = joints_of(joints, &heap_of, heaps.len());
+    // What they are joined to and does not sleep with them.
+    let mut ends: Vec<Vec<usize>> = vec![Vec::new(); heaps.len()];
+    for joint in joints {
+        if let (a, Some(b)) = joint.ends() {
+            for (own, other) in [(a, b), (b, a)] {
+                if heap_of[own] != AWAKE && heap_of[other] == AWAKE {
+                    ends[heap_of[own] as usize].push(other);
+                }
+            }
+        }
+    }
+    let kept = heaps
+        .into_iter()
+        .zip(pushes)
+        .zip(joined.into_iter().zip(ends));
+    for (heap, ((members, held), (joined, mut around))) in kept.enumerate() {
         for &at in &members {
             let near = Bounds::around(
                 Vec3::from_array(bodies[at].position),
@@ -561,7 +731,7 @@ fn fall_asleep(
         }
         around.sort_unstable();
         around.dedup();
-        memory.sleep(&members, &around, held, (ids, bodies, shapes));
+        memory.sleep(&members, &around, (held, joined), (ids, bodies, shapes));
     }
 }
 
@@ -785,9 +955,92 @@ type Near = (f32, f32, usize, usize, usize);
 /// apart (by inverse mass) and exchanges an impulse at its point. A mesh
 /// gives one contact per touching triangle, each found at the current
 /// positions so neighbouring coplanar triangles do not push twice.
+/// Whether at least one of two colliders is round and one of their bodies
+/// hangs on a joint: their speeds are solved in [`settle`] too. Solved after
+/// it, contacts and joints would undo each other's work for ever, and a
+/// ragdoll would never lie still.
+fn joined_round(a: (&Body3d, usize), b: (&Body3d, usize), hung: &[bool]) -> bool {
+    let on = |at: usize| hung.get(at).copied().unwrap_or(false);
+    let round = |body: &Body3d| {
+        matches!(body.shape, ColliderShape::Sphere | ColliderShape::Capsule) && !body.ccd
+    };
+    (on(a.1) || on(b.1)) && !a.0.ccd && !b.0.ccd && (round(a.0) || round(b.0))
+}
+
+/// Where two colliders touch, one of them round: a capsule may lie on both of
+/// its ends. The normals are from `a` to `b`.
+fn round_planes(a: &Body3d, b: &Body3d, shapes: &Shapes, scratch: &mut Vec<u32>) -> Vec<Plane> {
+    let mut planes: Vec<Plane> = Vec::new();
+    let mut add = |normal: Vec3, point: Vec3, depth: f32| {
+        let known = planes
+            .iter_mut()
+            .find(|plane| plane.normal.dot(normal) > 0.999);
+        let Some(plane) = known else {
+            planes.push(Plane {
+                normal,
+                points: vec![(point, depth)],
+                ..Default::default()
+            });
+            return;
+        };
+        let near = |other: &&mut (Vec3, f32)| other.0.distance_squared(point) < 1e-4;
+        match plane.points.iter_mut().find(near) {
+            Some(other) if other.1 >= depth => {}
+            Some(other) => *other = (point, depth),
+            None => plane.points.push((point, depth)),
+        }
+    };
+    let parts = |body: &Body3d| {
+        let mut parts = vec![*body];
+        if body.shape == ColliderShape::Capsule {
+            let (low, high, radius) = shapes::round(body);
+            parts.extend([low, high].map(|end| Body3d {
+                shape: ColliderShape::Sphere,
+                position: end.to_array(),
+                half_extents: [radius; 3],
+                ..*body
+            }));
+        }
+        parts
+    };
+    if let (true, _) | (_, true) = (shapes::is_mesh(a.shape), shapes::is_mesh(b.shape)) {
+        let (shape, place, sign) = if shapes::is_mesh(a.shape) {
+            (b, a, 1.0)
+        } else {
+            (a, b, -1.0)
+        };
+        let Some(mesh) = shapes.get(place.mesh) else {
+            return planes;
+        };
+        shapes::mesh_candidates(shape, place, mesh, CONTACT_GAP, scratch);
+        for part in parts(shape) {
+            for &triangle in scratch.iter() {
+                let reach = (CONTACT_GAP, shapes);
+                let contact = shapes::mesh_triangle_contact(&part, place, mesh, triangle, reach);
+                if let Some(contact) = contact {
+                    add(contact.normal * sign, contact.point, contact.depth);
+                }
+            }
+        }
+        return planes;
+    }
+    for part in parts(a) {
+        if let Some(contact) = shapes::contact(&part, b, shapes, CONTACT_GAP) {
+            add(contact.normal, contact.point, contact.depth);
+        }
+    }
+    for part in parts(b).iter().skip(1) {
+        if let Some(contact) = shapes::contact(a, part, shapes, CONTACT_GAP) {
+            add(contact.normal, contact.point, contact.depth);
+        }
+    }
+    planes
+}
+
+/// `settled`: their speeds are solved in [`settle`].
 fn resolve_general(
-    a: &mut Body3d,
-    b: &mut Body3d,
+    (a, b): (&mut Body3d, &mut Body3d),
+    settled: bool,
     shapes: &Shapes,
     scratch: &mut Vec<u32>,
 ) -> bool {
@@ -810,17 +1063,14 @@ fn resolve_general(
             else {
                 continue;
             };
-            let slop = if shapes::is_flat(shape.shape) {
-                SLOP
-            } else {
-                0.0
-            };
+            let settled = settled || shapes::is_flat(shape.shape);
+            let slop = if settled { SLOP } else { 0.0 };
             if contact.depth <= slop {
                 continue;
             }
             met = true;
             // Normal from the mesh toward the shape: the mesh is "a".
-            if shapes::is_flat(shape.shape) {
+            if settled {
                 // Its speed is solved in `settle`.
                 move_apart(
                     &mut fixed,
@@ -835,7 +1085,7 @@ fn resolve_general(
         return met;
     }
     if let Some(contact) = shapes::contact(a, b, shapes, 0.0) {
-        if shapes::is_flat(a.shape) && shapes::is_flat(b.shape) {
+        if settled || shapes::is_flat(a.shape) && shapes::is_flat(b.shape) {
             if contact.depth > SLOP {
                 met = true;
                 move_apart(a, b, contact.normal * way_out(contact.depth), mass);
@@ -859,6 +1109,12 @@ pub(crate) fn apply_contact(a: &mut Body3d, b: &mut Body3d, contact: shapes::Con
     resolve_at_point(a, b, contact.normal, contact.point, mass);
     a.enforce_locks();
     b.enforce_locks();
+}
+
+fn integrate(body: &mut Body3d, seconds: f32) {
+    let way = Vec3::from_array(body.velocity) * seconds;
+    body.position = (Vec3::from_array(body.position) + way).to_array();
+    integrate_rotation(body, seconds);
 }
 
 fn integrate_rotation(body: &mut Body3d, dt: f32) {
@@ -1317,6 +1573,8 @@ const SLEEP_SPEED: f32 = 0.1;
 /// Most passes over the contacts of a heap in a step. A large one gets
 /// fewer: it comes to the right pushes over some steps, as it begins with
 /// those of the last one.
+/// The same for a heap with joints.
+const JOINED_PASSES: usize = 40;
 const SETTLE_PASSES: usize = 40;
 const FEWEST_PASSES: usize = 6;
 
@@ -1333,26 +1591,27 @@ struct Heaps {
     done: Vec<bool>,
     /// How many passes each may take.
     most: Vec<usize>,
+    /// Which have joints: these are right once and for all in each pass.
+    joined: Vec<bool>,
 }
 
 impl Heaps {
-    fn new(piles: &[Touching], bodies: &[Body3d], one: bool) -> Self {
-        if one {
-            // Joints tie bodies together that do not touch.
-            return Self {
-                of: vec![0; piles.len()],
-                changed: vec![0.0],
-                done: vec![false],
-                most: vec![SETTLE_PASSES],
-            };
-        }
+    /// `ends`: the bodies of joints, which tie together what does not touch.
+    /// Also returns the heap of every body.
+    fn new(
+        piles: &[Touching],
+        bodies: &[Body3d],
+        ends: &[(usize, Option<usize>)],
+    ) -> (Self, Vec<u32>) {
         let mut above: Vec<u32> = (0..bodies.len() as u32).collect();
         // Fixed bodies pass nothing on.
         let moves = |at: usize| bodies[at].inverse_mass > 0.0;
-        for touching in piles {
-            if moves(touching.first) && moves(touching.second) {
-                let a = root(&mut above, touching.first as u32);
-                let b = root(&mut above, touching.second as u32);
+        let touching = piles.iter().map(|pile| (pile.first, pile.second));
+        let joined = ends.iter().filter_map(|(a, b)| Some((*a, (*b)?)));
+        for (first, second) in touching.chain(joined) {
+            if moves(first) && moves(second) {
+                let a = root(&mut above, first as u32);
+                let b = root(&mut above, second as u32);
                 above[a.max(b) as usize] = a.min(b);
             }
         }
@@ -1376,19 +1635,35 @@ impl Heaps {
         for heap in &of {
             contacts[*heap as usize] += 1;
         }
-        Self {
+        let mut heap_of = Vec::new();
+        let mut joined = vec![false; count as usize];
+        let mut most: Vec<usize> = contacts.into_iter().map(passes).collect();
+        if !ends.is_empty() {
+            let bodies = 0..bodies.len() as u32;
+            let heaps = bodies.map(|at| names[root(&mut above, at) as usize]);
+            heap_of = heaps.collect();
+            let ends = ends.iter().flat_map(|(a, b)| [Some(*a), *b]).flatten();
+            for at in ends.filter(|at| moves(*at)) {
+                most[heap_of[at] as usize] = JOINED_PASSES;
+                joined[heap_of[at] as usize] = true;
+            }
+        }
+        let heaps = Self {
             of,
             changed: vec![0.0; count as usize],
             done: vec![false; count as usize],
-            most: contacts.into_iter().map(passes).collect(),
-        }
+            most,
+            joined,
+        };
+        (heaps, heap_of)
     }
 
     /// Mark what changed little in this pass, or had enough of them;
     /// whether that is all.
     fn settled(&mut self, pass: usize) -> bool {
         for (at, done) in self.done.iter_mut().enumerate() {
-            *done |= self.changed[at] < 1e-4 || pass + 1 >= self.most[at];
+            let least = if self.joined[at] { 1e-3 } else { 1e-4 };
+            *done |= self.changed[at] < least || pass + 1 >= self.most[at];
         }
         self.done.iter().all(|done| *done)
     }
@@ -1443,11 +1718,13 @@ fn settle(
     (ids, bodies): (&[u32], &mut [Body3d]),
     (pairs, extents): (&[Near], &[Vec3]),
     (links, shapes): (&Links, &Shapes),
-    (joints, ignored): (&[joint3d::Compiled], &[(usize, usize)]),
-    dt: f32,
-    scratch: &mut Vec<u32>,
-    (known, touched): (&[Held], &mut Vec<(usize, usize)>),
+    (joints, groups): (&mut [joint3d::Compiled], &[Vec<usize>]),
+    (ignored, hung): (&[(usize, usize)], &[bool]),
+    (dt, scratch): (f32, &mut Vec<u32>),
+    // `pushed`: what limits pushed with in the last step; then in this one.
+    (known, touched, pushed): (&[Held], &mut Vec<(usize, usize)>, &mut Vec<joint3d::Pushed>),
 ) -> (Vec<Held>, Vec<Apart>) {
+    let limits = std::mem::take(pushed);
     let mut piles: Vec<Touching> = Vec::new();
     let mut pushes: Vec<Push> = Vec::new();
     let mut inertias = Inertias::default();
@@ -1467,9 +1744,11 @@ fn settle(
                 && (body.angular.is_none() || body.angular_mask() == Vec3::ZERO)
         };
         let round = (upright(own_a) && solid(own_b)) || (upright(own_b) && solid(own_a));
+        let tied = joined_round((own_a, first), (own_b, second), hung);
         if first == second
-            || !(round || solid(own_a) && solid(own_b))
+            || !(round || tied || solid(own_a) && solid(own_b))
             || !(round
+                || tied
                 || own_a.oriented_box()
                 || own_b.oriented_box()
                 || own_a.shape == ColliderShape::Convex
@@ -1517,7 +1796,11 @@ fn settle(
             touched.push((first.min(second), first.max(second)));
         };
         let mesh_a = shapes::is_mesh(own_a.shape);
-        if round {
+        if tied {
+            for plane in round_planes(own_a, own_b, shapes, scratch) {
+                keep(plane.normal, &plane.points);
+            }
+        } else if round {
             let contact = shapes::contact(own_a, own_b, shapes, CONTACT_GAP);
             if let Some(contact) = contact.filter(|contact| contact.normal.y.abs() < 0.999) {
                 keep(contact.normal, &[(contact.point, contact.depth)]);
@@ -1608,14 +1891,23 @@ fn settle(
             joined[touching.second] = true;
         }
     }
-    let mut holds = joint3d::holds(joints, bodies, &mut joined, dt);
+    let reached = joint3d::reached(joints, bodies, &mut joined);
+    let mut holds = joint3d::holds(joints, bodies, &reached, dt);
+    let mut mine = vec![false; joints.len()];
+    reached.iter().for_each(|at| mine[*at] = true);
+    let mut chains: Vec<Chain> = groups
+        .iter()
+        .filter(|group| mine[group[0]])
+        .map(|group| Chain::new(group, joints, bodies))
+        .collect();
     let mut motions = vec![Motion::default(); bodies.len()];
     for touching in &piles {
         for at in [touching.first, touching.second] {
             motions[at] = Motion::of(&bodies[at]);
         }
     }
-    for at in holds.iter().flat_map(joint3d::Hold::bodies) {
+    let held = holds.iter().flat_map(joint3d::Hold::bodies);
+    for at in held.chain(chains.iter().flat_map(Chain::bodies)) {
         motions[at] = Motion::of(&bodies[at]);
     }
     for touching in &piles {
@@ -1629,7 +1921,24 @@ fn settle(
             (motions[touching.first], motions[touching.second]) = (a, b);
         }
     }
-    let mut heaps = Heaps::new(&piles, bodies, !holds.is_empty());
+    let ends: Vec<_> = reached.iter().map(|at| joints[*at].ends()).collect();
+    let (mut heaps, heap_of) = Heaps::new(&piles, bodies, &ends);
+    for hold in holds.iter_mut().filter(|_| !limits.is_empty()) {
+        for at in hold.bodies() {
+            motions[at].give(&mut bodies[at]);
+        }
+        hold.recall(bodies, &limits);
+        for at in hold.bodies() {
+            motions[at] = Motion::of(&bodies[at]);
+        }
+    }
+    let chain_bodies = chains.iter().map(|chain| {
+        let mut own: Vec<usize> = chain.bodies().collect();
+        own.sort_unstable();
+        own.dedup();
+        own
+    });
+    let chain_bodies: Vec<Vec<usize>> = chain_bodies.collect();
     for pass in 0..SETTLE_PASSES {
         heaps.changed.fill(0.0);
         for step in 0..piles.len() {
@@ -1650,11 +1959,29 @@ fn settle(
             (motions[touching.first], motions[touching.second]) = (a, b);
         }
         for hold in &mut holds {
+            let heap = heap_of[hold.moving] as usize;
+            if heaps.done[heap] {
+                continue;
+            }
             for at in hold.bodies() {
                 motions[at].give(&mut bodies[at]);
             }
-            heaps.changed[0] = heaps.changed[0].max(hold.pass(bodies));
+            heaps.changed[heap] = heaps.changed[heap].max(hold.pass(bodies));
             for at in hold.bodies() {
+                motions[at] = Motion::of(&bodies[at]);
+            }
+        }
+        for (chain, own) in chains.iter_mut().zip(&chain_bodies) {
+            let heap = heap_of[chain.body] as usize;
+            if heaps.done[heap] {
+                continue;
+            }
+            for &at in own {
+                motions[at].give(&mut bodies[at]);
+            }
+            let changed = chain.pass(bodies, 0.0);
+            heaps.changed[heap] = heaps.changed[heap].max(changed);
+            for &at in own {
                 motions[at] = Motion::of(&bodies[at]);
             }
         }
@@ -1662,6 +1989,18 @@ fn settle(
             break;
         }
     }
+    // Joined bodies that touch nothing themselves.
+    for &at in chain_bodies.iter().flatten() {
+        motions[at].give(&mut bodies[at]);
+    }
+    for chain in &chains {
+        chain.tell(joints, dt);
+    }
+    for &at in &reached {
+        joints[at].settled = true;
+    }
+    pushed.extend(holds.iter().flat_map(joint3d::Hold::pushed));
+    pushed.sort_unstable_by_key(|(key, _)| *key);
     let mut held = Vec::with_capacity(pushes.len());
     for touching in &piles {
         for at in [touching.first, touching.second] {

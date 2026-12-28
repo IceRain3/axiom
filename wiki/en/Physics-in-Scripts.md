@@ -45,7 +45,9 @@ New colliders get “Average”. Those saved before have “As Before”: the sq
 
 ## Sleep
 
-A heap in which nobody is faster than 0.1 m/s for half a second falls asleep as a whole and costs nothing any more. Whatever touches it wakes it: a hit, a force, a new speed, a support that was moved or taken away, a wall that comes near. Scripts need not think of it, and `on_collision_stay` is called for sleepers as usual. Bodies on a moving lift and bodies on joints do not fall asleep.
+A heap in which nobody is faster than 0.1 m/s for half a second falls asleep as a whole and costs nothing any more. Whatever touches it wakes it: a hit, a force, a new speed, a support that was moved or taken away, a wall that comes near. Scripts need not think of it, and `on_collision_stay` is called for sleepers as usual. Bodies on a moving lift do not sleep.
+
+Bodies on joints sleep together: a ragdoll, a chain on the floor, a load on a hook. They stay awake while the motor of a joint turns at a speed it was given. The joint wakes them as well: when it changed, broke, was added or taken away. A door or a wheel that turns slowly on its joint stops when there is next to no energy left in it, as in Unity.
 
 ## A body of several colliders
 
