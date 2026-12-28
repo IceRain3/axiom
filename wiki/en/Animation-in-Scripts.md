@@ -60,6 +60,17 @@ An Animator has up to 32 layers. Layers made by a script are gone when the game 
 
 To correct a pose or a grip in a clip itself, use the [[Animation window|Animation-Window]].
 
+## Root motion
+
+Usually a script moves the object and the clip walks on the spot. When the clip itself goes somewhere (a roll, a dash, a step in a stance, a turn by 90°), turn **Root motion** on at the Animator. The way and the turn of the clip then move the object itself, and it does not jump back when the clip repeats.
+
+- With a Character Controller the character is stopped by walls. As usual it is a script that lets it fall: `ctx.simple_move = vec3(0, 0, 0)`.
+- A Rigidbody goes at the speed of the clip, gravity moves it up and down.
+- What counts is what the topmost bone does that goes anywhere, usually the hips. Heights and leaning stay in the pose. Swaying by less than 5 cm does not count.
+- In transitions and mixes the ways are mixed like the poses. Layers do not move the object.
+
+It is off by default.
+
 ## Events on a frame: steps, a blow, a shell
 
 Put an event on the clip in the [[Animation window|Animation-Window]]: a name and, if you need one, a value. When the clip comes to it, `on_animation_event` is called in the scripts on the object of the Animator and on every object above it:

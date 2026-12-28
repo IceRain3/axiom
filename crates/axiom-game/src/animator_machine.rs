@@ -1,9 +1,10 @@
 //! An Animator with a controller: which states its layers are in, what they
 //! play and when they go over to others. Runs at the fixed step; the graph
 //! was read before.
-use crate::animators::{repeats, Clips, MAX_ANIMATION_FADE};
+use crate::animators::{repeats, Clips, Ways, MAX_ANIMATION_FADE};
 use axiom_animation::controller::{Controller, Motion, ParameterKind, Transition};
 use axiom_animation::model::{events_on, Clock, Pose, Rig, Wrap};
+use axiom_animation::root_motion::Way;
 use std::sync::Arc;
 
 /// A state that plays.
@@ -82,6 +83,7 @@ pub struct MachineLayerView {
 }
 
 type Tell<'a> = &'a mut dyn FnMut(Option<&str>, usize, usize);
+type Taken<'a> = Option<(&'a Rig, &'a mut Ways, &'a mut Way)>;
 
 impl Machine {
     pub fn new(
@@ -240,6 +242,7 @@ impl Machine {
         playing: &mut Playing,
         seconds: f32,
         clips: &Clips,
+        mut ways: Taken<'_>,
         mut tell: impl FnMut(usize, usize),
     ) {
         self.mix(layer, playing, clips);
@@ -260,6 +263,7 @@ impl Machine {
         let main = self.main(layer, playing);
         let events = main.map(|clip| (clip, clips[clip].clip()));
         let mut begins = fresh;
+        let mut gone = vec![Way::default(); playing.shares.len()];
         playing.clock.advance_by(step, 1.0, |[from, to], anew| {
             let begins = std::mem::take(&mut begins) || anew;
             if let Some((clip, own)) = &events {
@@ -268,7 +272,23 @@ impl Machine {
                 let piece = [from * own.duration, to * own.duration];
                 events_on(&own.events, piece, begins).for_each(|event| tell(*clip, event));
             }
+            let Some((rig, ways, _)) = &mut ways else {
+                return;
+            };
+            for (gone, clip) in gone.iter_mut().zip(&self.clips[layer][playing.state]) {
+                if let Some(clip) = clip {
+                    let long = clips[*clip].duration();
+                    let piece = [from * long, to * long];
+                    *gone = gone.then(ways.of(rig, clips, *clip, piece));
+                }
+            }
         });
+        if let Some((.., way)) = ways {
+            for (gone, share) in gone.iter().zip(&playing.shares) {
+                way.shift += gone.shift * *share;
+                way.turn += gone.turn * *share;
+            }
+        }
         playing.total += step.abs();
         if !playing.clock.playing {
             playing.total = playing.total.max(1.0);
@@ -314,7 +334,14 @@ impl Machine {
 
     /// Go on by some seconds; `rate`: the speed of the Animator. Whether
     /// there is another pose.
-    pub fn advance(&mut self, seconds: f32, rate: f32, clips: &Clips, tell: Tell<'_>) -> bool {
+    pub fn advance(
+        &mut self,
+        seconds: f32,
+        rate: f32,
+        clips: &Clips,
+        mut ways: Taken<'_>,
+        tell: Tell<'_>,
+    ) -> bool {
         let mut fired = Vec::new();
         let mut changed = false;
         for at in 0..self.runs.len() {
@@ -324,20 +351,41 @@ impl Machine {
             changed = true;
             let name = (at > 0).then(|| self.graph.layers[at].name.clone());
             let heard = self.runs[at].weight > 0.0;
-            self.play_on(at, &mut playing, seconds * rate, clips, |clip, event| {
-                if heard {
-                    tell(name.as_deref(), clip, event);
-                }
-            });
+            // Only the whole body goes anywhere.
+            let mut way = Way::default();
+            let mut taken = ways.as_mut().filter(|_| at == 0);
+            let own = taken
+                .as_mut()
+                .map(|(rig, ways, _)| (*rig, &mut **ways, &mut way));
+            self.play_on(
+                at,
+                &mut playing,
+                seconds * rate,
+                clips,
+                own,
+                |clip, event| {
+                    if heard {
+                        tell(name.as_deref(), clip, event);
+                    }
+                },
+            );
             self.runs[at].playing = Some(playing);
             if let Some(mut fade) = self.runs[at].fade.take() {
                 fade.elapsed += seconds;
                 if let Some(from) = &mut fade.from {
-                    self.play_on(at, from, seconds * rate, clips, |_, _| ());
+                    let mut left = Way::default();
+                    let own = taken
+                        .as_mut()
+                        .map(|(rig, ways, _)| (*rig, &mut **ways, &mut left));
+                    self.play_on(at, from, seconds * rate, clips, own, |_, _| ());
+                    way = left.mix(way, (fade.elapsed / fade.seconds).min(1.0));
                 }
                 if fade.elapsed < fade.seconds {
                     self.runs[at].fade = Some(fade);
                 }
+            }
+            if let Some((.., all)) = taken {
+                **all = way;
             }
             let Some(next) = self.due(at).cloned() else {
                 continue;
@@ -494,19 +542,22 @@ impl Machine {
         &self,
         layer: usize,
         (playing, part): (&Playing, f32),
-        (rig, clips): (&Rig, &Clips),
+        (rig, clips, ways): (&Rig, &Clips, Option<&Ways>),
         (pose, one): (&mut Pose, &mut Pose),
     ) {
         let own = self.clips[layer][playing.state].iter();
         let mut all = 0.0;
         for (clip, share) in own.zip(&playing.shares).filter(|(_, share)| **share > 0.0) {
-            let clip = clip.map(|clip| &*clips[clip]);
-            let time = clip.map_or(0.0, |clip| clip.duration() * part);
+            let bound = clip.map(|clip| &*clips[clip]);
+            let time = bound.map_or(0.0, |clip| clip.duration() * part);
             all += share;
-            if all == *share {
-                pose.evaluate(rig, clip, time);
-            } else {
-                one.evaluate(rig, clip, time);
+            let first = all == *share;
+            let to = if first { &mut *pose } else { &mut *one };
+            to.evaluate(rig, bound, time);
+            if let (Some(ways), Some(clip)) = (ways, clip) {
+                ways.hold(rig, *clip, to);
+            }
+            if !first {
                 pose.blend(rig, one, share / all);
             }
         }
@@ -516,11 +567,12 @@ impl Machine {
     }
 
     /// The pose of all layers together, into `out`.
-    pub fn evaluate(&mut self, rig: &Rig, clips: &Clips, out: &mut Pose) {
+    pub fn evaluate(&mut self, rig: &Rig, clips: &Clips, ways: Option<&Ways>, out: &mut Pose) {
         out.evaluate(rig, None, 0.0);
         let mut runs = std::mem::take(&mut self.runs);
         for (at, run) in runs.iter_mut().enumerate() {
-            let share = self.evaluate_run(at, run, rig, clips);
+            let ways = ways.filter(|_| at == 0);
+            let share = self.evaluate_run(at, run, (rig, clips, ways));
             let amount = share * run.weight;
             if at == 0 {
                 if run.playing.is_some() {
@@ -544,11 +596,11 @@ impl Machine {
     }
 
     /// Work the pose of a layer out; how much of it there is to see.
-    fn evaluate_run(&self, at: usize, run: &mut Run, rig: &Rig, clips: &Clips) -> f32 {
+    fn evaluate_run(&self, at: usize, run: &mut Run, of: (&Rig, &Clips, Option<&Ways>)) -> f32 {
+        let (rig, clips, _) = of;
         let Some(playing) = &run.playing else {
             return 0.0;
         };
-        let of = (rig, clips);
         let additive = self.graph.layers[at].additive;
         let acts = self.acts(at, playing);
         if acts {

@@ -182,6 +182,15 @@ fn section(context: &Value) -> Ui {
             )],
         ),
         Ui::property(
+            "Движение от клипа",
+            [Ui::checkbox(
+                "",
+                settings["root_motion"].as_bool().unwrap_or(false),
+                &action("root_motion"),
+            )
+            .with_hint("Шаги и повороты клипа двигают сам объект, а не только кости")],
+        ),
+        Ui::property(
             "При запуске",
             [Ui::checkbox(
                 "",
@@ -367,7 +376,7 @@ fn apply(
                 .ok_or_else(|| PluginError::invalid("speed expects a number"))?;
             settings["speed"] = json!(speed.clamp(-10.0, 10.0));
         }
-        "looping" | "play_on_start" => {
+        "looping" | "play_on_start" | "root_motion" => {
             settings[field] = json!(value
                 .as_bool()
                 .ok_or_else(|| PluginError::invalid(format!("{field} expects a boolean")))?);
@@ -483,7 +492,8 @@ impl Plugin for AnimatorSection {
                 }
                 // Clip lists belong to one model; the rest applies to all
                 // selected Animators.
-                let ids = if matches!(field, "speed" | "looping" | "play_on_start") {
+                let ids = if matches!(field, "speed" | "looping" | "play_on_start" | "root_motion")
+                {
                     targets(&primary, id)
                 } else {
                     vec![id]
@@ -611,7 +621,9 @@ mod tests {
         let mut settings = context["settings"].clone();
         apply(&mut settings, "avatar", None, &json!("Dog/avatar.aavatar")).unwrap();
         assert_eq!(settings["avatar"], "Dog/avatar.aavatar");
-        assert!(ui.contains("new_graph/4"));
+        assert!(ui.contains("new_graph/4") && ui.contains("root_motion/4"));
+        apply(&mut settings, "root_motion", None, &json!(true)).unwrap();
+        assert_eq!(settings["root_motion"], true);
         apply(
             &mut settings,
             "controller",

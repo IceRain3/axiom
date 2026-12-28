@@ -520,3 +520,147 @@ fn update(ctx) {
     let mut game = animated(clips, AnimatorSettings::default(), code);
     assert!(game.step(Input::default()).is_err());
 }
+
+fn moved() -> AnimatorSettings {
+    AnimatorSettings {
+        root_motion: true,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn a_clip_may_take_its_object_along() {
+    // Two metres a second, and the bone stands to the side of the object.
+    let mut walk = clip("Walk", 1.0, 2.0);
+    for value in &mut walk.channels[0].values {
+        value[0] = 0.5;
+        value[1] = 1.0;
+    }
+    walk.channels[0].values[1][1] = 1.5;
+    let nothing = "fn update(ctx) {}";
+    let mut game = animated(vec![walk.clone()], AnimatorSettings::default(), nothing);
+    steps(&mut game, 90);
+    assert_eq!(at(&game, 1), Vec3::ZERO, "only when that is on");
+    let mut game = animated(vec![walk.clone()], moved(), nothing);
+    // Over the end of the clip, again and again.
+    let mut before = at(&game, 2);
+    for tick in 1..=150 {
+        steps(&mut game, 1);
+        let (hero, bone) = (at(&game, 1), at(&game, 2));
+        let wanted = tick as f32 / 30.0;
+        assert!((hero.z - wanted).abs() < 1e-3, "{tick}: {hero}");
+        // Without a jump, and up and down stays with the bone.
+        let step = bone - before;
+        assert!((step.z - 1.0 / 30.0).abs() < 1e-3, "{tick}: {step}");
+        assert!((bone.x - 0.5).abs() < 1e-4 && bone.y >= 1.0);
+        before = bone;
+    }
+    // Backwards, and at another size of the object.
+    let code = "fn start(ctx) { ctx.animation_speed = -1.0; ctx.scale = vec3(2, 2, 2); }";
+    let mut game = animated(vec![walk], moved(), code);
+    steps(&mut game, 60);
+    assert!((at(&game, 1).z + 4.0).abs() < 0.2, "{}", at(&game, 1));
+    // One that only sways stays.
+    let mut sway = clip("Idle", 1.0, 0.0);
+    sway.channels[0].times = vec![0.0, 0.5, 1.0];
+    sway.channels[0].values = vec![[0.0; 4], [0.02, 0.0, 0.0, 0.0], [0.0; 4]];
+    let mut game = animated(vec![sway], moved(), nothing);
+    steps(&mut game, 30);
+    assert_eq!(at(&game, 1), Vec3::ZERO);
+    assert!((at(&game, 2).x - 0.02).abs() < 1e-3);
+}
+
+#[test]
+fn a_clip_may_turn_its_object_and_mixes_with_others() {
+    use glam::Quat;
+    let mut turn = clip("Turn", 1.0, 0.0);
+    let quarter = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2).to_array();
+    turn.channels.push(Channel {
+        path: "Bone".into(),
+        property: Property::Rotation,
+        interpolation: Interpolation::Linear,
+        times: vec![0.0, 1.0],
+        values: vec![Quat::IDENTITY.to_array(), quarter],
+    });
+    let code = "fn update(ctx) { ctx.state.yaw = ctx.yaw; }";
+    let mut game = animated(vec![turn], moved(), code);
+    steps(&mut game, 120);
+    // Two quarters.
+    assert!(
+        (told(&game, "yaw") - 180.0).abs() < 1.0,
+        "{}",
+        told(&game, "yaw")
+    );
+    let bone = game
+        .node_world(2)
+        .unwrap()
+        .to_scale_rotation_translation()
+        .1;
+    let hero = game
+        .node_world(1)
+        .unwrap()
+        .to_scale_rotation_translation()
+        .1;
+    assert!(
+        bone.angle_between(hero) < 0.05,
+        "the bone does not turn twice"
+    );
+    // Half of a walk of 2 m/s and half of a run of 6 m/s.
+    let clips = vec![clip("Walk", 1.0, 2.0), clip("Run", 1.0, 6.0)];
+    let graph = serde_json::json!({"version": 1,
+        "parameters": [{"name": "speed", "kind": "number", "value": 0.5}],
+        "layers": [{"name": "Base", "states": [{"name": "Move", "motion": {"line":
+            {"by": "speed", "points": [{"at": 0, "clip": "Walk"}, {"at": 1, "clip": "Run"}]}}}]}]});
+    let graph = Controller::from_json(graph.to_string().as_bytes()).unwrap();
+    let settings = AnimatorSettings {
+        controller: Some("Hero.acontroller".into()),
+        graph: Some(Arc::new(graph)),
+        ..moved()
+    };
+    let mut game = animated(clips, settings, "fn update(ctx) {}");
+    steps(&mut game, 90);
+    assert!((at(&game, 1).z - 6.0).abs() < 0.05, "{}", at(&game, 1));
+    assert!(at(&game, 2).distance(at(&game, 1)) < 1e-3);
+}
+
+#[test]
+fn a_character_is_stopped_by_walls_on_the_way_of_its_clip() {
+    let settings = AnimatorSettings {
+        clips: vec!["w.aanim".into()],
+        ..moved()
+    };
+    let clips = BTreeMap::from([("w.aanim".to_owned(), Arc::new(clip("Walk", 1.0, 2.0)))]);
+    let scene = scene(&[
+        (1, "Hero", None, [0.0, 1.0, 0.0]),
+        (2, "Bone", Some(1), [0.0; 3]),
+        (3, "Floor", None, [0.0, -0.5, 0.0]),
+        (4, "Wall", None, [0.0, 1.0, 3.0]),
+        (5, "Crate", None, [20.0, 0.5, 0.0]),
+        (6, "Bone", Some(5), [0.0; 3]),
+    ]);
+    let sized = |node: u32, dynamic: bool, half: [f32; 3]| BodySpec {
+        half_extents: half,
+        ..body(node, dynamic)
+    };
+    let rules = Rules::physics_only(vec![
+        sized(3, false, [40.0, 0.5, 40.0]),
+        sized(4, false, [5.0, 1.0, 0.5]),
+        sized(5, true, [0.5; 3]),
+    ]);
+    let mut physics = crate::physics::PhysicsComponents::default();
+    let walker = crate::physics::CharacterControllerSettings::default();
+    physics.character_controllers.insert(1, walker);
+    let mut game = Game::with_setup(&scene, &rules, |setup| {
+        let animators = BTreeMap::from([(1, settings.clone()), (5, settings)]);
+        setup.set_animators(&animators, &clips)?;
+        setup.set_physics(&physics, &BTreeMap::new(), Vec::new())
+    })
+    .unwrap();
+    steps(&mut game, 60);
+    assert!((at(&game, 1).z - 2.0).abs() < 0.1, "{}", at(&game, 1));
+    // A body goes by its speed.
+    assert!((at(&game, 5).z - 2.0).abs() < 0.15, "{}", at(&game, 5));
+    steps(&mut game, 120);
+    let hero = at(&game, 1);
+    assert!((1.7..2.5).contains(&hero.z), "in front of the wall: {hero}");
+}

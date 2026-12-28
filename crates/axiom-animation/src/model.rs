@@ -996,6 +996,19 @@ impl BoundClip {
         }
     }
 
+    /// Which nodes the clip moves to other places, not only turns.
+    pub fn places(&self) -> Vec<bool> {
+        let mut places = vec![false; self.drives.len()];
+        if let Some(retarget) = &self.retarget {
+            retarget.hips.iter().for_each(|hips| places[hips.0] = true);
+            return places;
+        }
+        for (node, channel) in &self.bindings {
+            places[*node] |= self.clip.channels[*channel].property == Property::Translation;
+        }
+        places
+    }
+
     /// Whether the clip moves each node of the rig.
     pub fn drives(&self) -> &[bool] {
         &self.drives
@@ -1115,6 +1128,19 @@ impl Pose {
             let parent = self.matrices[node.parent.unwrap_or(0)];
             self.matrices[index] = parent * local;
         }
+    }
+
+    /// Put a node at a matrix from the root of the rig; what is under it
+    /// comes along.
+    pub(crate) fn put(&mut self, rig: &Rig, node: usize, matrix: Mat4) {
+        let parent = self.matrices[rig.nodes[node].parent.unwrap_or(0)];
+        let local = parent.inverse() * matrix;
+        if !local.is_finite() {
+            return;
+        }
+        let (_, rotation, translation) = local.to_scale_rotation_translation();
+        (self.rotation[node], self.translation[node]) = (rotation, translation);
+        self.place(rig);
     }
 
     /// Take the transforms of another pose of the same rig.

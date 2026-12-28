@@ -3230,7 +3230,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
     )?;
     context.command(
         "set_animator",
-        "Replace an object's Animator settings: clips (list of .aanim paths under the project, at most 64), clip (index played on start), play_on_start, looping, speed (-10..10; negative plays backwards), avatar (an .aavatar file or null: how the skeleton stands in rest and which bone is which part of a body; see edit_avatar), controller (an .acontroller file or null: the graph of states that says which clips play; see animator_graph). Clips animate the object's children by name path (Armature/Hips/...). Validated and undoable.",
+        "Replace an object's Animator settings: clips (list of .aanim paths under the project, at most 64), clip (index played on start), play_on_start, looping, speed (-10..10; negative plays backwards), avatar (an .aavatar file or null: how the skeleton stands in rest and which bone is which part of a body; see edit_avatar), controller (an .acontroller file or null: the graph of states that says which clips play; see animator_graph), root_motion (steps and turns of the clips move the object, through its Character Controller when it has one; false by default). Clips animate the object's children by name path (Armature/Hips/...). Validated and undoable.",
         json!({"type":"object","properties":{"id":{"type":"integer"},"settings":{"type":"object"}},"required":["id","settings"],"additionalProperties":false}),
         json!({"type":"null"}),
         |services, input| {

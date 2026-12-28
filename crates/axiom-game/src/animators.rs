@@ -9,6 +9,7 @@ use axiom_animation::controller::{Controller, ParameterKind};
 use axiom_animation::model::{
     events_on, BoundClip, Clock, ModelClip, Pose, Property, Rig, RigNode, Wrap,
 };
+use axiom_animation::root_motion::{RootMotion, Way};
 use axiom_core::{Error, Result};
 use axiom_scene::Document;
 use glam::Mat4;
@@ -59,6 +60,10 @@ pub struct AnimatorSettings {
     /// bones and from how they stand in the scene.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avatar: Option<String>,
+    /// The way its clips take the character moves the object instead of the
+    /// bones.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub root_motion: bool,
     /// The graph of states (`.acontroller`) that says which clips play. None:
     /// scripts do.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -131,6 +136,7 @@ impl Default for AnimatorSettings {
             wrap: Default::default(),
             layers: Vec::new(),
             avatar: None,
+            root_motion: false,
             controller: None,
             graph: None,
         }
@@ -331,6 +337,37 @@ struct Track {
 
 pub(crate) type Clips = [Arc<BoundClip>];
 
+/// The ways of the clips of an Animator, when these move its object.
+pub(crate) struct Ways {
+    /// By clip; None: it stays where it is.
+    motions: Vec<Option<RootMotion>>,
+    scratch: Pose,
+}
+
+impl Ways {
+    fn new(rig: &Rig, clips: &Clips) -> Self {
+        Self {
+            motions: clips.iter().map(|clip| RootMotion::of(rig, clip)).collect(),
+            scratch: Pose::new(rig),
+        }
+    }
+
+    /// The way of a clip from one time to another.
+    pub fn of(&mut self, rig: &Rig, clips: &Clips, clip: usize, piece: [f32; 2]) -> Way {
+        let motion = self.motions.get(clip).and_then(Option::as_ref);
+        motion.map_or(Way::default(), |motion| {
+            motion.way(rig, &clips[clip], piece, &mut self.scratch)
+        })
+    }
+
+    /// Take the way out of a pose of the clip.
+    pub fn hold(&self, rig: &Rig, clip: usize, pose: &mut Pose) {
+        if let Some(motion) = self.motions.get(clip).and_then(Option::as_ref) {
+            motion.hold(rig, pose);
+        }
+    }
+}
+
 /// Whether a clip repeats: as it is set, else as who plays it is.
 pub(crate) fn repeats(clips: &Clips, clip: Option<usize>, player: bool) -> bool {
     let clip = clip.and_then(|index| clips.get(index));
@@ -373,13 +410,19 @@ impl Track {
         };
     }
 
-    fn evaluate(&mut self, rig: &Rig, clips: &Clips) {
+    fn evaluate(&mut self, rig: &Rig, clips: &Clips, ways: Option<&Ways>) {
         let clip = |index: usize| clips.get(index).map(|clip| &**clip);
         self.pose
             .evaluate(rig, self.current.and_then(clip), self.clock.time);
+        if let (Some(ways), Some(current)) = (ways, self.current) {
+            ways.hold(rig, current, &mut self.pose);
+        }
         if let Some(fade) = &self.fade {
             if let Some((from, clock)) = &fade.from {
                 self.left.evaluate(rig, clip(*from), clock.time);
+                if let Some(ways) = ways {
+                    ways.hold(rig, *from, &mut self.left);
+                }
             }
             let left = 1.0 - fade.elapsed / fade.seconds;
             self.pose.blend(rig, &self.left, left);
@@ -388,7 +431,13 @@ impl Track {
 
     /// Whether the pose is another one. `tell` gets the clip and the number of
     /// each event that is passed; a clip that is being left tells nothing.
-    fn advance(&mut self, seconds: f32, clips: &Clips, tell: &mut dyn FnMut(usize, usize)) -> bool {
+    fn advance(
+        &mut self,
+        seconds: f32,
+        clips: &Clips,
+        mut ways: Option<(&Rig, &mut Ways, &mut Way)>,
+        tell: &mut dyn FnMut(usize, usize),
+    ) -> bool {
         let Some(clip) = self.current else {
             return false;
         };
@@ -397,13 +446,17 @@ impl Track {
         }
         let played = self.clock.playing;
         let events = &clips[clip].clip().events;
-        if events.is_empty() {
+        let mut gone = Way::default();
+        if events.is_empty() && ways.is_none() {
             self.clock.advance(seconds, clips[clip].duration());
         } else {
             let mut fresh = self.fresh;
             let way = |piece, begins| {
                 let begins = begins || std::mem::take(&mut fresh);
                 events_on(events, piece, begins).for_each(|event| tell(clip, event));
+                if let Some((rig, ways, _)) = &mut ways {
+                    gone = gone.then(ways.of(rig, clips, clip, piece));
+                }
             };
             self.clock.advance_by(seconds, clips[clip].duration(), way);
         }
@@ -412,11 +465,21 @@ impl Track {
         if let Some(fade) = &mut self.fade {
             fade.elapsed += seconds;
             if let Some((clip, clock)) = &mut fade.from {
-                clock.advance(seconds, clips[*clip].duration());
+                let mut left = Way::default();
+                clock.advance_by(seconds, clips[*clip].duration(), |piece, _| {
+                    if let Some((rig, ways, _)) = &mut ways {
+                        left = left.then(ways.of(rig, clips, *clip, piece));
+                    }
+                });
+                let share = (fade.elapsed / fade.seconds).min(1.0);
+                gone = left.mix(gone, share);
             }
             if fade.elapsed >= fade.seconds {
                 self.fade = None;
             }
+        }
+        if let Some((.., way)) = ways {
+            *way = gone;
         }
         true
     }
@@ -526,11 +589,13 @@ impl Layer {
             return false;
         }
         let shown = self.settings.weight > 0.0;
-        let mut changed = self.track.advance(seconds, clips, &mut |clip, event| {
-            if shown {
-                tell(clip, event);
-            }
-        });
+        let mut changed = self
+            .track
+            .advance(seconds, clips, None, &mut |clip, event| {
+                if shown {
+                    tell(clip, event);
+                }
+            });
         if !self.track.clock.playing && !self.hold && self.wanted > 0.0 {
             // It is over: what is below comes back as it was left.
             let pace = self.pace.max(1.0 / MAX_ANIMATION_FADE);
@@ -551,7 +616,7 @@ impl Layer {
     }
 
     fn evaluate(&mut self, rig: &Rig, clips: &Clips) {
-        self.track.evaluate(rig, clips);
+        self.track.evaluate(rig, clips, None);
         let current = self.track.current;
         let left = self.track.fade.as_ref().and_then(|fade| Some(fade.from?.0));
         self.moves.fill(false);
@@ -574,7 +639,7 @@ impl Layer {
                 elapsed: fade.elapsed,
                 seconds: fade.seconds,
             });
-            self.begin.evaluate(rig, clips);
+            self.begin.evaluate(rig, clips, None);
         }
     }
 }
@@ -605,6 +670,10 @@ struct Animator {
     under: bool,
     /// Events its clips passed.
     passed: Vec<AnimationEvent>,
+    /// Its clips move the object.
+    ways: Option<Ways>,
+    /// Where they took it since it was asked for.
+    gone: Way,
 }
 
 impl Animator {
@@ -650,8 +719,13 @@ impl Animator {
     fn evaluate(&mut self) {
         self.changed = true;
         match self.machine.as_mut().filter(|_| self.led) {
-            Some(machine) => machine.evaluate(&self.rig, &self.clips, &mut self.base.pose),
-            None => self.base.evaluate(&self.rig, &self.clips),
+            Some(machine) => {
+                let ways = self.ways.as_ref();
+                machine.evaluate(&self.rig, &self.clips, ways, &mut self.base.pose);
+            }
+            None => self
+                .base
+                .evaluate(&self.rig, &self.clips, self.ways.as_ref()),
         }
         let mut mixed = false;
         for layer in self.layers.iter_mut().filter(|layer| layer.shown()) {
@@ -705,13 +779,18 @@ impl Animator {
                 event: clip.clip().events[event].clone(),
             });
         };
+        let mut way = Way::default();
+        let ways = self.ways.as_mut().map(|ways| (&self.rig, ways, &mut way));
         let mut changed = match self.machine.as_mut().filter(|_| self.led) {
             Some(_) if self.still => false,
-            Some(machine) => machine.advance(seconds, self.speed, &self.clips, &mut told),
-            None => self.base.advance(seconds, &self.clips, &mut |clip, event| {
-                told(None, clip, event)
-            }),
+            Some(machine) => machine.advance(seconds, self.speed, &self.clips, ways, &mut told),
+            None => self
+                .base
+                .advance(seconds, &self.clips, ways, &mut |clip, event| {
+                    told(None, clip, event)
+                }),
         };
+        self.gone = self.gone.then(way);
         for layer in &mut self.layers {
             let name = layer.settings.name.clone();
             changed |= layer.advance(seconds, &self.clips, &mut |clip, event| {
@@ -1117,7 +1196,12 @@ impl SceneAnimators {
                 changed: true,
                 under,
                 passed: Vec::new(),
+                ways: None,
+                gone: Way::default(),
             };
+            animator.ways = settings
+                .root_motion
+                .then(|| Ways::new(&animator.rig, &animator.clips));
             if let Some(graph) = &settings.graph {
                 let find = |name: &str| animator.find(name);
                 let machine = Machine::new(graph, &animator.rig, settings.looping, find);
@@ -1243,6 +1327,13 @@ impl SceneAnimators {
 
     pub fn advance(&mut self, seconds: f32) {
         self.advance_where(seconds, |_| true);
+    }
+
+    /// Where clips took the objects of their Animators since the last time.
+    pub(crate) fn take_ways(&mut self) -> Vec<(u32, Way)> {
+        let all = self.animators.iter_mut().filter(|own| own.ways.is_some());
+        let ways = all.map(|animator| (animator.root, std::mem::take(&mut animator.gone)));
+        ways.filter(|(_, way)| !way.is_none()).collect()
     }
 
     /// Events passed since the last time.
@@ -1538,6 +1629,9 @@ impl SceneAnimators {
                     }
                 }
             }
+            if let Some(ways) = &mut animator.ways {
+                *ways = Ways::new(&animator.rig, &animator.clips);
+            }
             animator.evaluate();
         }
     }
@@ -1569,6 +1663,9 @@ impl SceneAnimators {
         let animator = self.of(node)?;
         let avatar = animator.avatar.as_deref();
         let clip = Arc::new(BoundClip::bind_avatar(clip, &animator.rig, avatar));
+        if let Some(ways) = &mut animator.ways {
+            ways.motions.push(RootMotion::of(&animator.rig, &clip));
+        }
         animator.clips.push(clip.clone());
         animator.settings.clips.push(path.to_owned());
         if let Some(mut machine) = animator.machine.take() {

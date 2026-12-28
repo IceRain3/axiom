@@ -2039,6 +2039,47 @@ impl Game {
         Ok(())
     }
 
+    /// Move objects where the clips of their Animators took them: characters
+    /// through what stops them, bodies by their speed.
+    fn follow_ways(&mut self, dt: f32) -> Result<()> {
+        for (node, way) in self.stage.animators.take_ways() {
+            let stage = &mut self.stage;
+            let Some(&index) = stage.index.get(&node) else {
+                continue;
+            };
+            let world = stage.world_of(index);
+            let shift = world.transform_vector3(way.shift);
+            if !shift.is_finite() {
+                continue;
+            }
+            let walks = stage.controller_shape(index).is_some();
+            let body = stage.body(index).filter(|body| body.inverse_mass > 0.0);
+            let falls = body.is_some() && !walks;
+            if walks {
+                if let Some(physics) = &mut stage.physics {
+                    physics.request(node, physics_runtime::PhysicsRequest::Move(shift));
+                }
+            } else if falls {
+                stage.edit_body(index, |body| {
+                    // Up and down it is as gravity has it.
+                    body.velocity[0] = shift.x / dt;
+                    body.velocity[2] = shift.z / dt;
+                })?;
+            }
+            let shift = if walks || falls { Vec3::ZERO } else { shift };
+            if way.turn == 0.0 && shift == Vec3::ZERO {
+                continue;
+            }
+            let (scale, turn, place) = world.to_scale_rotation_translation();
+            let up = turn * Vec3::Y;
+            let turn = glam::Quat::from_axis_angle(up, way.turn) * turn;
+            let world =
+                glam::Mat4::from_scale_rotation_translation(scale, turn.normalize(), place + shift);
+            stage.set_world(index, world)?;
+        }
+        Ok(())
+    }
+
     /// Calls of `on_animation_event` for what the clips passed: of the
     /// scripts on the object of the Animator and above it.
     fn passed_events(&mut self) -> Vec<behaviors::ScriptCall> {
@@ -2085,6 +2126,7 @@ impl Game {
                         .is_some_and(|&at| world.contains(objects[at].entity))
                 });
                 stage.refresh_animated();
+                self.follow_ways(dt as f32)?;
             }
         }
         if !self.native_mode {

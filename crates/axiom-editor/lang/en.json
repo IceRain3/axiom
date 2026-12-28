@@ -1541,5 +1541,7 @@
   "Граф состояний решает, какой клип играть": "A graph of states decides which clip plays",
   "Открыть граф": "Open the graph",
   "Новый граф": "New graph",
-  "Играет граф: скрипт задаёт его параметры, ctx.set_animation(\"speed\", 2.0).": "The graph plays: a script sets its parameters, ctx.set_animation(\"speed\", 2.0)."
+  "Играет граф: скрипт задаёт его параметры, ctx.set_animation(\"speed\", 2.0).": "The graph plays: a script sets its parameters, ctx.set_animation(\"speed\", 2.0).",
+  "Движение от клипа": "Root motion",
+  "Шаги и повороты клипа двигают сам объект, а не только кости": "Steps and turns of the clip move the object itself, not only its bones"
 }
