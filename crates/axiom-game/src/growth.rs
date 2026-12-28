@@ -412,6 +412,7 @@ impl Stage {
         });
         // Joints are entities of their own: new ones here.
         let mut joints = BTreeMap::new();
+        let mut held = Vec::new();
         if let (Kind::Body, Some(physics)) = (kind, &other.physics) {
             let column = other
                 .world
@@ -424,7 +425,7 @@ impl Stage {
                 };
                 joint3d::initialize(&mut self.world)?;
                 let owner = self.world.spawn("Joint".into(), [0.0; 2], [0.0; 2])?;
-                joint3d::attach(&mut self.world, owner, *joint)?;
+                held.push((owner, *joint));
                 joints.insert(entity, owner);
             }
         }
@@ -442,6 +443,10 @@ impl Stage {
             let known = joints.get(&entity).or_else(|| entities.get(&entity));
             known.copied().unwrap_or(entity)
         })?;
+        // The object may have got its body only now.
+        for (owner, joint) in held {
+            joint3d::attach(&mut self.world, owner, joint)?;
+        }
         if waits {
             self.world.park(entity)?;
         }

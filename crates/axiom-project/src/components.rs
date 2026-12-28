@@ -221,6 +221,8 @@ impl Project {
             Name::Particles => json_of(Some(&crate::ParticleSettings::default())),
             Name::Animator => json_of(Some(&crate::AnimatorSettings::default())),
             Name::Script(_) | Name::Collider(_) | Name::Rigidbody => None,
+            // Every kind of joint starts with settings of its own.
+            Name::Physics(kind) => Some(kind.defaults()),
             // The others know what they start with themselves.
             _ if changes.is_some_and(|changes| !changes.is_empty()) => {
                 let mut blank = self.clone();

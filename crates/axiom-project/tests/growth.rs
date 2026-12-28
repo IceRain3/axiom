@@ -783,9 +783,9 @@ fn elements_changed_in_place_are_read_copied_and_put_back() {
     }
 }
 
-/// Mesh Colliders as scripts add them to objects made by code.
+/// Mesh Colliders and joints as scripts add them to objects made by code.
 #[test]
-fn mesh_colliders_of_made_objects_work() {
+fn colliders_and_joints_of_made_objects_work() {
     let bench = Bench::new("solid");
     let mut game = bench.play(
         r#"
@@ -810,6 +810,15 @@ fn mesh_colliders_of_made_objects_work() {
             // One without any mesh.
             let none = ctx.create_object("Nothing", vec3(30, 0, 0));
             none.add_component("Mesh Collider");
+            // Joints bring the Rigidbody.
+            let door = ctx.create_object("Door", vec3(0, 20, 0));
+            door.add_component("Hinge Joint", #{ anchor: [-1.0, 0.0, 0.0], axis: [0.0, 0.0, 1.0] });
+            let bob = ctx.create_object("Bob", vec3(5, 20, 0));
+            bob.add_component("Spring Joint");
+            ctx.save("spring", [bob.component_settings("Spring Joint").spring,
+                bob.component_settings("Spring Joint").damper]);
+            ctx.save("bodies", [door.has_component("Rigidbody"), bob.has_component("Rigidbody")]);
+            let rays = [];
             ctx.after(0.05, "look");
             ctx.after(3.0, "over");
         }
@@ -823,6 +832,9 @@ fn mesh_colliders_of_made_objects_work() {
         }
         fn over(ctx) {
             ctx.save("balls", [ctx.find("Ball0").y, ctx.find("Ball10").y, ctx.find("Ball20").y]);
+            let door = ctx.find("Door");
+            ctx.save("door", (door.position - vec3(-1, 20, 0)).length);
+            ctx.save("bob", ctx.find("Bob").y);
             ctx.save("over", true);
         }"#,
     );
@@ -836,6 +848,12 @@ fn mesh_colliders_of_made_objects_work() {
         near(&seen["balls"][at], 0.75, 0.02);
     }
     assert_eq!(seen["rays"][3], Value::Null);
+    near(&seen["spring"][0], 10.0, 1e-6);
+    near(&seen["spring"][1], 0.2, 1e-6);
+    assert_eq!(seen["bodies"], json!([true, true]));
+    near(&seen["door"], 1.0, 0.05);
+    // The spring holds a kilogram about a metre below.
+    assert!(seen["bob"].as_f64().unwrap() > 17.0, "{seen:?}");
     let told = game.game().drain_script_logs();
     let about: Vec<_> = told
         .iter()
