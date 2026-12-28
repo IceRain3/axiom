@@ -2034,6 +2034,7 @@ fn no_number_of_a_script_spoils_the_picture() {
                     faded(1.0, object.opacity),
                 ],
                 values: object.values,
+                glow: [0.0; 4],
             })
             .collect();
         renderer

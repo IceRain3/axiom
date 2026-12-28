@@ -88,9 +88,8 @@ fn dependencies(
         if let Some(normal) = &asset.material.normal_map {
             paths.insert(PathBuf::from(&normal.texture));
         }
-        if let Some(skin) = &asset.material.skin {
-            paths.insert(PathBuf::from(skin));
-        }
+        let shapes = asset.material.shapes.iter();
+        paths.extend(asset.material.skin.iter().chain(shapes).map(PathBuf::from));
     }
     for clip in project.animators.clip_paths() {
         paths.insert(PathBuf::from(clip));

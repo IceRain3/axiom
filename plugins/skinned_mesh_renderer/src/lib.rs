@@ -30,7 +30,7 @@ const FIELDS: &[Field] = &[
     toggle("in_front", "Поверх мира"),
 ];
 
-const HINT: &str = "Рисует меш модели со скелетом: вершины двигают кости (аниматор, скрипты). Качество — сколько костей влияют на вершину: меньше — быстрее, но грубее изгибы. «Вне экрана» — обновлять скин, даже когда модель не видна камере (в игре; в редакторе скин обновляется всегда). Добавляется только к мешу модели со скелетом (FBX, glTF). «Поверх мира» — объект и всё, что под ним, рисуется перед остальными и не уходит в стены: оружие и руки от первого лица.";
+const HINT: &str = "Рисует меш модели со скелетом: вершины двигают кости (аниматор, скрипты). Качество — сколько костей влияют на вершину: меньше — быстрее, но грубее изгибы. «Вне экрана» — обновлять скин, даже когда модель не видна камере (в игре; в редакторе скин обновляется всегда). Добавляется только к мешу модели со скелетом или с формами (FBX, glTF). «Поверх мира» — объект и всё, что под ним, рисуется перед остальными и не уходит в стены: оружие и руки от первого лица.";
 const NONE: &str = "— нет —";
 const SHADOWS: &[(&str, &str)] = &[
     ("off", "Нет"),
@@ -76,14 +76,47 @@ fn top_rows(_settings: &Value, id: u64, context: &Value) -> Vec<Ui> {
                 [Ui::label(format!("{bones}, корень {root}"))],
             ));
         }
+        _ if !shapes(context).is_empty() => {}
         _ => rows.push(Ui::hint("Скелет модели не прочитан.")),
     }
     rows.push(material_row(id, context));
     rows
 }
 
-fn bottom_rows(_settings: &Value, _id: u64, _context: &Value) -> Vec<Ui> {
-    Vec::new()
+fn shapes(context: &Value) -> &[Value] {
+    context["shapes"].as_array().map_or(&[], Vec::as_slice)
+}
+
+/// The shapes of the mesh: a smile, a blink.
+fn bottom_rows(_settings: &Value, id: u64, context: &Value) -> Vec<Ui> {
+    let shapes = shapes(context);
+    if shapes.is_empty() {
+        return Vec::new();
+    }
+    let mut rows = vec![Ui::heading("Формы (мимика)")];
+    rows.extend(shapes.iter().enumerate().map(|(at, shape)| {
+        let weight = shape["weight"].as_f64().unwrap_or(0.0);
+        let own = shape["own"].as_f64().unwrap_or(0.0);
+        let action = format!("shape:{at}/{id}");
+        let field = Ui::number("", weight, 0.01, &action);
+        let back = Ui::button("×", &format!("unshape:{at}/{id}"))
+            .disabled(weight == own)
+            .with_hint("Вернуть как в модели");
+        let name = shape["name"].as_str().unwrap_or_default();
+        Ui::property(name, [Ui::row([field, back])])
+    }));
+    rows
+}
+
+/// "shape:2" is the third shape; false: back to that of the model.
+fn shape_of(key: &str) -> Option<(usize, bool)> {
+    let (what, at) = key.split_once(':')?;
+    let set = match what {
+        "shape" => true,
+        "unshape" => false,
+        _ => return None,
+    };
+    Some((at.parse().ok()?, set))
 }
 
 fn edit(settings: &mut Value, key: &str, value: &Value) -> PluginResult<()> {
@@ -170,6 +203,27 @@ impl Plugin for Section {
                     return Ok(Value::Null);
                 }
                 let primary = host::call(CONTEXT, json!({ "id": id }))?;
+                if let Some((at, set)) = shape_of(key) {
+                    let shape = shapes(&primary).get(at);
+                    let shape = shape.ok_or_else(|| PluginError::invalid("no such shape"))?;
+                    let name = &shape["name"];
+                    let weight = match set {
+                        true => json!(event
+                            .value
+                            .as_f64()
+                            .ok_or_else(|| PluginError::invalid("expected a number"))?),
+                        false => Value::Null,
+                    };
+                    for other in form::targets(&primary, id) {
+                        // Others may be of another model.
+                        let own = host::call(CONTEXT, json!({ "id": other }))?;
+                        if shapes(&own).iter().any(|own| own["name"] == *name) {
+                            let input = json!({"id": other, "name": name, "weight": weight});
+                            call("set_mesh_shape", input)?;
+                        }
+                    }
+                    return Ok(Value::Null);
+                }
                 for id in form::targets(&primary, id) {
                     if key == "remove" {
                         call("remove_mesh_component", json!({ "id": id, "kind": KIND }))?;
@@ -232,6 +286,7 @@ mod tests {
             "objects": [{"id": 4, "name": "Agent"}, {"id": 6, "name": "Goal"}, {"id": 7, "name": "Ledge"}],
             "baked": {"walkable": 1200, "cell": 0.25}, "on_navmesh": true,
             "start_connected": true, "end_connected": false,
+            "shapes": [{"name": "Smile", "weight": 0.3, "own": 0.0}, {"name": "Blink", "weight": 0.0, "own": 0.0}],
             "playing": false})
     }
 
@@ -292,6 +347,26 @@ mod tests {
         assert_eq!(section(&json!({"id": 4, "settings": null})), Ui::column([]));
         let description = serde_json::to_string(&Section::describe()).unwrap();
         assert!(description.contains(MENU));
+    }
+
+    #[test]
+    fn shapes_are_set_and_given_back() {
+        let ui = text(&section(&context()));
+        assert!(ui.contains("Smile") && ui.contains("shape:1/4") && ui.contains("unshape:0/4"));
+        let sent = run(&[("shape:1/4", json!(0.75)), ("unshape:0/4", Value::Null)]);
+        let set = sent
+            .iter()
+            .filter(|(name, _)| name == "project_session.set_mesh_shape");
+        let set: Vec<&Value> = set.map(|(_, input)| input).collect();
+        let of =
+            |id: u64, name: &str, weight: Value| json!({"id": id, "name": name, "weight": weight});
+        assert_eq!(*set[0], of(4, "Blink", json!(0.75)));
+        assert_eq!(*set[1], of(6, "Blink", json!(0.75)));
+        assert_eq!(*set[2], of(4, "Smile", Value::Null));
+        // A mesh with shapes needs no bones.
+        let mut only = context();
+        only["bones"] = Value::Null;
+        assert!(!text(&section(&only)).contains("не прочитан"));
     }
 
     #[test]

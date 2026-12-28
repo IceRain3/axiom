@@ -24,6 +24,9 @@ pub struct SkinBinding<'a> {
     /// A box around what hangs on each bone, in the unposed mesh; None:
     /// nothing does.
     pub boxes: Vec<Option<(Vec3, Vec3)>>,
+    /// Its shapes: for each how all of its vertices go and their normals
+    /// change. None: it has none.
+    pub shapes: Vec<Vec<([f32; 3], [f32; 3])>>,
     /// Another number for each such mesh: those of one number are the same,
     /// and the card has it once ([`Renderer3d::bind_known_skin`]).
     pub id: u64,
@@ -34,6 +37,10 @@ struct Unposed {
     bound: wgpu::Buffer,
     /// All of its vertices, as whatever draws them wants them.
     whole: wgpu::Buffer,
+    /// See [`SkinBinding::shapes`].
+    deltas: wgpu::Buffer,
+    /// How far each shape takes a vertex at most.
+    reach: Vec<f32>,
     joints: usize,
     vertices: u32,
     /// Bones something hangs on: which, and the middle and the half size of
@@ -79,6 +86,23 @@ const MOST_BONES: usize = 1 << 19;
 struct Job {
     place: u32,
     bones: u32,
+    mixes: u32,
+    shapes: u32,
+}
+
+/// How much of a shape there is.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Mix {
+    shape: u32,
+    weight: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Delta {
+    position: [f32; 4],
+    normal: [f32; 4],
 }
 
 /// The offset of storage that every card takes, in jobs.
@@ -103,6 +127,8 @@ pub(super) struct GpuSkin {
     /// Where its bones begin among those of the frame, when they were moved
     /// since the vertices were worked out.
     pending: Option<u32>,
+    /// The shapes it has now.
+    mixes: Vec<Mix>,
 }
 
 /// Matrices handed over for the next frame ([`Renderer3d::share_bones`]).
@@ -128,6 +154,7 @@ pub(super) struct Skinner {
     pages: u64,
     bones_buffer: Option<wgpu::Buffer>,
     jobs_buffer: Option<wgpu::Buffer>,
+    mixes_buffer: Option<wgpu::Buffer>,
     /// By page; of the buffers as they are now.
     groups: HashMap<u64, wgpu::BindGroup>,
 }
@@ -159,6 +186,8 @@ impl Skinner {
                     entry(1, true),
                     entry(2, false),
                     entry(3, true),
+                    entry(4, true),
+                    entry(5, true),
                 ],
             });
             let layouts = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -249,6 +278,7 @@ impl Renderer3d {
         let mut influences = binding.influences.iter();
         if binding.influences.len() != count
             || binding.boxes.len() != binding.joints
+            || binding.shapes.iter().any(|shape| shape.len() != count)
             || !influences.all(|(joints, weights)| {
                 joints
                     .iter()
@@ -275,6 +305,36 @@ impl Renderer3d {
             contents: bytemuck::cast_slice(&bound),
             usage: wgpu::BufferUsages::STORAGE,
         });
+        let wide = |v: [f32; 3]| [v[0], v[1], v[2], 0.0];
+        let deltas = binding.shapes.iter().flatten();
+        let mut deltas: Vec<Delta> = deltas
+            .map(|(position, normal)| Delta {
+                position: wide(*position),
+                normal: wide(*normal),
+            })
+            .collect();
+        let bytes = std::mem::size_of_val(deltas.as_slice()) as u64;
+        let most = u64::from(device.limits().max_storage_buffer_binding_size);
+        if bytes > most {
+            return Err(Error(format!(
+                "the {} shapes of the mesh take {} MiB on the graphics card of at most {}: use fewer of them or a simpler mesh",
+                binding.shapes.len(),
+                bytes >> 20,
+                most >> 20
+            )));
+        }
+        let far = |shape: &Vec<([f32; 3], [f32; 3])>| {
+            let ways = shape.iter().map(|(by, _)| Vec3::from_array(*by).length());
+            ways.fold(0.0, f32::max)
+        };
+        let reach = binding.shapes.iter().map(far).collect();
+        // The card wants something to look at even when there are none.
+        deltas.resize(deltas.len().max(1), Delta::zeroed());
+        let deltas = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Axiom shapes"),
+            contents: bytemuck::cast_slice(&deltas),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
         let own: Vec<Vertex> = vertices.iter().map(Vertex::from).collect();
         let whole = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Axiom unposed mesh"),
@@ -284,6 +344,8 @@ impl Renderer3d {
         let unposed = Arc::new(Unposed {
             bound,
             whole,
+            deltas,
+            reach,
             joints: binding.joints,
             vertices: count as u32,
             boxes: binding
@@ -331,7 +393,26 @@ impl Renderer3d {
             unposed,
             place,
             pending: None,
+            mixes: Vec::new(),
         });
+        Ok(())
+    }
+
+    /// Give a mesh with bones some of its shapes: which, and how much. It is
+    /// shown with its next pose.
+    pub fn mix_shapes(&mut self, handle: u32, mixes: &[(u32, f32)]) -> Result<()> {
+        let mesh = self.meshes.get_mut(handle);
+        let Some(skin) = mesh.and_then(|mesh| mesh.skin.as_mut()) else {
+            return Err(Error("the mesh has no bones".into()));
+        };
+        let shapes = skin.unposed.reach.len();
+        let fits = |(shape, weight): &(u32, f32)| (*shape as usize) < shapes && weight.is_finite();
+        if !mixes.iter().all(fits) {
+            return Err(Error("the shapes do not belong to the mesh".into()));
+        }
+        let mixes = mixes.iter().filter(|(_, weight)| *weight != 0.0);
+        let mixes = mixes.map(|&(shape, weight)| Mix { shape, weight });
+        skin.mixes = mixes.collect();
         Ok(())
     }
 
@@ -399,6 +480,21 @@ impl Renderer3d {
             low = low.min(middle - half);
             high = high.max(middle + half);
         }
+        // Shapes take the vertices farther than their bones do.
+        let mixes = skin.mixes.iter();
+        let far = mixes.map(|mix| skin.unposed.reach[mix.shape as usize] * mix.weight.abs());
+        let far: f32 = far.sum();
+        if far > 0.0 {
+            let long = |bone: &[f32; 16]| {
+                let bone = Mat4::from_cols_array(bone);
+                let axis = |axis: glam::Vec4| axis.truncate().length();
+                axis(bone.x_axis)
+                    .max(axis(bone.y_axis))
+                    .max(axis(bone.z_axis))
+            };
+            let far = Vec3A::splat(far * bones.iter().map(long).fold(0.0, f32::max));
+            (low, high) = (low - far, high + far);
+        }
         if let Some(around) = Bounds::from_positions([low.to_array(), high.to_array()]) {
             *bounds = around;
         }
@@ -429,13 +525,21 @@ impl Renderer3d {
         }
         // The copies of each page one after another.
         let mut wanted: Vec<(u64, u32, Job)> = Vec::new();
+        let mut mixes: Vec<Mix> = Vec::new();
         for (handle, mesh) in &mut self.meshes.entries {
             let Some(skin) = &mut mesh.skin else {
                 continue;
             };
             if let Some(bones) = skin.pending.take() {
                 let place = skin.place.at;
-                wanted.push((skin.place.page.id, *handle, Job { place, bones }));
+                let job = Job {
+                    place,
+                    bones,
+                    mixes: mixes.len() as u32,
+                    shapes: skin.mixes.len() as u32,
+                };
+                mixes.extend_from_slice(&skin.mixes);
+                wanted.push((skin.place.page.id, *handle, job));
             }
         }
         if wanted.is_empty() {
@@ -454,12 +558,14 @@ impl Renderer3d {
         // A call looks at as many as there may be.
         let last = calls.last().map_or(0, |call| call.2);
         jobs.resize(last + JOBS_MOST, Job::zeroed());
+        mixes.resize(mixes.len().max(1), Mix::zeroed());
         self.skinner.pipeline(device);
         let Skinner {
             pipeline,
             bones,
             bones_buffer,
             jobs_buffer,
+            mixes_buffer,
             groups,
             ..
         } = &mut self.skinner;
@@ -468,7 +574,12 @@ impl Renderer3d {
             device,
             bones_buffer,
             bones.len() * std::mem::size_of::<Mat4>(),
-        ) | room(device, jobs_buffer, jobs.len() * std::mem::size_of::<Job>());
+        ) | room(device, jobs_buffer, jobs.len() * std::mem::size_of::<Job>())
+            | room(
+                device,
+                mixes_buffer,
+                mixes.len() * std::mem::size_of::<Mix>(),
+            );
         if others {
             groups.clear();
         } else if groups.len() > calls.len() {
@@ -477,7 +588,9 @@ impl Renderer3d {
         }
         let bones_buffer = bones_buffer.as_ref().expect("made above");
         let jobs_buffer = jobs_buffer.as_ref().expect("made above");
+        let mixes_buffer = mixes_buffer.as_ref().expect("made above");
         let queue = &self.gpu.queue;
+        queue.write_buffer(mixes_buffer, 0, bytemuck::cast_slice(&mixes));
         queue.write_buffer(bones_buffer, 0, bytemuck::cast_slice(bones));
         queue.write_buffer(jobs_buffer, 0, bytemuck::cast_slice(&jobs));
         bones.clear();
@@ -507,6 +620,8 @@ impl Renderer3d {
                         entry(1, bones_buffer.as_entire_binding()),
                         entry(2, skin.place.page.vertices.as_entire_binding()),
                         entry(3, jobs),
+                        entry(4, skin.unposed.deltas.as_entire_binding()),
+                        entry(5, mixes_buffer.as_entire_binding()),
                     ],
                 })
             });

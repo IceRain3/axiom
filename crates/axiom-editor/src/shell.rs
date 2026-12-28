@@ -943,7 +943,7 @@ impl ProjectSession {
             .ok()
             .and_then(|file| std::fs::read_to_string(file).ok())
             .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-            .is_some_and(|manifest| manifest["skin"].is_string());
+            .is_some_and(|own| own["skin"].is_string() || own["shapes"].is_string());
         if let Ok(mut cache) = self.skin_cache.lock() {
             if cache.len() > 4096 {
                 cache.clear();
@@ -1068,6 +1068,31 @@ impl ProjectSession {
         self.publish(candidate, true)
     }
 
+    /// How much of a shape of its mesh an object has; None: as the model
+    /// says.
+    pub fn set_mesh_shape(&mut self, id: u32, name: &str, weight: Option<f32>) -> Result<()> {
+        let mut nodes = self.project.scene.nodes.iter();
+        let node = nodes.find(|node| node.id == id);
+        let node = node.ok_or_else(|| Error(format!("no object {id}")))?;
+        let path = node.asset.as_deref().unwrap_or_default();
+        let known = crate::project_commands::shapes_of(&self.root, path);
+        if !known.iter().any(|(own, _)| own == name) {
+            return Err(Error(format!("the mesh of the object has no shape {name}")));
+        }
+        let mut candidate = self.project.clone();
+        let own = candidate.meshes.shapes.entry(id).or_default();
+        match weight {
+            Some(weight) => own.insert(name.to_owned(), weight),
+            None => own.remove(name),
+        };
+        candidate.meshes.shapes.retain(|_, own| !own.is_empty());
+        if candidate.meshes == self.project.meshes {
+            return Ok(());
+        }
+        candidate.validate_assets(&self.root)?;
+        self.publish(candidate, true)
+    }
+
     /// Add a Mesh Filter (`"mesh_filter"`), Mesh Renderer
     /// (`"mesh_renderer"`) or Skinned Mesh Renderer
     /// (`"skinned_mesh_renderer"`) to each object, as one undo step.
@@ -1168,6 +1193,7 @@ impl ProjectSession {
             }
             "skinned_mesh_renderer" if skinned => {
                 candidate.meshes.skinned.remove(&id);
+                candidate.meshes.shapes.remove(&id);
                 candidate.meshes.without_renderer.insert(id);
             }
             "mesh_filter" | "mesh_renderer" | "skinned_mesh_renderer" => {

@@ -4,10 +4,11 @@
 //! with its own GPU mesh.
 use axiom_animation::model::{place_joints, Deformer, ModelSkin};
 use axiom_assets::cache::{FileCache, SharedFiles};
+use axiom_assets::shapes::MeshShapes;
 use axiom_assets::Asset;
 use axiom_core::{Error, Result};
 use glam::Mat4;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::{Arc, LazyLock};
 
@@ -24,7 +25,7 @@ pub struct SkinNode<'a> {
 
 /// See [`SkinnedMesh::read`].
 pub struct ReadSkin {
-    _skin: Arc<ModelSkin>,
+    _skin: Option<Arc<ModelSkin>>,
     _unposed: Deformer,
 }
 
@@ -92,7 +93,9 @@ pub struct SkinnedMesh {
     pub node: u32,
     /// Bone node of each skin joint.
     pub joints: Vec<u32>,
-    skin: Arc<ModelSkin>,
+    /// None: only its shapes move the mesh.
+    skin: Option<Arc<ModelSkin>>,
+    shapes: Option<Arc<MeshShapes>>,
     deformer: Deformer,
     worlds: Vec<Mat4>,
     /// The uploaded mesh that has its bones.
@@ -110,7 +113,7 @@ impl SkinnedMesh {
         asset: &Arc<Asset>,
         files: &mut SkinFiles,
     ) -> Result<Option<Self>> {
-        if asset.material.skin.is_none() {
+        if !asset.material.deforms() {
             return Ok(None);
         }
         Self::bind_in(root, &BoneTree::new(nodes), node, asset, files)
@@ -124,20 +127,23 @@ impl SkinnedMesh {
         asset: &Arc<Asset>,
         files: &mut SkinFiles,
     ) -> Result<Option<Self>> {
-        let Some(path) = &asset.material.skin else {
+        if !asset.material.deforms() {
             return Ok(None);
+        }
+        let (skin, shapes, deformer) = Self::files(root, asset, files)?;
+        let joints = match &skin {
+            Some(skin) => tree.joints(node, &skin.joints).map_err(|bone| {
+                let path = asset.material.skin.as_deref().unwrap_or_default();
+                Error(format!("{path}: the object has no bone {bone}"))
+            })?,
+            None => vec![node],
         };
-        let skin = Self::file(root, path, files)?;
-        let joints = tree
-            .joints(node, &skin.joints)
-            .map_err(|bone| Error(format!("{path}: the object has no bone {bone}")))?;
-        let deformer = Deformer::shared(&skin, asset)
-            .map_err(|error| Error(format!("{path}: {}", error.0)))?;
         Ok(Some(Self {
             node,
             worlds: vec![Mat4::IDENTITY; joints.len()],
             joints,
             skin,
+            shapes,
             deformer,
             #[cfg(feature = "render")]
             bound: None,
@@ -147,16 +153,48 @@ impl SkinnedMesh {
     /// Read what [`Self::bind`] needs of an asset, off the frame: it is there
     /// at once while this is kept.
     pub fn read(root: &Path, asset: &Arc<Asset>) -> Result<Option<ReadSkin>> {
-        let Some(path) = &asset.material.skin else {
+        if !asset.material.deforms() {
             return Ok(None);
-        };
-        let skin = Self::file(root, path, &mut SkinFiles::default())?;
-        let unposed = Deformer::shared(&skin, asset)
-            .map_err(|error| Error(format!("{path}: {}", error.0)))?;
+        }
+        let (skin, _, unposed) = Self::files(root, asset, &mut SkinFiles::default())?;
         Ok(Some(ReadSkin {
             _skin: skin,
             _unposed: unposed,
         }))
+    }
+
+    /// What moves the vertices of an asset, read.
+    #[allow(clippy::type_complexity)]
+    fn files(
+        root: &Path,
+        asset: &Arc<Asset>,
+        files: &mut SkinFiles,
+    ) -> Result<(Option<Arc<ModelSkin>>, Option<Arc<MeshShapes>>, Deformer)> {
+        let (skin, shapes) = (&asset.material.skin, &asset.material.shapes);
+        let read = |path: &String| Self::file(root, path, files);
+        let skin_file = skin.as_ref().map(read).transpose()?;
+        let shapes_file = shapes.as_ref().map(|path| MeshShapes::shared(root, path));
+        let shapes_file = shapes_file.transpose()?;
+        let deformer = Deformer::shaped_by(skin_file.as_ref(), shapes_file.as_ref(), asset);
+        let deformer = deformer.map_err(|error| {
+            let path = skin.as_ref().or(shapes.as_ref());
+            Error(format!("{}: {}", path.map_or("", String::as_str), error.0))
+        })?;
+        Ok((skin_file, shapes_file, deformer))
+    }
+
+    /// How much of its shapes the mesh has: `set` by name, and else what the
+    /// file says.
+    pub fn set_shapes(&mut self, set: Option<&BTreeMap<String, f32>>) {
+        let Some(shapes) = &self.shapes else {
+            return;
+        };
+        let all = shapes.shapes.iter().enumerate().map(|(at, shape)| {
+            let weight = set.and_then(|set| set.get(&shape.name)).copied();
+            (at as u32, weight.unwrap_or(shape.weight))
+        });
+        let mixes: Vec<(u32, f32)> = all.filter(|(_, weight)| *weight != 0.0).collect();
+        self.deformer.mix(&mixes);
     }
 
     fn file(root: &Path, path: &str, files: &mut SkinFiles) -> Result<Arc<ModelSkin>> {
@@ -186,16 +224,29 @@ impl SkinnedMesh {
         asset: &Asset,
         files: &mut SkinFiles,
     ) -> bool {
-        let same = asset.material.skin.as_ref().is_some_and(|path| {
-            Self::file(root, path, files).is_ok_and(|skin| Arc::ptr_eq(&skin, &self.skin))
-        });
-        if !same {
+        let skin = asset.material.skin.as_ref();
+        let skin = skin.map(|path| Self::file(root, path, files).ok());
+        let same = match (&skin, &self.skin) {
+            (Some(Some(skin)), Some(own)) => Arc::ptr_eq(skin, own),
+            (None, None) => true,
+            _ => false,
+        };
+        let shapes = asset.material.shapes.as_ref();
+        let shapes = shapes.map(|path| MeshShapes::shared(root, path).ok());
+        let same_shapes = match (&shapes, &self.shapes) {
+            (Some(Some(shapes)), Some(own)) => Arc::ptr_eq(shapes, own),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same || !same_shapes {
             return false;
         }
-        let Some(joints) = resolve_joints(nodes, self.node, &self.skin.joints) else {
-            return false;
-        };
-        self.joints = joints;
+        if let Some(skin) = &self.skin {
+            let Some(joints) = resolve_joints(nodes, self.node, &skin.joints) else {
+                return false;
+            };
+            self.joints = joints;
+        }
         true
     }
 
@@ -268,6 +319,7 @@ impl SkinnedMesh {
                 influences: &influences,
                 joints: self.deformer.joint_count(),
                 boxes: self.deformer.joint_boxes(),
+                shapes: self.dense_shapes(),
                 id: self.deformer.id(),
             };
             renderer.bind_skin(handle, vertices, &binding)?;
@@ -279,6 +331,9 @@ impl SkinnedMesh {
         {
             return Ok(false);
         }
+        if self.shapes.is_some() {
+            renderer.mix_shapes(handle, self.deformer.mixes())?;
+        }
         if let Some(shared) = character.shared {
             if renderer.pose_with(handle, shared)? {
                 return Ok(true);
@@ -287,6 +342,23 @@ impl SkinnedMesh {
         let shared = renderer.share_bones(&character.matrices)?;
         character.shared = Some(shared);
         renderer.pose_with(handle, shared)
+    }
+
+    /// The shapes for the graphics card: every vertex in each.
+    #[cfg(feature = "render")]
+    fn dense_shapes(&self) -> Vec<Vec<([f32; 3], [f32; 3])>> {
+        let count = self.deformer.bound().0.len();
+        let shapes = self.shapes.iter().flat_map(|own| &own.shapes);
+        shapes
+            .map(|shape| {
+                let mut all = vec![([0.0; 3], [0.0; 3]); count];
+                for (at, vertex) in shape.vertices.iter().enumerate() {
+                    let normal = shape.normals.get(at).copied().unwrap_or_default();
+                    all[*vertex as usize] = (shape.positions[at], normal);
+                }
+                all
+            })
+            .collect()
     }
 
     pub fn vertices(&self) -> &[axiom_assets::Vertex] {
@@ -453,6 +525,7 @@ mod tests {
             model: Mat4::IDENTITY.to_cols_array_2d(),
             color: [1.0; 4],
             values: [0.0; 4],
+            glow: [0.0; 4],
         };
         let camera = Camera3d {
             eye: [0.0, 0.0, 6.0],
@@ -550,6 +623,141 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    /// The graphics card and the processor give a mesh its shapes alike, with
+    /// bones and without; and an object may glow by itself.
+    #[cfg(feature = "render")]
+    #[test]
+    fn shapes_look_alike_on_the_card_and_the_processor() {
+        use axiom_render::gpu3d::{GpuContext, Renderer3d};
+        use axiom_render::scene3d::{Camera3d, Instance3d};
+        use glam::Quat;
+        let Ok(context) = pollster::block_on(GpuContext::headless()) else {
+            eprintln!("no GPU adapter; skipped");
+            return;
+        };
+        let root = std::env::temp_dir().join(format!("axiom-mimic-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut asset = axiom_assets::builtin::Primitive::Sphere.asset().unwrap();
+        let count = asset.mesh.vertices.len();
+        // "Tall" pulls the upper half up, "Wide" the right half aside.
+        let shape = |name: &str, weight: f32, axis: usize| {
+            let vertices = asset.mesh.vertices.iter().enumerate();
+            let own = vertices.filter(|(_, vertex)| vertex.position[1 - axis] > 0.1);
+            let own: Vec<usize> = own.map(|(at, _)| at).collect();
+            let mut way = [0.0; 3];
+            way[1 - axis] = 0.8;
+            serde_json::json!({"name": name, "weight": weight, "vertices": own,
+                "positions": vec![way; own.len()], "normals": vec![[0.1, 0.1, 0.0]; own.len()]})
+        };
+        let shapes = serde_json::json!({"version": 1,
+            "shapes": [shape("Tall", 0.0, 0), shape("Wide", 0.5, 1)]});
+        std::fs::write(root.join("a.ashapes"), shapes.to_string()).unwrap();
+        let skin = serde_json::json!({"version": 1, "joints": ["Bone"],
+            "inverse_binds": [Mat4::IDENTITY.to_cols_array()],
+            "influences": vec![serde_json::json!({"joints": [0, 0, 0, 0], "weights": [1.0, 0.0, 0.0, 0.0]}); count]});
+        std::fs::write(root.join("a.askin"), skin.to_string()).unwrap();
+        asset.material.shapes = Some("a.ashapes".into());
+        let format = axiom_render::gpu3d::wgpu::TextureFormat::Rgba8Unorm;
+        let mut renderer = pollster::block_on(Renderer3d::offscreen(&context, format)).unwrap();
+        let mut instance = Instance3d {
+            model: Mat4::IDENTITY.to_cols_array_2d(),
+            color: [1.0; 4],
+            values: [0.0; 4],
+            glow: [0.0; 4],
+        };
+        let camera = Camera3d {
+            eye: [0.0, 0.0, 6.0],
+            target: [0.0; 3],
+            ..Default::default()
+        };
+        let draw = |renderer: &mut Renderer3d, handle, instance: Instance3d| {
+            let mut target = None;
+            renderer
+                .render_to(&mut target, [96, 96], &[(handle, &[instance])], &camera)
+                .unwrap();
+            context.read_pixels(target.unwrap().texture())
+        };
+        for bones in [false, true] {
+            let mut own = axiom_assets::builtin::Primitive::Sphere.asset().unwrap();
+            own.material.shapes = asset.material.shapes.clone();
+            own.material.skin = bones.then(|| "a.askin".into());
+            let asset = Arc::new(own);
+            let node = |id, parent, name| SkinNode { id, parent, name };
+            let nodes = [node(1, None, "Face"), node(2, Some(1), "Bone")];
+            let bind = || {
+                let mut files = SkinFiles::default();
+                let bound = SkinnedMesh::bind(&root, &nodes, 1, &asset, &mut files);
+                bound.unwrap().unwrap()
+            };
+            let turn = Mat4::from_quat(Quat::from_rotation_z(0.4));
+            let world = |id: u32| Some(if id == 2 { turn } else { Mat4::IDENTITY });
+            let (mut by_card, mut by_processor) = (bind(), bind());
+            let handles = [(); 2].map(|()| renderer.upload_asset(&asset).unwrap());
+            let plain = draw(&mut renderer, handles[0], instance);
+            let mut before = Vec::new();
+            for (tall, wide) in [
+                (0.0, None),
+                (1.0, None),
+                (1.0, Some(0.0)),
+                (-0.5, Some(1.0)),
+            ] {
+                let mut set = BTreeMap::from([("Tall".to_owned(), tall)]);
+                set.extend(wide.map(|wide| ("Wide".to_owned(), wide)));
+                by_card.set_shapes(Some(&set));
+                by_processor.set_shapes(Some(&set));
+                assert!(by_card.show(&mut renderer, handles[0], world).unwrap());
+                assert!(!by_card.show(&mut renderer, handles[0], world).unwrap());
+                assert!(by_processor.deform(world));
+                renderer
+                    .update_mesh_vertices(handles[1], by_processor.vertices())
+                    .unwrap();
+                let card = draw(&mut renderer, handles[0], instance);
+                let processor = draw(&mut renderer, handles[1], instance);
+                let both = card.iter().zip(&processor);
+                let apart = both.filter(|(a, b)| a.abs_diff(**b) > 3).count();
+                assert!(apart < 60, "{bones} {tall} {wide:?}: {apart}");
+                assert!(card != before && card != plain, "{bones} {tall} {wide:?}");
+                before = card;
+            }
+            // Taken out of sight and back by a shape alone it is not culled.
+            assert!(renderer.mix_shapes(handles[0], &[(7, 1.0)]).is_err());
+            assert!(renderer.mix_shapes(handles[1], &[(0, 1.0)]).is_err());
+            instance.glow = Instance3d::glowing(Some([0.0, 3.0, 0.0]));
+            let glows = draw(&mut renderer, handles[0], instance);
+            instance.glow = [0.0; 4];
+            let green = |pixels: &[u8]| {
+                pixels
+                    .iter()
+                    .skip(1)
+                    .step_by(4)
+                    .map(|v| u64::from(*v))
+                    .sum::<u64>()
+            };
+            assert!(green(&glows) > green(&before) * 5 / 4);
+        }
+        // Shapes of another mesh are refused by name.
+        std::fs::write(
+            root.join("b.ashapes"),
+            shapes.to_string().replace("[0.0,0.8,0.0]", "[0.0,0.8]"),
+        )
+        .unwrap();
+        asset.material.shapes = Some("b.ashapes".into());
+        let nodes = [SkinNode {
+            id: 1,
+            parent: None,
+            name: "Face",
+        }];
+        let bad = SkinnedMesh::bind(
+            &root,
+            &nodes,
+            1,
+            &Arc::new(asset),
+            &mut SkinFiles::default(),
+        );
+        assert!(bad.err().unwrap().0.contains("b.ashapes"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     /// What a crowd costs the processor: 200 of six meshes with 41 bones.
     /// `cargo test --release -p axiom-game --all-features crowd -- --ignored
     /// --nocapture`.
@@ -621,6 +829,7 @@ mod tests {
             model: Mat4::IDENTITY.to_cols_array_2d(),
             color: [1.0; 4],
             values: [0.0; 4],
+            glow: [0.0; 4],
         };
         let camera = Camera3d {
             eye: [0.0, 0.0, 6.0],

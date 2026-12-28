@@ -2,6 +2,7 @@
 //! its normals, whether its clips and materials come along. It is applied to
 //! what the importers made, the same for every format.
 use crate::gltf_import::{error, Package, MAX_MESH};
+use crate::shapes::MeshShapes;
 use crate::{decode_mesh, Manifest, Mesh, PbrMaterial, Vertex, MAX_VERTICES};
 use axiom_core::Result;
 use glam::Vec3;
@@ -135,6 +136,7 @@ fn plain_materials(package: &mut Package) -> Result<()> {
             }),
             normal_map: None,
             skin: own.skin,
+            shapes: own.shapes,
             sides: Default::default(),
             blend: Default::default(),
             cutoff: crate::CUTOFF,
@@ -295,6 +297,26 @@ fn compute_normals(package: &mut Package) -> Result<()> {
             let bytes = serde_json::to_vec(skin).map_err(|problem| error(problem.to_string()))?;
             package.files.insert(file.clone(), bytes);
         }
+        if let Some(file) = &manifest.shapes {
+            let mut shapes: MeshShapes = read(&package.files[file])?;
+            // Where each old vertex went; normals are those of the faces now.
+            let mut places: HashMap<u32, Vec<u32>> = HashMap::new();
+            for (new, old) in second.iter().enumerate() {
+                let old = first[*old as usize];
+                places.entry(old).or_default().push(new as u32);
+            }
+            for shape in &mut shapes.shapes {
+                let moved = shape.vertices.iter().zip(&shape.positions);
+                let moved = moved.flat_map(|(at, by)| {
+                    let new = places.get(at).into_iter().flatten();
+                    new.map(|new| (*new, *by))
+                });
+                (shape.vertices, shape.positions) = moved.unzip();
+                shape.normals = Vec::new();
+            }
+            let bytes = serde_json::to_vec(&shapes).map_err(|told| error(told.to_string()))?;
+            package.files.insert(file.clone(), bytes);
+        }
         package.files.insert(manifest.mesh, text);
     }
     package.report.skinned_vertices = skinned;
@@ -342,6 +364,13 @@ fn scale(package: &mut Package, by: f32) -> Result<()> {
                 bind.skip(12).take(3).for_each(stretch);
             }
             serde_json::to_vec(&skin).map_err(|problem| error(problem.to_string()))?
+        } else if name.ends_with(".ashapes") {
+            let mut shapes: Value = read(bytes)?;
+            for shape in shapes["shapes"].as_array_mut().into_iter().flatten() {
+                let places = shape["positions"].as_array_mut();
+                places.into_iter().flatten().for_each(three);
+            }
+            serde_json::to_vec(&shapes).map_err(|problem| error(problem.to_string()))?
         } else if name.ends_with(".aanim") {
             let mut clip: Value = read(bytes)?;
             for channel in clip["channels"].as_array_mut().into_iter().flatten() {

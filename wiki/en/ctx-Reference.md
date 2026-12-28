@@ -53,6 +53,7 @@ Properties and functions of the **«Any object»** sections belong both to `ctx`
 | `ctx.visible` | RW | whether the object itself is drawn: mesh, sprite, tiles, text in the world, particles, lines and other effects. Not its children, collider or light; `active` switches all off. |
 | `ctx.in_front` | RW | draw the object and all under it over the world: hands and weapons do not go into walls |
 | `ctx.color` | RW | a colour over the material |
+| `ctx.emission` | RW | the glow instead of that of the material, `color(r, g, b)`, parts up to 16; `()` is the way of the material |
 | `ctx.mesh` | RW | a mesh of `ctx.create_mesh`; `()`: the object's mesh in the scene |
 | `ctx.collider_mesh` | RW | the mesh the object collides with; `()`: none |
 | `ctx.collider_ready` | R | the collider is already as the mesh is now |
@@ -80,6 +81,7 @@ A request can be a function, `other.play_sound()`, or a property, `ctx.play_soun
 | `set_animation("speed", 2.0)`, `animation_value("speed")` | set and read a parameter of the [[graph of states\|State-Graph]] |
 | `ctx.animation` | what the Animator plays: `clip`, `state` (of the graph, or `()`), `time`, `duration`, `playing`, `fading` (going over from another); `()` for no Animator |
 | `set_ik("left_hand", #{ target: grip })` | hold a hand or a foot at a place, or a head looking at it: `position` or `target`, `rotation`, `weight` 0…1; `()` lets go. Parts: `left_hand`, `right_hand`, `left_foot`, `right_foot`, `head` |
+| `set_shape("Smile", 0.8)`, `shape("Smile")` | set and read a shape of the mesh (a face): 1 is the whole shape, −10…10 is allowed; `()` when there is no such shape |
 | `on_animation_event(ctx, event)` | a function of the script: the clip came to an event. `event`: `name`, `value`, `clip`, `time`, `layer`, `object` |
 | `ctx.animation_speed` | speed of the Animator with all its layers, −10…10; read and written |
 | `ctx.play_video`, `ctx.pause_video`, `ctx.stop_video` | the Video Player. A video on a camera plane shows from the start until `stop_video`; on pause and at the end its last frame stays; with its object switched off it is gone |

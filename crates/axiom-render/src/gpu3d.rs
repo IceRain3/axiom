@@ -656,9 +656,9 @@ fn mesh_layouts() -> [wgpu::VertexBufferLayout<'static>; 2] {
     const VERTEX: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
         0 => Float32x3, 1 => Float32x3, 7 => Float32x2, 8 => Unorm8x4
     ];
-    const INSTANCE: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
+    const INSTANCE: [wgpu::VertexAttribute; 7] = wgpu::vertex_attr_array![
         2 => Float32x4, 3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4,
-        9 => Float32x4
+        9 => Float32x4, 10 => Float32x4
     ];
     [
         wgpu::VertexBufferLayout {
@@ -2685,6 +2685,7 @@ mod tests {
             model: Mat4::from_translation(Vec3::new(0.0, 0.5, -10.0)).to_cols_array_2d(),
             color: [1.0, 0.0, 0.0, 1.0],
             values: [0.0; 4],
+            glow: [0.0; 4],
         }];
         let mut target = None;
         let mut draw = |renderer: &mut Renderer3d, cubes: &[Instance3d]| {
@@ -2785,6 +2786,7 @@ mod tests {
             .to_cols_array_2d(),
             color: [color[0], color[1], color[2], alpha],
             values: [0.25, 0.0, 0.0, 0.0],
+            glow: [0.0; 4],
         };
         let unlit = crate::scene3d::UNLIT;
         let (red, green, blue) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
@@ -2912,6 +2914,7 @@ mod tests {
             model: (Mat4::from_translation(at) * Mat4::from_scale(size)).to_cols_array_2d(),
             color,
             values: [0.0; 4],
+            glow: [0.0; 4],
         };
         let unlit = crate::scene3d::UNLIT;
         let camera = Camera3d {
@@ -3022,6 +3025,7 @@ mod tests {
             model: Mat4::IDENTITY.to_cols_array_2d(),
             color: [1.0; 4],
             values: [0.5, 0.25, 0.0, 0.0],
+            glow: [0.0; 4],
         }];
         let camera = Camera3d {
             eye: [0.0, 0.0, 4.0],
@@ -3065,6 +3069,7 @@ mod tests {
             model: glam::Mat4::IDENTITY.to_cols_array_2d(),
             color: [1.0; 4],
             values: [0.0; 4],
+            glow: [0.0; 4],
         }];
         let looking = Camera3d {
             eye: [0.0, 0.0, 4.0],
@@ -3130,6 +3135,7 @@ mod tests {
                 model: glam::Mat4::from_scale(Vec3::new(8.0 * mirror, 8.0, 8.0)).to_cols_array_2d(),
                 color: [0.5, 0.5, 0.5, 1.0],
                 values: [0.0; 4],
+                glow: [0.0; 4],
             };
             let camera = Camera3d {
                 eye: [0.0, 0.0, eye],
@@ -3188,6 +3194,7 @@ mod tests {
                     .to_cols_array_2d(),
                 color: [0.6, 0.6, 0.6, 1.0],
                 values: [0.0; 4],
+                glow: [0.0; 4],
             };
             let instances = [
                 boxed(Vec3::Y * -0.5, Vec3::new(400.0, 1.0, 400.0)),
@@ -3281,6 +3288,7 @@ mod tests {
             .to_cols_array_2d(),
             color: [0.5, 0.5, 0.5, 2.0],
             values: [0.0; 4],
+            glow: [0.0; 4],
         }];
         let mut target = None;
         // Pixels of the middle and near a corner of the 2 m quads.
@@ -3387,6 +3395,7 @@ mod tests {
             .to_cols_array_2d(),
             color: [0.5, 0.5, 0.5, 2.0],
             values: [0.0; 4],
+            glow: [0.0; 4],
         }];
         let mut target = None;
         let mut draw = |renderer: &mut Renderer3d| {
@@ -3705,6 +3714,7 @@ mod tests {
             model: floor.to_cols_array_2d(),
             color: [1.0; 4],
             values: [0.0; 4],
+            glow: [0.0; 4],
         };
         let camera = Camera3d {
             eye: [0.0, 5.0, 6.0],
@@ -3822,6 +3832,7 @@ mod tests {
             model: Mat4::IDENTITY.to_cols_array_2d(),
             color: [1.0; 4],
             values: [0.0; 4],
+            glow: [0.0; 4],
         };
         let format = wgpu::TextureFormat::Rgba8Unorm;
         for side in [most, 1000] {
@@ -3859,6 +3870,7 @@ mod tests {
                 .to_cols_array_2d(),
             color,
             values: [0.0; 4],
+            glow: [0.0; 4],
         };
         let camera = Camera3d {
             eye: [0.0; 3],
@@ -3922,6 +3934,7 @@ mod tests {
             model: Mat4::from_scale(Vec3::new(20.0, 1.0, 20.0)).to_cols_array_2d(),
             color: [1.0; 4],
             values: [0.0; 4],
+            glow: [0.0; 4],
         };
         let camera = Camera3d {
             eye: [0.0, 1.5, 0.0],
@@ -4066,6 +4079,7 @@ mod tests {
             model: Mat4::IDENTITY.to_cols_array_2d(),
             color: [1.0; 4],
             values: [0.0; 4],
+            glow: [0.0; 4],
         };
         let mut target = None;
         let end = Instant::now() + std::time::Duration::from_secs(20);

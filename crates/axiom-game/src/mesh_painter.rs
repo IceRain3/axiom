@@ -231,7 +231,7 @@ impl MeshPainter {
         let Some(Model::Ready(look, (asset, _))) = self.models.get(path) else {
             return Ok(None);
         };
-        if asset.material.skin.is_none() {
+        if !asset.material.deforms() {
             return Ok(None);
         }
         let (look, asset, node, game) = (*look, asset.clone(), wearer.node, wearer.game);
@@ -281,6 +281,7 @@ impl MeshPainter {
         let stamp = Some((game.reset_epoch(), game.world().tick()));
         // Bones are on their way between two ticks where the card moves them.
         if renderer.can_skin() || worn.stamp != stamp {
+            mesh.set_shapes(game.shapes(node));
             mesh.show_of(&mut self.character, renderer, *handle, |id| {
                 game.node_world(id)
             })?;
@@ -699,6 +700,7 @@ mod tests {
                                     model,
                                     color,
                                     values,
+                                    glow: [0.0; 4],
                                 }],
                             )
                         }));
@@ -774,6 +776,7 @@ mod tests {
                             model,
                             color,
                             values: [0.0; 4],
+                            glow: [0.0; 4],
                         }],
                     )
                 })
@@ -1096,6 +1099,7 @@ mod tests {
                 model: glam::Mat4::IDENTITY.to_cols_array_2d(),
                 color: [1.0; 4],
                 values: [0.0; 4],
+                glow: [0.0; 4],
             };
             let mut target = None;
             renderer

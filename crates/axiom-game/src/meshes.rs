@@ -128,6 +128,10 @@ pub struct MeshComponents {
     pub renderers: BTreeMap<u32, MeshRendererSettings>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub skinned: BTreeMap<u32, SkinnedMeshRendererSettings>,
+    /// How much of the shapes of its mesh an object has, where that is not
+    /// what the model says.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub shapes: BTreeMap<u32, BTreeMap<String, f32>>,
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub without_renderer: BTreeSet<u32>,
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
@@ -138,6 +142,7 @@ impl MeshComponents {
     pub fn is_empty(&self) -> bool {
         self.renderers.is_empty()
             && self.skinned.is_empty()
+            && self.shapes.is_empty()
             && self.without_renderer.is_empty()
             && self.empty_filters.is_empty()
     }
@@ -147,6 +152,7 @@ impl MeshComponents {
         self.renderers
             .keys()
             .chain(self.skinned.keys())
+            .chain(self.shapes.keys())
             .chain(&self.without_renderer)
             .chain(&self.empty_filters)
             .copied()
@@ -159,6 +165,13 @@ impl MeshComponents {
             || self.without_renderer.len() + self.empty_filters.len() > MAX_MESH_COMPONENTS
         {
             return Err(Error("too many mesh components".into()));
+        }
+        let weights = self.shapes.values().flat_map(BTreeMap::values);
+        if weights
+            .into_iter()
+            .any(|w| !w.is_finite() || w.abs() > 10.0)
+        {
+            return Err(Error("the weight of a shape is from -10 to 10".into()));
         }
         if objects.iter().any(|id| !known(*id)) {
             return Err(Error("mesh component on an unknown object".into()));
@@ -231,6 +244,7 @@ impl MeshComponents {
     pub fn retain(&mut self, keep: impl Fn(u32) -> bool) {
         self.renderers.retain(|id, _| keep(*id));
         self.skinned.retain(|id, _| keep(*id));
+        self.shapes.retain(|id, _| keep(*id));
         self.without_renderer.retain(|id| keep(*id));
         self.empty_filters.retain(|id| keep(*id));
     }
@@ -242,6 +256,9 @@ impl MeshComponents {
         }
         if let Some(settings) = from.skinned.get(&source) {
             self.skinned.insert(target, *settings);
+        }
+        if let Some(shapes) = from.shapes.get(&source) {
+            self.shapes.insert(target, shapes.clone());
         }
         if from.without_renderer.contains(&source) {
             self.without_renderer.insert(target);

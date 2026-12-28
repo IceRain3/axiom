@@ -12,6 +12,8 @@
 //! [`BoundClip`] resolves a clip against it once; [`Pose`] evaluates local
 //! and root-relative matrices without allocating; [`Deformer`] (feature
 //! `skin`) skins a mesh on the CPU from a pose.
+#[cfg(feature = "skin")]
+use axiom_assets::shapes::MeshShapes;
 use axiom_core::{Error, Result};
 use glam::{Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
@@ -69,7 +71,11 @@ pub struct ModelClip {
     /// What scripts are told while it plays, by time.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub events: Vec<ClipEvent>,
+    #[serde(default)]
     pub channels: Vec<Channel>,
+    /// What else of objects it changes: colours, lamps, shapes of a face.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub values: Vec<ValueChannel>,
     /// Rest pose of the model the clip was made for (parents first), used
     /// to retarget it onto other skeletons. Empty in hand-written clips.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -77,6 +83,67 @@ pub struct ModelClip {
     /// The avatar of the model it was made for: the file beside it.
     #[serde(skip)]
     pub avatar: Option<Arc<Avatar>>,
+}
+
+/// What a clip changes of an object besides its place.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Value {
+    /// Whether the object is on: 1 or 0, from key to key without a way
+    /// between.
+    Active,
+    /// The colour of its material, red to alpha.
+    Color,
+    /// How it glows: red, green, blue.
+    Emission,
+    /// The brightness of its Light.
+    Light,
+    /// How solid an element of the interface is, with all in it.
+    Alpha,
+    /// How much of a shape of its mesh there is: a smile, a blink.
+    Shape(String),
+}
+
+impl Value {
+    /// How many numbers of a key it has.
+    pub fn count(&self) -> usize {
+        match self {
+            Self::Color => 4,
+            Self::Emission => 3,
+            _ => 1,
+        }
+    }
+}
+
+/// Keys of one value of an object.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ValueChannel {
+    /// As that of a [`Channel`]; empty: the object of the Animator itself.
+    pub path: String,
+    pub property: Value,
+    #[serde(default)]
+    pub interpolation: Interpolation,
+    pub times: Vec<f32>,
+    pub values: Vec<[f32; 4]>,
+}
+
+impl ValueChannel {
+    pub fn at(&self, time: f32) -> [f32; 4] {
+        let next = self.times.partition_point(|key| *key <= time);
+        let Some(last) = next.checked_sub(1) else {
+            return self.values[0];
+        };
+        let (Some(to), Some(until)) = (self.values.get(next), self.times.get(next)) else {
+            return self.values[last];
+        };
+        let from = self.values[last];
+        if self.interpolation == Interpolation::Step || self.property == Value::Active {
+            return from;
+        }
+        let share = (time - self.times[last]) / (until - self.times[last]);
+        std::array::from_fn(|i| from[i] + (to[i] - from[i]) * share)
+    }
 }
 
 /// A moment of a clip scripts are told of: a step, a blow.
@@ -152,7 +219,8 @@ impl ModelClip {
             .iter()
             .map(|channel| channel.times.len())
             .sum();
-        keys * (std::mem::size_of::<f32>() + std::mem::size_of::<[f32; 4]>())
+        let values: usize = self.values.iter().map(|own| own.times.len()).sum();
+        (keys + values) * (std::mem::size_of::<f32>() + std::mem::size_of::<[f32; 4]>())
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -186,7 +254,29 @@ impl ModelClip {
                 return Err(Error("animation values must be finite".into()));
             }
         }
-        let mut keys = self.events.len();
+        for own in &self.values {
+            let sound = !own.times.is_empty()
+                && own.times.len() == own.values.len()
+                && own.path.chars().count() <= 1024
+                && own.times.windows(2).all(|pair| pair[0] < pair[1])
+                && own
+                    .times
+                    .iter()
+                    .all(|time| (0.0..=self.duration + 1e-3).contains(time))
+                && own
+                    .values
+                    .iter()
+                    .flatten()
+                    .all(|value| value.is_finite() && value.abs() <= 1e6);
+            if !sound {
+                return Err(Error(format!(
+                    "the keys of {:?} of {:?} need times that increase within the clip and finite values",
+                    own.property, own.path
+                )));
+            }
+        }
+        let values = self.values.iter().map(|own| own.times.len());
+        let mut keys = self.events.len() + values.sum::<usize>();
         for channel in &self.channels {
             if channel.path.chars().count() > 1024 {
                 return Err(Error("animation channel path is too long".into()));
@@ -1486,6 +1576,8 @@ pub struct Deformer {
     max_influences: usize,
     /// `vertices` are the pose in `matrices`.
     posed: bool,
+    /// The shapes it has now: which, and how much.
+    mixes: Vec<(u32, f32)>,
 }
 
 /// The unposed mesh and how it hangs on its bones: one for all objects that
@@ -1501,6 +1593,7 @@ struct Rest {
     bounds: (Vec3, Vec3),
     /// What it was made from.
     skin: Option<Arc<ModelSkin>>,
+    shapes: Option<Arc<MeshShapes>>,
 }
 
 #[cfg(feature = "skin")]
@@ -1540,6 +1633,7 @@ impl Rest {
             bind,
             bounds: (Vec3::ZERO, Vec3::ZERO),
             skin: None,
+            shapes: None,
         };
         skin.validate()?;
         let count = rest.vertices().len();
@@ -1597,6 +1691,16 @@ impl Deformer {
 
     /// The mesh of an asset: all that show it share what does not move.
     pub fn shared(skin: &Arc<ModelSkin>, asset: &Arc<axiom_assets::Asset>) -> Result<Self> {
+        Self::shaped_by(Some(skin), None, asset)
+    }
+
+    /// [`Self::shared`] with the shapes of the mesh. Without a skin all of it
+    /// follows one joint: the object that shows it.
+    pub fn shaped_by(
+        skin: Option<&Arc<ModelSkin>>,
+        shapes: Option<&Arc<MeshShapes>>,
+        asset: &Arc<axiom_assets::Asset>,
+    ) -> Result<Self> {
         type Known = Vec<std::sync::Weak<Rest>>;
         static KNOWN: std::sync::Mutex<Known> = std::sync::Mutex::new(Vec::new());
         let known = || {
@@ -1604,9 +1708,13 @@ impl Deformer {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
         };
+        fn one<T>(own: &Option<Arc<T>>, other: Option<&Arc<T>>) -> bool {
+            own.as_ref().map(Arc::as_ptr) == other.map(Arc::as_ptr)
+        }
         let same = |rest: &Arc<Rest>| {
             matches!(&rest.bind, Bind::Asset(own) if Arc::ptr_eq(own, asset))
-                && rest.skin.as_ref().is_some_and(|own| Arc::ptr_eq(own, skin))
+                && one(&rest.skin, skin)
+                && one(&rest.shapes, shapes)
         };
         let found = known()
             .iter()
@@ -1615,8 +1723,29 @@ impl Deformer {
         if let Some(rest) = found {
             return Ok(Self::of(rest));
         }
-        let mut rest = Rest::new(skin, Bind::Asset(asset.clone()))?;
-        rest.skin = Some(skin.clone());
+        let count = asset.mesh.vertices.len();
+        if let Some(shapes) = shapes {
+            shapes.validate(count)?;
+        }
+        let bind = Bind::Asset(asset.clone());
+        let mut rest = match skin {
+            Some(skin) => Rest::new(skin, bind)?,
+            None => {
+                let whole = Influence {
+                    joints: [0; 4],
+                    weights: [1.0, 0.0, 0.0, 0.0],
+                };
+                let skin = ModelSkin {
+                    version: 1,
+                    joints: vec![String::new()],
+                    inverse_binds: vec![Mat4::IDENTITY.to_cols_array()],
+                    influences: vec![whole; count],
+                };
+                Rest::new(&skin, bind)?
+            }
+        };
+        rest.skin = skin.cloned();
+        rest.shapes = shapes.cloned();
         let rest = Arc::new(rest);
         let mut known = known();
         known.retain(|rest| rest.strong_count() > 0);
@@ -1633,6 +1762,7 @@ impl Deformer {
             normals: vec![Mat4::IDENTITY; joints],
             max_influences: 4,
             posed: false,
+            mixes: Vec::new(),
             rest,
         }
     }
@@ -1751,6 +1881,54 @@ impl Deformer {
         &self.rest.inverse_binds
     }
 
+    /// The shapes the mesh can be given.
+    pub fn shapes(&self) -> Option<&MeshShapes> {
+        self.rest.shapes.as_deref()
+    }
+
+    /// Give it some of its shapes, by their numbers; whether that is
+    /// something else than before.
+    pub fn mix(&mut self, mixes: &[(u32, f32)]) -> bool {
+        let count = self.rest.shapes.as_ref().map_or(0, |own| own.shapes.len());
+        let fits = |mix: &&(u32, f32)| (mix.0 as usize) < count && mix.1 != 0.0;
+        let same = mixes.iter().filter(fits).eq(self.mixes.iter());
+        if !same {
+            self.mixes = mixes.iter().filter(fits).copied().collect();
+            self.posed = false;
+        }
+        !same
+    }
+
+    pub fn mixes(&self) -> &[(u32, f32)] {
+        &self.mixes
+    }
+
+    /// The unposed vertices with the shapes it has now.
+    fn shaped(&self) -> Option<Vec<axiom_assets::Vertex>> {
+        let shapes = self
+            .rest
+            .shapes
+            .as_ref()
+            .filter(|_| !self.mixes.is_empty())?;
+        let mut vertices = self.rest.vertices().to_vec();
+        for (at, weight) in &self.mixes {
+            let shape = &shapes.shapes[*at as usize];
+            for (place, vertex) in shape.vertices.iter().enumerate() {
+                let vertex = &mut vertices[*vertex as usize];
+                let add = |to: &mut [f32; 3], by: Option<&[f32; 3]>| {
+                    if let Some(by) = by {
+                        to.iter_mut()
+                            .zip(by)
+                            .for_each(|(to, by)| *to += by * weight);
+                    }
+                };
+                add(&mut vertex.position, shape.positions.get(place));
+                add(&mut vertex.normal, shape.normals.get(place));
+            }
+        }
+        Some(vertices)
+    }
+
     /// Skin the bind vertices. `joint_worlds` has one matrix per skin joint.
     /// Returns whether the vertices changed: invalid input keeps the
     /// previous ones, and so does a pose equal to the last one.
@@ -1796,7 +1974,9 @@ impl Deformer {
             self.vertices = self.rest.vertices().to_vec();
         }
         let influences = self.limited.as_ref().unwrap_or(&self.rest.influences);
-        let bound = self.rest.vertices().iter().zip(influences);
+        let shaped = self.shaped();
+        let unposed = shaped.as_deref().unwrap_or(self.rest.vertices());
+        let bound = unposed.iter().zip(influences);
         for ((bind, influence), target) in bound.zip(&mut self.vertices) {
             let mut position = Vec3::ZERO;
             let mut normal = Vec3::ZERO;

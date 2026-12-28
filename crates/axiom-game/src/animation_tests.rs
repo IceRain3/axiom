@@ -3,6 +3,7 @@ use crate::animators::AnimatorSettings;
 use crate::script_tests::*;
 use crate::*;
 use axiom_animation::controller::Controller;
+use axiom_animation::model::Value as ClipValue;
 use axiom_animation::model::{Channel, ClipEvent, EventValue, ModelClip, Property};
 use axiom_animation::Interpolation;
 use std::sync::Arc;
@@ -822,4 +823,241 @@ fn what_cannot_be_held_is_refused() {
     );
     let error = game.step(Input::default()).unwrap_err().0;
     assert!(error.contains("avatar"), "{error}");
+}
+
+/// Whose value, which, and its keys.
+type Keys<'a> = (&'a str, ClipValue, &'a [(f32, [f32; 4])]);
+
+/// A clip that changes values of the Hero (1) and of its Bone (2).
+fn changes(name: &str, seconds: f32, all: &[Keys<'_>]) -> ModelClip {
+    let mut clip = clip(name, seconds, 0.0);
+    clip.looping = Some(false);
+    for (path, property, keys) in all {
+        for (time, value) in *keys {
+            axiom_animation::edit::set_value(&mut clip, path, property, *time, *value);
+        }
+    }
+    clip
+}
+
+fn face_game(clips: Vec<ModelClip>, code: &str) -> Game {
+    let files: Vec<String> = (0..clips.len()).map(|at| format!("{at}.aanim")).collect();
+    let settings = AnimatorSettings {
+        clips: files.clone(),
+        ..Default::default()
+    };
+    let loaded = files.into_iter().zip(clips.into_iter().map(Arc::new));
+    let loaded: BTreeMap<_, _> = loaded.collect();
+    let light = LightLook {
+        on: true,
+        color: [1.0; 3],
+        intensity: 2.0,
+        range: 10.0,
+        spot_angle: 30.0,
+    };
+    let look = Look {
+        light: Some(light),
+        shapes: Some(ShapesLook {
+            known: Arc::new([("Smile".to_owned(), 0.25), ("Blink".to_owned(), 0.0)]),
+            set: Default::default(),
+        }),
+        color: Some([0.5, 0.5, 0.5]),
+        ..Default::default()
+    };
+    let ui: crate::ui::UiComponents = serde_json::from_value(serde_json::json!({
+        "canvases": {"3": {}}, "canvas_groups": {"3": {"alpha": 0.8}},
+        "rect_transforms": {"3": {}}
+    }))
+    .unwrap();
+    let scene = scene(&[
+        (1, "Hero", None, [0.0; 3]),
+        (2, "Bone", Some(1), [0.0; 3]),
+        (3, "Card", Some(1), [0.0; 3]),
+    ]);
+    let quiet = "fn on_disable(ctx) { ctx.globals.off = (ctx.globals.off ?? 0) + 1; } fn on_enable(ctx) { ctx.globals.on = (ctx.globals.on ?? 0) + 1; }";
+    Game::with_setup(&scene, &Rules::physics_only(Vec::new()), |setup| {
+        setup.set_animators(&BTreeMap::from([(1, settings.clone())]), &loaded)?;
+        setup.set_looks(BTreeMap::from([(2, look.clone())]))?;
+        setup.set_ui(ui.clone())?;
+        setup.set_behaviors(&[script(1, "Hero", code), script(2, "Quiet", quiet)])
+    })
+    .unwrap()
+}
+
+fn one(value: f32) -> [f32; 4] {
+    [value, 0.0, 0.0, 0.0]
+}
+
+#[test]
+fn a_clip_changes_colours_lamps_shapes_and_the_interface() {
+    let smile = ClipValue::Shape("Smile".into());
+    let clips = vec![
+        clip("Idle", 1.0, 0.0),
+        changes(
+            "Show",
+            1.0,
+            &[
+                (
+                    "Bone",
+                    ClipValue::Color,
+                    &[(0.0, [1.0, 0.0, 0.0, 1.0]), (1.0, [0.0, 0.0, 1.0, 0.5])],
+                ),
+                (
+                    "Bone",
+                    ClipValue::Emission,
+                    &[(0.0, [0.0; 4]), (1.0, [4.0, 2.0, 0.0, 0.0])],
+                ),
+                (
+                    "Bone",
+                    ClipValue::Light,
+                    &[(0.0, one(0.0)), (1.0, one(10.0))],
+                ),
+                ("Bone", smile.clone(), &[(0.0, one(0.0)), (1.0, one(1.0))]),
+                (
+                    "Card",
+                    ClipValue::Alpha,
+                    &[(0.0, one(1.0)), (1.0, one(0.0))],
+                ),
+                // Neither of these is there.
+                ("Bone", ClipValue::Shape("Frown".into()), &[(0.0, one(1.0))]),
+                ("Nobody", ClipValue::Color, &[(0.0, [0.0; 4])]),
+                ("Card", ClipValue::Light, &[(0.0, one(1.0))]),
+            ],
+        ),
+    ];
+    let code = r#"
+fn update(ctx) {
+    if ctx.frame == 5 { ctx.play_animation("Show"); }
+    if ctx.frame == 100 { ctx.play_animation("Idle"); }
+    let bone = ctx.child("Bone");
+    ctx.state.smile = bone.shape("Smile");
+    ctx.state.alpha = ctx.child("Card").alpha;
+    ctx.state.glows = bone.emission != ();
+}"#;
+    let mut game = face_game(clips, code);
+    steps(&mut game, 4);
+    let first = game.look(2).unwrap().clone();
+    assert_eq!(told(&game, "smile"), 0.25);
+    steps(&mut game, 32);
+    let look = game.look(2).unwrap().clone();
+    let half = look.light.unwrap().intensity / 10.0;
+    assert!((0.4..0.6).contains(&half), "{half}");
+    let near = |a: f32, b: f32| assert!((a - b).abs() < 1e-3, "{a} {b}");
+    near(look.color.unwrap()[2], half);
+    near(look.opacity.unwrap(), 1.0 - half * 0.5);
+    near(look.glow.unwrap()[0], half * 4.0);
+    near(look.shapes.unwrap().get("Smile").unwrap(), half);
+    assert!((told(&game, "smile") - f64::from(half)).abs() < 0.03);
+    assert!((told(&game, "alpha") - f64::from(1.0 - half)).abs() < 0.03);
+    // It has ended and holds.
+    steps(&mut game, 50);
+    assert_eq!(game.look(2).unwrap().light.unwrap().intensity, 10.0);
+    // Without the clip all is as it was.
+    steps(&mut game, 20);
+    let mut last = game.look(2).unwrap().clone();
+    assert_eq!(last.glow, None);
+    assert_eq!(last.opacity, Some(1.0));
+    last.opacity = None;
+    let mut wanted = first;
+    let weights = &mut wanted.shapes.as_mut().unwrap().set;
+    weights.insert("Smile".into(), 0.25);
+    assert_eq!(last, wanted);
+    assert!((told(&game, "alpha") - 0.8).abs() < 1e-4);
+}
+
+#[test]
+fn values_mix_from_clip_to_clip_and_by_layers() {
+    let lamp = |name, value| {
+        let keys = [(0.0, one(value))];
+        changes(name, 1.0, &[("Bone", ClipValue::Light, &keys)])
+    };
+    let clips = vec![lamp("Low", 2.0), lamp("High", 10.0), lamp("Over", 100.0)];
+    let code = r#"
+fn start(ctx) { ctx.set_animation_layer("Up", #{ bones: ["Bone"], weight: 0.5 }); }
+fn update(ctx) {
+    if ctx.frame == 5 { ctx.play_animation("High", 0.5); }
+    if ctx.frame == 60 { ctx.play_animation("Over", 0.0, #{ layer: "Up" }); }
+}"#;
+    let mut game = face_game(clips, code);
+    let lamp = |game: &Game| game.look(2).unwrap().light.unwrap().intensity;
+    steps(&mut game, 4);
+    assert_eq!(lamp(&game), 2.0);
+    steps(&mut game, 16);
+    assert!((5.0..7.5).contains(&lamp(&game)), "{}", lamp(&game));
+    steps(&mut game, 30);
+    assert_eq!(lamp(&game), 10.0);
+    steps(&mut game, 20);
+    assert!((lamp(&game) - 55.0).abs() < 1e-3, "{}", lamp(&game));
+}
+
+#[test]
+fn a_clip_switches_objects_and_their_scripts_hear_of_it() {
+    let clips = vec![
+        clip("Idle", 1.0, 0.0),
+        changes(
+            "Blink",
+            1.0,
+            &[(
+                "Bone",
+                ClipValue::Active,
+                &[(0.0, one(1.0)), (0.25, one(0.0)), (0.75, one(1.0))],
+            )],
+        ),
+    ];
+    let code = r#"
+fn update(ctx) {
+    if ctx.frame == 5 { ctx.play_animation("Blink"); }
+    ctx.state.off = ctx.globals.off ?? 0;
+    ctx.state.on = ctx.globals.on ?? 0;
+}"#;
+    let mut game = face_game(clips, code);
+    steps(&mut game, 10);
+    assert_eq!((told(&game, "off"), told(&game, "on")), (0.0, 1.0));
+    assert!(game.incarnation(2).is_some());
+    steps(&mut game, 20);
+    assert_eq!((told(&game, "off"), told(&game, "on")), (1.0, 1.0));
+    assert!(game.incarnation(2).is_none());
+    steps(&mut game, 40);
+    assert_eq!((told(&game, "off"), told(&game, "on")), (1.0, 2.0));
+    assert!(game.incarnation(2).is_some());
+    game.reset().unwrap();
+    steps(&mut game, 30);
+    assert!(game.incarnation(2).is_none());
+}
+
+#[test]
+fn scripts_set_shapes_and_are_told_of_wrong_ones() {
+    let code = r#"
+fn update(ctx) {
+    let bone = ctx.child("Bone");
+    bone.set_shape("Blink", 0.75);
+    ctx.state.blink = bone.shape("Blink");
+    ctx.state.none = bone.shape("Frown") == ();
+    bone.emission = color(1, 0.5, 0);
+    ctx.state.glow = bone.emission.g;
+}"#;
+    let mut game = face_game(vec![clip("Idle", 1.0, 0.0)], code);
+    steps(&mut game, 2);
+    assert_eq!((told(&game, "blink"), told(&game, "glow")), (0.75, 0.5));
+    assert_eq!(text(&game, 1, "none"), "true");
+    for (code, wanted) in [
+        (
+            "ctx.child(\"Bone\").set_shape(\"Frown\", 1)",
+            "it has Smile, Blink",
+        ),
+        (
+            "ctx.child(\"Bone\").set_shape(\"Smile\", 11)",
+            "from -10 to 10",
+        ),
+        (
+            "ctx.child(\"Bone\").set_shape(\"Smile\", \"much\")",
+            "a number",
+        ),
+        ("ctx.set_shape(\"Smile\", 1)", "has no shapes"),
+    ] {
+        let code = format!("fn update(ctx) {{ {code}; }}");
+        let mut game = face_game(vec![clip("Idle", 1.0, 0.0)], &code);
+        let error = game.step(Input::default()).unwrap_err().0;
+        assert!(error.contains(wanted), "{code}: {error}");
+    }
 }

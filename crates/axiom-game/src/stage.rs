@@ -6,6 +6,7 @@ use crate::{
     animators, constraints, events::PointerInput, media, navigation, physics_runtime, players, ui,
     ui_widgets,
 };
+use axiom_animation::model::Value as ClipValue;
 use axiom_animation::RuntimePose;
 use axiom_core::{Error, Result};
 use axiom_physics::parts::{self, ColliderPart};
@@ -129,6 +130,10 @@ pub struct Look {
     pub opacity: Option<f32>,
     /// Numbers for custom shaders.
     pub values: [f32; 4],
+    /// How the material glows instead of its own way.
+    pub glow: Option<[f32; 3]>,
+    /// How much of its shapes the mesh has.
+    pub shapes: Option<ShapesLook>,
     /// The mesh is not drawn (Unity's `renderer.enabled = false`).
     pub hidden: bool,
     /// Drawn over the world, with all that is under it.
@@ -139,6 +144,41 @@ pub struct Look {
     pub light: Option<LightLook>,
     pub camera: Option<CameraLook>,
     pub audio: Option<AudioLook>,
+}
+
+/// The shapes of a mesh (a smile, a blink) and how much of each there is.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ShapesLook {
+    /// Those the mesh has, with what they are unless something else is set.
+    pub known: std::sync::Arc<[(String, f32)]>,
+    pub set: BTreeMap<String, f32>,
+}
+
+impl ShapesLook {
+    pub fn get(&self, name: &str) -> Option<f32> {
+        let known = self.known.iter().find(|(own, _)| own == name)?.1;
+        Some(self.set.get(name).copied().unwrap_or(known))
+    }
+
+    /// Why there is no shape of a name.
+    pub fn missing(&self, name: &str) -> String {
+        if self.known.is_empty() {
+            return "the mesh of the object has no shapes".into();
+        }
+        let known: Vec<&str> = self.known.iter().map(|(own, _)| own.as_str()).collect();
+        let more = if known.len() > 20 { ", …" } else { "" };
+        let known = known[..known.len().min(20)].join(", ");
+        format!("the mesh has no shape {name}; it has {known}{more}")
+    }
+
+    /// False: the mesh has no such shape.
+    pub fn put(&mut self, name: &str, weight: f32) -> bool {
+        let known = self.known.iter().any(|(own, _)| own == name);
+        if known {
+            self.set.insert(name.to_owned(), weight);
+        }
+        known
+    }
 }
 
 /// A Light's settings scripts change.
@@ -441,6 +481,10 @@ pub(crate) struct Stage {
     pub uses: axiom_runtime::IdMap<u32>,
     pub looks: BTreeMap<u32, Look>,
     pub authored_looks: BTreeMap<u32, Look>,
+    /// What clips change of objects now, with what it was before.
+    pub driven: BTreeMap<(u32, ClipValue), [f32; 4]>,
+    /// Objects clips switched on or off; their scripts are told of it.
+    pub switches: Vec<(u32, bool)>,
     /// What the Text Meshes say, and said at the start.
     pub texts: BTreeMap<u32, String>,
     pub authored_texts: BTreeMap<u32, String>,
@@ -916,6 +960,7 @@ impl Stage {
         }
         self.runtime_meshes.remove(&node);
         self.mesh_colliders.remove(&node);
+        self.driven.retain(|(of, _), _| *of != node);
         match self.authored_looks.get(&node) {
             Some(look) => self.looks.insert(node, look.clone()),
             None => self.looks.remove(&node),
@@ -1044,6 +1089,8 @@ impl Stage {
         }
         self.take_stock();
         self.looks = self.authored_looks.clone();
+        self.driven.clear();
+        self.switches.clear();
         self.lines.clear();
         self.cursor = Cursor::default();
         self.time = 0.0;
@@ -1070,6 +1117,109 @@ impl Stage {
                 *slot = local;
             }
         });
+    }
+
+    /// Something of an object a clip may change; None: it has no such thing.
+    fn clip_value(&self, index: usize, value: &ClipValue) -> Option<[f32; 4]> {
+        let node = self.objects[index].node;
+        let look = self.looks.get(&node);
+        let one = |value: f32| Some([value, 0.0, 0.0, 0.0]);
+        match value {
+            ClipValue::Active => one(f32::from(u8::from(self.objects[index].active))),
+            ClipValue::Color if crate::script_ui::draws(self.ui.as_deref(), node) => {
+                crate::script_ui::graphic(self.ui.as_deref()?, node)
+            }
+            ClipValue::Color => {
+                let [r, g, b] = look.and_then(|look| look.color).unwrap_or([1.0; 3]);
+                Some([r, g, b, look.and_then(|look| look.opacity).unwrap_or(1.0)])
+            }
+            ClipValue::Emission => {
+                // None of its own is told by the last number.
+                let glow = look.and_then(|look| look.glow);
+                Some(glow.map_or([0.0; 4], |[r, g, b]| [r, g, b, 1.0]))
+            }
+            ClipValue::Light => one(look?.light?.intensity),
+            ClipValue::Alpha => {
+                let ui = self.ui.as_deref()?;
+                let group = ui.canvas_groups.get(&node).map(|group| group.alpha);
+                let own = || crate::script_ui::graphic(ui, node).map(|color| color[3]);
+                one(group.or_else(own)?)
+            }
+            ClipValue::Shape(name) => one(look?.shapes.as_ref()?.get(name)?),
+        }
+    }
+
+    fn set_clip_value(&mut self, index: usize, value: &ClipValue, to: [f32; 4]) {
+        let node = self.objects[index].node;
+        match value {
+            ClipValue::Active => self.switches.push((node, to[0] >= 0.5)),
+            ClipValue::Color if crate::script_ui::draws(self.ui.as_deref(), node) => {
+                self.paint_ui(node, to.map(|part| part.clamp(0.0, 1.0)));
+            }
+            ClipValue::Color => {
+                let look = self.looks.entry(node).or_default();
+                look.color = Some([to[0], to[1], to[2]].map(|part| part.max(0.0)));
+                look.opacity = Some(to[3].clamp(0.0, 1.0));
+            }
+            ClipValue::Emission => {
+                let glow = [to[0], to[1], to[2]].map(|part| part.max(0.0));
+                self.looks.entry(node).or_default().glow = (to[3] > 0.0).then_some(glow);
+            }
+            ClipValue::Light => {
+                let look = self.looks.get_mut(&node);
+                if let Some(light) = look.and_then(|look| look.light.as_mut()) {
+                    light.intensity = to[0].clamp(0.0, 128.0);
+                }
+            }
+            ClipValue::Alpha => {
+                self.fade_ui(node, to[0].clamp(0.0, 1.0));
+            }
+            ClipValue::Shape(name) => {
+                let look = self.looks.get_mut(&node);
+                if let Some(shapes) = look.and_then(|look| look.shapes.as_mut()) {
+                    shapes.put(name, to[0]);
+                }
+            }
+        }
+    }
+
+    /// Give objects the colours, lamps and shapes the clips have for them.
+    /// What no clip has any more is as it was before.
+    pub fn follow_clip_values(&mut self) {
+        let wanted = self.animators.clip_values();
+        if wanted.is_empty() && self.driven.is_empty() {
+            return;
+        }
+        let mut gone = std::mem::take(&mut self.driven);
+        for (node, value, to, share) in wanted {
+            let Some(&index) = self.index.get(&node) else {
+                continue;
+            };
+            let Some(now) = self.clip_value(index, &value) else {
+                continue;
+            };
+            let key = (node, value);
+            let was = gone.remove(&key).unwrap_or(now);
+            let next = match &key.1 {
+                ClipValue::Active if share < 0.5 => was,
+                ClipValue::Active => to,
+                // One that did not glow by itself begins from dark.
+                ClipValue::Emission => {
+                    let glow: [f32; 3] = std::array::from_fn(|i| was[i] + (to[i] - was[i]) * share);
+                    [glow[0], glow[1], glow[2], 1.0]
+                }
+                _ => std::array::from_fn(|i| was[i] + (to[i] - was[i]) * share),
+            };
+            if next != now {
+                self.set_clip_value(index, &key.1, next);
+            }
+            self.driven.insert(key, was);
+        }
+        for ((node, value), was) in gone {
+            if let Some(&index) = self.index.get(&node) {
+                self.set_clip_value(index, &value, was);
+            }
+        }
     }
 
     /// Bring hands, feet and heads that are held somewhere there, now that

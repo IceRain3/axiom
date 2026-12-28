@@ -439,8 +439,11 @@ fn finish(
         if let Some(normal) = &mut manifest.normal_map {
             normal.texture = prefixed(&normal.texture);
         }
-        if let Some(skin) = &mut manifest.skin {
-            *skin = prefixed(skin);
+        for file in [&mut manifest.skin, &mut manifest.shapes]
+            .into_iter()
+            .flatten()
+        {
+            *file = prefixed(file);
         }
         let text =
             serde_json::to_vec_pretty(&manifest).map_err(|error| Error(error.to_string()))?;

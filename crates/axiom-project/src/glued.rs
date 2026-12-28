@@ -14,11 +14,12 @@ pub struct GluedPath {
 }
 
 /// Files scripts name with their extension.
-pub(crate) const KINDS: [&str; 20] = [
+pub(crate) const KINDS: [&str; 21] = [
     ".aprefab",
     ".ascene",
     ".aanim",
     ".aavatar",
+    ".ashapes",
     ".acontroller",
     ".amat",
     ".wasm",

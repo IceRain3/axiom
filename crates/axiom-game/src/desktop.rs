@@ -1981,6 +1981,7 @@ impl DesktopGame {
                     }
                 }
                 if let Some(batch) = self.batches.get(key.as_str()) {
+                    mesh.set_shapes(game.shapes(mesh.node));
                     mesh.show_of(&mut character, renderer, batch.handle, |id| {
                         game.node_world(id)
                     })?;
@@ -2088,6 +2089,7 @@ impl DesktopGame {
                     model: object.matrix.to_cols_array_2d(),
                     color: tint,
                     values: object.values,
+                    glow: Instance3d::glowing(object.glow),
                 }
             };
             let mut own = (batch.handle, batch.settings.tint);

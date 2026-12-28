@@ -497,6 +497,30 @@ impl Project {
             .collect()
     }
 
+    /// The shapes the meshes of the objects have, with their weights.
+    #[allow(clippy::type_complexity)]
+    fn known_shapes(
+        &self,
+        root: &Path,
+        held: &[Arc<axiom_assets::Asset>],
+    ) -> Result<BTreeMap<u32, Arc<[(String, f32)]>>> {
+        let mut known: BTreeMap<&str, Arc<[(String, f32)]>> = BTreeMap::new();
+        for (path, asset) in self.visual.materials.keys().zip(held) {
+            if let Some(file) = &asset.material.shapes {
+                let shapes = axiom_assets::shapes::MeshShapes::shared(root, file)?;
+                let shapes = shapes.shapes.iter();
+                known.insert(
+                    path,
+                    shapes.map(|own| (own.name.clone(), own.weight)).collect(),
+                );
+            }
+        }
+        let nodes = self.scene.nodes.iter();
+        let own =
+            nodes.filter_map(|node| Some((node.id, known.get(node.asset.as_deref()?)?.clone())));
+        Ok(own.collect())
+    }
+
     pub fn validate_assets(&self, root: &Path) -> Result<BTreeMap<String, bool>> {
         self.validated_scene()?;
         self.load_script_sources(root)?;
@@ -626,7 +650,8 @@ impl Project {
         let clips = self.load_animation_clips(root)?;
         let avatars = self.load_avatars(root)?;
         let animators = self.animators.with_graphs(root)?;
-        let _held = self.held_assets(root)?;
+        let held = self.held_assets(root)?;
+        let shapes = self.known_shapes(root, &held)?;
         if !valid {
             self.validate_assets(root)?;
         }
@@ -654,7 +679,15 @@ impl Project {
             setup.set_extras(self.extra_owners())?;
             setup.set_pools(self.pools.clone())?;
             setup.set_objects(self.inactive.clone(), self.tags.clone())?;
-            setup.set_looks(self.looks())?;
+            let mut looks = self.looks();
+            for (node, known) in &shapes {
+                let set = self.meshes.shapes.get(node).cloned();
+                looks.entry(*node).or_default().shapes = Some(axiom_game::ShapesLook {
+                    known: known.clone(),
+                    set: set.unwrap_or_default(),
+                });
+            }
+            setup.set_looks(looks)?;
             setup.set_behaviors(&sources)?;
             setup.set_modules(&modules)?;
             if !self.players.is_empty() {

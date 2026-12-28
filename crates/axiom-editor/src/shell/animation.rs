@@ -7,7 +7,9 @@ use crate::project_commands::is_imported_clip;
 use axiom_animation::avatar::Avatar;
 use axiom_animation::edit::{self, Anchor, Change};
 use axiom_animation::ik::Body;
-use axiom_animation::model::{BoundClip, ClipEvent, ModelClip, Pose, Property, Rig};
+use axiom_animation::model::{
+    BoundClip, ClipEvent, ModelClip, Pose, Property, Rig, Value as ClipValue, ValueChannel,
+};
 use axiom_project::AnimatorSettings;
 use glam::{Mat4, Quat, Vec3};
 use serde_json::{json, Value};
@@ -78,6 +80,25 @@ impl Stage {
         known.unwrap_or_else(|| self.rig.path(node))
     }
 
+    /// The object a value of a clip belongs to.
+    fn holder(&self, own: &ValueChannel) -> Option<usize> {
+        match own.path.as_str() {
+            "" => Some(0),
+            path => self.rig.find_loose(path),
+        }
+    }
+
+    /// The path of the values of an object.
+    fn value_path(&self, clip: &BoundClip, node: usize) -> String {
+        let mut own = clip.clip().values.iter();
+        let known = own.find(|own| self.holder(own) == Some(node));
+        match (known, node) {
+            (Some(own), _) => own.path.clone(),
+            (None, 0) => String::new(),
+            _ => self.path(clip, node),
+        }
+    }
+
     fn local(&self, node: usize) -> (Vec3, Quat, Vec3) {
         let local = self.pose.local(node).unwrap_or(Mat4::IDENTITY);
         let (scale, rotation, translation) = local.to_scale_rotation_translation();
@@ -118,6 +139,18 @@ pub struct AnimationView {
     pub rate: Option<f32>,
     pub all_bones: Option<bool>,
     pub also: Option<BTreeSet<String>>,
+}
+
+/// A value of a clip in words.
+fn value_name(value: &ClipValue) -> String {
+    match value {
+        ClipValue::Active => "active".into(),
+        ClipValue::Color => "color".into(),
+        ClipValue::Emission => "emission".into(),
+        ClipValue::Light => "light".into(),
+        ClipValue::Alpha => "alpha".into(),
+        ClipValue::Shape(name) => format!("the shape {name}"),
+    }
 }
 
 fn closed() -> Error {
@@ -649,6 +682,14 @@ impl ProjectSession {
                     Some((node, path, *time))
                 });
                 places.extend(moved);
+                if action != KeyAction::Add {
+                    let known = |path: &str| {
+                        (1..stage.nodes.len()).any(|node| bound.path_of(node) == Some(path))
+                    };
+                    let values = clip.values.iter().map(|own| &own.path);
+                    let only: BTreeSet<&String> = values.filter(|path| !known(path)).collect();
+                    places.extend(only.into_iter().map(|path| (0, path.clone(), *time)));
+                }
                 continue;
             }
             let node = stage.place(*id).filter(|node| *node > 0);
@@ -658,6 +699,10 @@ impl ProjectSession {
                 ))
             })?;
             places.push((node, stage.path(&bound, node), *time));
+            let values = stage.value_path(&bound, node);
+            if action != KeyAction::Add && values != stage.path(&bound, node) {
+                places.push((node, values, *time));
+            }
         }
         let named: Vec<edit::Key<'_>> = places
             .iter()
@@ -722,6 +767,143 @@ impl ProjectSession {
         events.sort_by(|a, b| a.time.total_cmp(&b.time));
         clip.events = events;
         self.one_step(|session| session.change_clip(&path, clip))
+    }
+
+    /// A key of the open clip for something of an object besides its place:
+    /// a colour, a lamp, a shape. `time`: None is the time shown.
+    pub fn set_animation_value(
+        &mut self,
+        id: u32,
+        property: &ClipValue,
+        value: &[f32],
+        time: Option<f32>,
+    ) -> Result<()> {
+        let count = property.count();
+        if value.len() != count || value.iter().any(|value| !value.is_finite()) {
+            return Err(Error(format!("the value takes {count} numbers")));
+        }
+        let mut whole = [0.0; 4];
+        whole[..count].copy_from_slice(value);
+        let has = self.value_now(id, property)?.is_some();
+        self.change_values(id, time, |clip, path, time| {
+            if !has {
+                return Err(Error(format!(
+                    "the object has nothing that {} could change: no such component or shape",
+                    value_name(property)
+                )));
+            }
+            edit::set_value(clip, path, property, time, whole);
+            Ok(())
+        })
+    }
+
+    /// Take a key of such a value away; `all`: every one it has.
+    pub fn remove_animation_value(
+        &mut self,
+        id: u32,
+        property: &ClipValue,
+        time: Option<f32>,
+        all: bool,
+    ) -> Result<()> {
+        self.change_values(id, time, |clip, path, time| {
+            let at = (!all).then_some(time);
+            if !edit::delete_value(clip, path, property, at) {
+                return Err(Error("the clip has no such key".into()));
+            }
+            Ok(())
+        })
+    }
+
+    fn change_values(
+        &mut self,
+        id: u32,
+        time: Option<f32>,
+        change: impl FnOnce(&mut ModelClip, &str, f32) -> Result<()>,
+    ) -> Result<()> {
+        self.refresh_animation()?;
+        let editor = self.animation.as_ref().ok_or_else(closed)?;
+        let stage = editor.stage.as_ref().ok_or_else(closed)?;
+        let time = time.unwrap_or(editor.time);
+        if !(0.0..=3600.0).contains(&time) {
+            return Err(Error("a key is at 0 to 3600 seconds".into()));
+        }
+        let path = editor.clip.clone();
+        let bound = self.own_clip(&path)?;
+        let node = stage.place(id).ok_or_else(|| {
+            Error(format!(
+                "object {id} is not under the Animator of the open clip"
+            ))
+        })?;
+        let mut clip = (**bound.clip()).clone();
+        change(&mut clip, &stage.value_path(&bound, node), time)?;
+        self.one_step(|session| session.change_clip(&path, clip))
+    }
+
+    /// Something of an object a clip can change, as the scene has it; None:
+    /// the object has no such thing.
+    fn value_now(&self, id: u32, property: &ClipValue) -> Result<Option<[f32; 4]>> {
+        Ok(self
+            .values_of(id)?
+            .into_iter()
+            .find(|(own, _)| own == property)
+            .map(|(_, value)| value))
+    }
+
+    /// All a clip can change of an object besides its place.
+    fn values_of(&self, id: u32) -> Result<Vec<(ClipValue, [f32; 4])>> {
+        let project = &self.project;
+        let mut nodes = project.scene.nodes.iter();
+        let node = nodes.find(|node| node.id == id);
+        let node = node.ok_or_else(|| Error(format!("no object {id}")))?;
+        let one = |value: f32| [value, 0.0, 0.0, 0.0];
+        let active = !project.inactive.contains(&id);
+        let mut all = vec![(ClipValue::Active, one(f32::from(u8::from(active))))];
+        let ui = &project.ui;
+        let paint = ui.images.get(&id).map(|own| own.color);
+        let paint = paint.or_else(|| ui.raw_images.get(&id).map(|own| own.color));
+        let paint = paint.or_else(|| ui.texts.get(&id).map(|own| own.color));
+        if let Some(color) = paint {
+            all.push((ClipValue::Color, color));
+        }
+        let group = ui.canvas_groups.get(&id).map(|group| group.alpha);
+        if let Some(alpha) = group.or(paint.map(|color| color[3])) {
+            all.push((ClipValue::Alpha, one(alpha)));
+        }
+        if let Some(light) = project.lights.components.get(&id) {
+            all.push((ClipValue::Light, one(light.intensity)));
+        }
+        if let Some(path) = &node.asset {
+            if paint.is_none() {
+                all.push((ClipValue::Color, [1.0; 4]));
+            }
+            all.push((ClipValue::Emission, [0.0; 4]));
+            let own = project.meshes.shapes.get(&id);
+            for (name, weight) in crate::project_commands::shapes_of(&self.root, path) {
+                let weight = own
+                    .and_then(|own| own.get(&name))
+                    .copied()
+                    .unwrap_or(weight);
+                all.push((ClipValue::Shape(name), one(weight)));
+            }
+        }
+        Ok(all)
+    }
+
+    /// What the open clip makes of objects besides their places, for the
+    /// Scene view.
+    pub(crate) fn animation_values(&self) -> BTreeMap<(u32, ClipValue), [f32; 4]> {
+        let editor = self.animation.as_ref().filter(|_| self.play.is_none());
+        let stage = editor.and_then(|editor| Some((editor, editor.stage.as_ref()?)));
+        let Some((editor, stage)) = stage else {
+            return BTreeMap::new();
+        };
+        let values = stage.bound.clip().values.iter();
+        values
+            .filter_map(|own| {
+                let id = stage.nodes[stage.holder(own)?];
+                Some(((id, own.property.clone()), own.at(editor.time)))
+            })
+            .collect()
     }
 
     /// Take over another state of a clip, with a step to undo it.
@@ -1051,11 +1233,23 @@ impl ProjectSession {
         let clip = stage.bound.clip();
         let mut rows: BTreeMap<usize, Vec<f32>> = BTreeMap::new();
         for node in 1..stage.nodes.len() {
-            let Some(path) = stage.bound.path_of(node) else {
+            let path = stage.bound.path_of(node);
+            let changed = clip
+                .values
+                .iter()
+                .any(|own| stage.holder(own) == Some(node));
+            if path.is_none() && !changed {
                 continue;
-            };
-            let channels = clip.channels.iter().filter(|channel| channel.path == path);
-            let mut times: Vec<f32> = channels.flat_map(|own| &own.times).copied().collect();
+            }
+            let channels = clip.channels.iter();
+            let channels = channels.filter(|channel| Some(channel.path.as_str()) == path);
+            let values = clip.values.iter();
+            let values = values.filter(|own| stage.holder(own) == Some(node));
+            let mut times: Vec<f32> = channels
+                .flat_map(|own| &own.times)
+                .chain(values.flat_map(|own| &own.times))
+                .copied()
+                .collect();
             times.sort_by(f32::total_cmp);
             times.dedup_by(|a, b| (*a - *b).abs() < edit::SAME_TIME);
             rows.insert(node, times);
@@ -1084,6 +1278,39 @@ impl ProjectSession {
                 })
             })
             .collect();
+        let cut = |property: &ClipValue, value: [f32; 4]| value[..property.count()].to_vec();
+        let values: Vec<Value> = clip
+            .values
+            .iter()
+            .map(|own| {
+                let id = stage.holder(own).map(|node| stage.nodes[node]);
+                let mut times = own.times.iter();
+                json!({
+                    "id": id,
+                    "name": id.and_then(name).unwrap_or_else(|| own.path.clone()),
+                    "property": own.property,
+                    "value": cut(&own.property, own.at(editor.time)),
+                    "keyed": times.any(|time| (time - editor.time).abs() < edit::SAME_TIME),
+                    "keys": own.times.len(),
+                })
+            })
+            .collect();
+        // What else of the selected object the clip could change.
+        let chosen = selected.filter(|id| stage.place(*id).is_some());
+        let can = chosen.and_then(|id| Some((id, self.values_of(id).ok()?)));
+        let can: Vec<Value> = can
+            .into_iter()
+            .flat_map(|(id, all)| all.into_iter().map(move |own| (id, own)))
+            .filter(|(id, (property, _))| {
+                !clip.values.iter().any(|own| {
+                    own.property == *property
+                        && stage.holder(own).map(|node| stage.nodes[node]) == Some(*id)
+                })
+            })
+            .map(|(id, (property, value))| {
+                json!({"id": id, "value": cut(&property, value), "property": property})
+            })
+            .collect();
         context["open"] = json!(true);
         let more = json!({
             "id": editor.root,
@@ -1095,6 +1322,8 @@ impl ProjectSession {
             "duration": clip.duration,
             "looping": clip.looping,
             "events": clip.events,
+            "values": values,
+            "can": can,
             "rate": editor.rate,
             "playing": editor.playing,
             "recording": editor.recording,
@@ -1611,5 +1840,174 @@ mod tests {
         session.open_animation(None).unwrap();
         assert_eq!(session.animation_context()["open"], false);
         assert!(session.pose_node(2, Transform::default()).is_err());
+    }
+
+    /// The man with a face that has shapes, and a lamp in his hand.
+    fn faced(root: &Path) -> (ProjectSession, u32, u32) {
+        let (mut session, ids) = session(root);
+        let shapes = json!({"version": 1, "shapes": [
+            {"name": "Smile", "weight": 0.25, "vertices": [0], "positions": [[0.0, 0.5, 0.0]]}]});
+        std::fs::write(root.join("Man/face.ashapes"), shapes.to_string()).unwrap();
+        std::fs::write(
+            root.join("Man/face.obj"),
+            "v 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvn 0 0 1\nf 1/1/1 2/1/1 3/1/1\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("Man/white.ppm"), "P3\n1 1\n255\n255 255 255\n").unwrap();
+        let manifest = json!({"mesh": "Man/face.obj", "texture": "Man/white.ppm",
+            "tint": [1.0, 1.0, 1.0, 1.0], "shapes": "Man/face.ashapes"});
+        std::fs::write(root.join("Man/face.json"), manifest.to_string()).unwrap();
+        let mut project = session.project.clone();
+        let mut nodes = project.scene.nodes.iter_mut();
+        let face = ids["Magazine"];
+        nodes.find(|node| node.id == face).unwrap().asset = Some("Man/face.json".into());
+        project.empty_nodes.remove(&face);
+        let manifest: axiom_assets::Manifest = serde_json::from_value(manifest).unwrap();
+        let settings = axiom_assets::MaterialSettings::from_manifest(&manifest);
+        project
+            .visual
+            .materials
+            .insert("Man/face.json".into(), settings);
+        let lamp = ids["Bolt"];
+        let light = axiom_project::LightSettings::new(axiom_project::LightKind::Point);
+        project.lights.components.insert(lamp, light);
+        session.project = project;
+        (session, face, lamp)
+    }
+
+    #[test]
+    fn shapes_of_an_object_are_set() {
+        let temp = Temp::new("shapes");
+        let (mut session, face, lamp) = faced(&temp.0);
+        assert!(
+            session.mesh_components(face).2,
+            "it has the renderer of skins"
+        );
+        let of = |session: &ProjectSession| {
+            let context =
+                crate::project_commands::mesh_component(session, face, "skinned_mesh_renderer");
+            context.unwrap()["shapes"].clone()
+        };
+        let known = |weight: f32| json!([{"name": "Smile", "weight": weight, "own": 0.25}]);
+        assert_eq!(of(&session), known(0.25));
+        session.set_mesh_shape(face, "Smile", Some(0.5)).unwrap();
+        assert_eq!(of(&session), known(0.5));
+        for (id, name, weight) in [
+            (face, "Frown", 0.5),
+            (face, "Smile", 50.0),
+            (lamp, "Smile", 0.5),
+            (9999, "Smile", 0.5),
+        ] {
+            assert!(session.set_mesh_shape(id, name, Some(weight)).is_err());
+        }
+        // A game begins with it.
+        let game = session.project.start_game(&temp.0).unwrap();
+        let game = game.game();
+        assert_eq!(game.shapes(face).unwrap()["Smile"], 0.5);
+        assert_eq!(
+            game.look(face)
+                .unwrap()
+                .shapes
+                .as_ref()
+                .unwrap()
+                .known
+                .len(),
+            1
+        );
+        session.undo().unwrap();
+        assert_eq!(of(&session), known(0.25));
+        session.redo().unwrap();
+        session.set_mesh_shape(face, "Smile", None).unwrap();
+        assert!(session.project.meshes.shapes.is_empty());
+    }
+
+    #[test]
+    fn a_clip_gets_keys_of_colours_lamps_and_shapes() {
+        let temp = Temp::new("values");
+        let (mut session, face, lamp) = faced(&temp.0);
+        let path = "Man/anim-0.aanim".to_owned();
+        let smile = ClipValue::Shape("Smile".into());
+        assert!(session
+            .set_animation_value(face, &smile, &[1.0], None)
+            .is_err());
+        session
+            .open_animation(Some((1, Some(path.clone()))))
+            .unwrap();
+        at(&mut session, 0.5);
+        session.select(Some(face)).unwrap();
+        let can = |session: &ProjectSession| -> Vec<Value> {
+            let context = session.animation_context();
+            let can = context["can"].as_array().unwrap().iter();
+            can.map(|own| own["property"].clone()).collect()
+        };
+        let all = [
+            json!("active"),
+            json!("color"),
+            json!("emission"),
+            json!({"shape": "Smile"}),
+        ];
+        assert_eq!(can(&session), all);
+        session
+            .set_animation_value(face, &smile, &[1.0], None)
+            .unwrap();
+        session
+            .set_animation_value(face, &smile, &[0.0], Some(0.0))
+            .unwrap();
+        session
+            .set_animation_value(lamp, &ClipValue::Light, &[8.0], None)
+            .unwrap();
+        session
+            .set_animation_value(1, &ClipValue::Active, &[1.0], None)
+            .unwrap();
+        assert!(!can(&session).contains(&json!({"shape": "Smile"})));
+        at(&mut session, 0.25);
+        let shown = session.animation_values();
+        assert_eq!(shown[&(face, smile.clone())][0], 0.5);
+        assert_eq!(shown[&(lamp, ClipValue::Light)][0], 8.0);
+        let context = session.animation_context();
+        assert_eq!(context["values"][0]["value"], json!([0.5]));
+        assert_eq!(context["values"][0]["name"], "Magazine");
+        assert_eq!(context["values"][0]["keyed"], false);
+        assert_eq!(context["values"][2]["id"], 1);
+        // What is not there, and what does not fit.
+        for (id, property, value) in [
+            (lamp, &smile, vec![1.0]),
+            (face, &ClipValue::Light, vec![1.0]),
+            (face, &ClipValue::Alpha, vec![1.0]),
+            (face, &ClipValue::Color, vec![1.0]),
+            (face, &smile, vec![f32::NAN]),
+        ] {
+            let wrong = session.set_animation_value(id, property, &value, None);
+            assert!(wrong.is_err(), "{property:?}");
+        }
+        assert!(session
+            .remove_animation_value(face, &smile, None, false)
+            .is_err());
+        // All keys of the object at a time are copied, moved and deleted.
+        session
+            .edit_keys(KeyAction::Copy, &[(face, 0.5)], 0.25)
+            .unwrap();
+        let count = |session: &ProjectSession| {
+            let clip = session.clip(&path).unwrap();
+            let of = clip.values.iter().find(|own| own.property == smile);
+            of.map_or(0, |own| own.times.len())
+        };
+        assert_eq!(count(&session), 3);
+        session
+            .edit_keys(KeyAction::Delete, &[(1, 0.75)], 0.0)
+            .unwrap();
+        assert_eq!(count(&session), 2);
+        session.undo().unwrap();
+        assert_eq!(count(&session), 3);
+        session.save_clip(&path).unwrap();
+        let saved = std::fs::read_to_string(temp.0.join(&path)).unwrap();
+        assert!(
+            saved.contains("{\"shape\":\"Smile\"}"),
+            "saved with the clip"
+        );
+        session
+            .remove_animation_value(face, &smile, None, true)
+            .unwrap();
+        assert_eq!(count(&session), 0);
     }
 }

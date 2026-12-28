@@ -294,6 +294,7 @@ impl Project {
                         open.push((manifest.mesh, None));
                         open.push((manifest.texture, None));
                         open.extend(manifest.skin.map(|skin| (skin, None)));
+                        open.extend(manifest.shapes.map(|shapes| (shapes, None)));
                         open.extend(manifest.normal_map.map(|map| (map.texture, None)));
                     }
                 }

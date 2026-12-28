@@ -2,7 +2,9 @@
 //! clip that leaves its movement as it is, and limbs that reach for a place.
 //! Pure functions on [`ModelClip`]; who calls them checks the clip with
 //! [`ModelClip::validate`] and keeps what is to be undone.
-use crate::model::{BoundClip, Channel, ModelClip, Pose, Property, RestBone, Rig};
+use crate::model::{
+    BoundClip, Channel, ModelClip, Pose, Property, RestBone, Rig, Value, ValueChannel,
+};
 use crate::Interpolation;
 use glam::{Mat4, Quat, Vec3};
 
@@ -56,14 +58,107 @@ fn channel<'a>(clip: &'a mut ModelClip, path: &str, first: &Change, time: f32) -
     &mut clip.channels[index]
 }
 
-fn put(channel: &mut Channel, time: f32, value: [f32; 4]) {
-    if let Some(at) = channel.times.iter().position(|key| same(*key, time)) {
-        channel.values[at] = value;
-        return;
+/// A list of keys: of a bone or of a value of an object.
+struct Keys<'a> {
+    path: &'a str,
+    times: &'a mut Vec<f32>,
+    values: &'a mut Vec<[f32; 4]>,
+}
+
+impl Keys<'_> {
+    fn put(&mut self, time: f32, value: [f32; 4]) {
+        if let Some(at) = self.times.iter().position(|key| same(*key, time)) {
+            self.values[at] = value;
+            return;
+        }
+        let at = self.times.partition_point(|key| *key < time);
+        self.times.insert(at, time);
+        self.values.insert(at, value);
     }
-    let at = channel.times.partition_point(|key| *key < time);
-    channel.times.insert(at, time);
-    channel.values.insert(at, value);
+
+    /// Take the chosen keys out.
+    fn take(&mut self, keys: &[Key<'_>]) -> Vec<(f32, [f32; 4])> {
+        let all = self.times.iter().copied().zip(self.values.iter().copied());
+        let chosen = |time: f32| {
+            let mut keys = keys.iter();
+            keys.any(|(path, key)| *path == self.path && same(*key, time))
+        };
+        let (taken, stays): (Vec<_>, Vec<_>) = all.partition(|(time, _)| chosen(*time));
+        if !taken.is_empty() {
+            (*self.times, *self.values) = stays.into_iter().unzip();
+        }
+        taken
+    }
+}
+
+fn keys_of(clip: &mut ModelClip) -> impl Iterator<Item = Keys<'_>> {
+    let bones = clip.channels.iter_mut().map(|own| Keys {
+        path: &own.path,
+        times: &mut own.times,
+        values: &mut own.values,
+    });
+    let values = clip.values.iter_mut().map(|own| Keys {
+        path: &own.path,
+        times: &mut own.times,
+        values: &mut own.values,
+    });
+    bones.chain(values)
+}
+
+fn put(channel: &mut Channel, time: f32, value: [f32; 4]) {
+    let keys = &mut Keys {
+        path: &channel.path,
+        times: &mut channel.times,
+        values: &mut channel.values,
+    };
+    keys.put(time, value);
+}
+
+/// A key of something else of an object: a colour, a lamp, a shape.
+pub fn set_value(clip: &mut ModelClip, path: &str, property: &Value, time: f32, value: [f32; 4]) {
+    let time = time.max(0.0);
+    clip.duration = clip.duration.max(time);
+    let mut values = clip.values.iter();
+    let known = values.position(|own| own.path == path && own.property == *property);
+    let at = known.unwrap_or_else(|| {
+        clip.values.push(ValueChannel {
+            path: path.to_owned(),
+            property: property.clone(),
+            interpolation: Interpolation::default(),
+            times: Vec::new(),
+            values: Vec::new(),
+        });
+        clip.values.len() - 1
+    });
+    let own = &mut clip.values[at];
+    let keys = &mut Keys {
+        path: &own.path,
+        times: &mut own.times,
+        values: &mut own.values,
+    };
+    keys.put(time, value);
+}
+
+/// Take away the key of a value at a time, or all of them. Whether there
+/// was one.
+pub fn delete_value(clip: &mut ModelClip, path: &str, property: &Value, at: Option<f32>) -> bool {
+    let mut gone = false;
+    clip.values.retain_mut(|own| {
+        if own.path != path || own.property != *property {
+            return true;
+        }
+        let Some(at) = at else {
+            gone = true;
+            return false;
+        };
+        if let Some(key) = own.times.iter().position(|time| same(*time, at)) {
+            own.times.remove(key);
+            own.values.remove(key);
+            gone = true;
+        }
+        !own.times.is_empty()
+    });
+    gone
 }
 
 /// A key of the bone `path` at `time`; a clip that ends before gets longer.
@@ -109,78 +204,46 @@ pub fn shift(clip: &mut ModelClip, path: &str, from: &Change, to: &Change) {
 /// A key as people see it: everything a bone does at one time.
 pub type Key<'a> = (&'a str, f32);
 
-fn chosen(keys: &[Key<'_>], channel: &Channel, time: f32) -> bool {
-    let mut keys = keys.iter();
-    keys.any(|(path, key)| *path == channel.path && same(*key, time))
-}
-
 /// Take keys away; a bone without any is not moved by the clip any more.
 /// Returns how many values went.
 pub fn delete_keys(clip: &mut ModelClip, keys: &[Key<'_>]) -> usize {
-    let mut gone = 0;
-    for channel in &mut clip.channels {
-        let stays: Vec<bool> = channel
-            .times
-            .iter()
-            .map(|time| !chosen(keys, channel, *time))
-            .collect();
-        gone += stays.iter().filter(|stays| !**stays).count();
-        let mut each = stays.iter();
-        channel.times.retain(|_| *each.next().unwrap_or(&true));
-        let mut each = stays.iter();
-        channel.values.retain(|_| *each.next().unwrap_or(&true));
-    }
+    let gone = keys_of(clip).map(|mut own| own.take(keys).len()).sum();
     clip.channels.retain(|channel| !channel.times.is_empty());
+    clip.values.retain(|channel| !channel.times.is_empty());
     gone
 }
 
 /// Copy keys `by` seconds on, over what is there.
 pub fn copy_keys(clip: &mut ModelClip, keys: &[Key<'_>], by: f32) -> usize {
-    let mut copied = 0;
-    let mut last = clip.duration;
-    for channel in &mut clip.channels {
-        let taken: Vec<(f32, [f32; 4])> = channel
-            .times
-            .iter()
-            .zip(&channel.values)
-            .filter(|(time, _)| chosen(keys, channel, **time))
-            .map(|(time, value)| ((time + by).max(0.0), *value))
-            .collect();
-        for (time, value) in taken {
-            put(channel, time, value);
-            last = last.max(time);
-            copied += 1;
-        }
-    }
-    clip.duration = last;
-    copied
+    place_keys(clip, keys, by, true)
 }
 
 /// Move keys `by` seconds; they take the place of keys that are there. None
 /// goes before the start: they move less then, together.
 pub fn move_keys(clip: &mut ModelClip, keys: &[Key<'_>], by: f32) -> usize {
     let first = keys.iter().map(|(_, time)| *time).fold(f32::MAX, f32::min);
-    let by = by.max(-first);
-    let mut moved = 0;
+    place_keys(clip, keys, by.max(-first), false)
+}
+
+fn place_keys(clip: &mut ModelClip, keys: &[Key<'_>], by: f32, stay: bool) -> usize {
+    let mut placed = 0;
     let mut last = clip.duration;
-    for channel in &mut clip.channels {
-        let all = channel.times.iter().zip(&channel.values);
-        let (taken, stays): (Vec<_>, Vec<_>) = all
-            .map(|(time, value)| (*time, *value))
-            .partition(|(time, _)| chosen(keys, channel, *time));
-        if taken.is_empty() {
-            continue;
+    for mut own in keys_of(clip) {
+        let taken = own.take(keys);
+        if stay {
+            taken
+                .iter()
+                .for_each(|(time, value)| own.put(*time, *value));
         }
-        (channel.times, channel.values) = stays.into_iter().unzip();
         for (time, value) in taken {
             let time = (time + by).max(0.0);
-            put(channel, time, value);
+            own.put(time, value);
             last = last.max(time);
-            moved += 1;
+            placed += 1;
         }
     }
     clip.duration = last;
-    moved
+    placed
 }
 
 /// Make a clip end at `seconds`; keys after that go, and the pose of the new
@@ -197,6 +260,22 @@ pub fn set_duration(clip: &mut ModelClip, seconds: f32) {
             put(channel, seconds, end);
         }
     }
+    for own in &mut clip.values {
+        let keep = own
+            .times
+            .partition_point(|time| *time <= seconds + SAME_TIME * 0.5);
+        if keep < own.times.len() {
+            let end = own.at(seconds);
+            own.times.truncate(keep);
+            own.values.truncate(keep);
+            let keys = &mut Keys {
+                path: &own.path,
+                times: &mut own.times,
+                values: &mut own.values,
+            };
+            keys.put(seconds, end);
+        }
+    }
     clip.events
         .retain(|event| event.time <= seconds + SAME_TIME * 0.5);
     clip.events
@@ -210,6 +289,7 @@ pub fn key_times(clip: &ModelClip) -> Vec<f32> {
     let channels = clip.channels.iter();
     let mut times: Vec<f32> = channels
         .flat_map(|channel| &channel.times)
+        .chain(clip.values.iter().flat_map(|own| &own.times))
         .copied()
         .collect();
     times.sort_by(f32::total_cmp);
@@ -350,6 +430,7 @@ pub fn bake(rig: &Rig, clip: &BoundClip, rate: f32) -> ModelClip {
         name: clip.name().to_owned(),
         duration,
         looping: clip.clip().looping,
+        values: clip.clip().values.clone(),
         events: clip.clip().events.clone(),
         channels: Vec::new(),
         skeleton: skeleton(rig),
@@ -608,5 +689,40 @@ mod tests {
                 assert!(a.abs_diff_eq(*b, 2e-3), "{time}");
             }
         }
+    }
+
+    #[test]
+    fn values_have_keys_like_bones() {
+        let smile = Value::Shape("Smile".into());
+        let mut clip = ModelClip {
+            version: crate::model::MODEL_CLIP_VERSION,
+            name: "Face".into(),
+            duration: 1.0,
+            ..Default::default()
+        };
+        let one = |value: f32| [value, 0.0, 0.0, 0.0];
+        set_value(&mut clip, "Head", &smile, 0.0, one(0.0));
+        set_value(&mut clip, "Head", &smile, 1.0, one(1.0));
+        set_value(&mut clip, "", &Value::Active, 0.5, one(1.0));
+        set_value(&mut clip, "", &Value::Active, 1.5, one(0.0));
+        assert_eq!((clip.duration, clip.values.len()), (1.5, 2));
+        assert_eq!(key_times(&clip), [0.0, 0.5, 1.0, 1.5]);
+        assert_eq!(clip.values[0].at(0.25)[0], 0.25);
+        // Being on goes from key to key at once.
+        assert_eq!(clip.values[1].at(1.4)[0], 1.0);
+        assert_eq!(copy_keys(&mut clip, &[("Head", 1.0)], -0.5), 1);
+        assert_eq!(clip.values[0].at(0.5)[0], 1.0);
+        assert_eq!(move_keys(&mut clip, &[("Head", 0.5)], 0.25), 1);
+        assert_eq!(clip.values[0].times, [0.0, 0.75, 1.0]);
+        set_duration(&mut clip, 0.375);
+        assert_eq!(clip.values[0].at(0.375)[0], 0.5);
+        assert_eq!(clip.values[1].times, [0.375]);
+        clip.validate().unwrap();
+        assert!(delete_value(&mut clip, "Head", &smile, Some(0.0)));
+        assert!(!delete_value(&mut clip, "Head", &smile, Some(0.2)));
+        assert!(delete_value(&mut clip, "Head", &smile, None));
+        assert!(!clip.values.iter().any(|own| own.property == smile));
+        let text = serde_json::to_string(&clip).unwrap();
+        assert_eq!(serde_json::from_str::<ModelClip>(&text).unwrap(), clip);
     }
 }

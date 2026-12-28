@@ -217,6 +217,7 @@ pub const OBJECT_KEYS: &[&str] = &[
     "layers",
     "freeze_rotation",
     "visible",
+    "emission",
     "shader_values",
     "typing",
     "color",
@@ -726,6 +727,7 @@ impl Host {
             _ if crate::script_ui::UI_KEYS.contains(&key) => {
                 crate::script_ui::get(stage.ui.as_deref(), node, key)
             }
+            "emission" => maybe(look.and_then(|look| look.glow).map(rgb)),
             "color" => rgb(look.and_then(|look| look.color).unwrap_or([1.0; 3])),
             "light_on" | "light_color" | "light_intensity" | "light_range" | "light_angle" => {
                 maybe(look.and_then(|look| look.light).map(|light| match key {
@@ -1217,6 +1219,13 @@ impl Host {
                 self.stage.looks.entry(node).or_default().opacity = Some(alpha);
             }
             _ if crate::script_ui::UI_KEYS.contains(&key) => self.ui_set(node, key, value)?,
+            "emission" => {
+                let glow = match value.is_unit() {
+                    true => None,
+                    false => Some(want_color(key, value)?),
+                };
+                self.stage.looks.entry(node).or_default().glow = glow;
+            }
             "color" => {
                 let color = want_color(key, value)?;
                 self.stage.looks.entry(node).or_default().color = Some(color);

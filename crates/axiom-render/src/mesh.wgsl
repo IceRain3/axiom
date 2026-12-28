@@ -60,6 +60,8 @@ struct VertexOut {
     @location(4) alpha: vec2<f32>,
     // The object's numbers (ctx.shader_values).
     @location(5) values: vec4<f32>,
+    // How the object glows instead of its material, if the last is 1.
+    @location(6) @interpolate(flat) glow: vec4<f32>,
 }
 
 // The numbers scripts gave all shaders: one of 16, or four in a row.
@@ -88,6 +90,7 @@ fn vs_main(
     @location(7) uv: vec2<f32>,
     @location(8) tint: vec4<f32>,
     @location(9) values: vec4<f32>,
+    @location(10) glow: vec4<f32>,
 ) -> VertexOut {
     let model = mat4x4<f32>(a, b, c, d);
     let world = model * vec4<f32>(position, 1.0);
@@ -114,6 +117,7 @@ fn vs_main(
     out.color = vec4<f32>(color.rgb * tint.rgb, flag);
     out.alpha = vec2<f32>(opacity, tint.a);
     out.values = values;
+    out.glow = glow;
     out.uv = uv;
     return out;
 }
@@ -346,7 +350,7 @@ fn shaded(in: VertexOut, hdr: bool) -> vec4<f32> {
     if pbr {
         linear = ambient_pbr_surface(albedo, n, view, metallic, roughness)
                + pbr_direct_surface(albedo, n, light, view, directional, metallic, roughness) * visibility
-               + material.emissive.rgb;
+               + select(material.emissive.rgb, in.glow.rgb, in.glow.a > 0.5);
     } else {
         // Preserve the original untinted directional specular highlight.
         let halfway = safe_normalize(light + view);
@@ -356,6 +360,9 @@ fn shaded(in: VertexOut, hdr: bool) -> vec4<f32> {
         let ambient = vec3<f32>(0.19, 0.23, 0.33);
         linear = albedo * (ambient + diffuse * camera.light_color.rgb * intensity * visibility)
                + vec3<f32>(specular * visibility);
+        if in.glow.a > 0.5 {
+            linear += in.glow.rgb;
+        }
     }
     let near = lamps_near(in.world);
     for (var i = 0u; i < near.y; i += 1u) {

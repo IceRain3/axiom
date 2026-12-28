@@ -23,7 +23,7 @@ pub(crate) const UI_KEYS: [&str; 11] = [
     "ui_anchors",
 ];
 
-fn graphic(ui: &UiComponents, node: u32) -> Option<[f32; 4]> {
+pub(crate) fn graphic(ui: &UiComponents, node: u32) -> Option<[f32; 4]> {
     let image = ui.images.get(&node).map(|image| image.color);
     image
         .or_else(|| ui.raw_images.get(&node).map(|image| image.color))
@@ -162,12 +162,7 @@ impl Host {
             }
             "alpha" => {
                 let alpha = one(0.0, 1.0)?;
-                let ui = self.ui_edit(node);
-                if let Some(group) = ui.canvas_groups.get_mut(&node) {
-                    group.alpha = alpha;
-                } else if let Some(color) = graphic_mut(ui, node) {
-                    color[3] = alpha;
-                }
+                self.stage.fade_ui(node, alpha);
             }
             "picture" => {
                 let path = crate::script_host::file(key, value)?;
@@ -279,6 +274,24 @@ impl Host {
 }
 
 impl crate::stage::Stage {
+    /// How solid an element is, or all of its Canvas Group.
+    pub(crate) fn fade_ui(&mut self, node: u32, alpha: f32) {
+        self.keep_ui(node);
+        let ui = self.ui.get_or_insert_with(Default::default);
+        if let Some(group) = ui.canvas_groups.get_mut(&node) {
+            group.alpha = alpha;
+        } else if let Some(color) = graphic_mut(ui, node) {
+            color[3] = alpha;
+        }
+    }
+
+    pub(crate) fn paint_ui(&mut self, node: u32, to: [f32; 4]) {
+        self.keep_ui(node);
+        if let Some(color) = graphic_mut(self.ui.get_or_insert_with(Default::default), node) {
+            *color = to;
+        }
+    }
+
     /// Keep the interface components an object had at the start.
     pub(crate) fn keep_ui(&mut self, node: u32) {
         if self.changed.contains_key(&(node, Kind::Ui)) {

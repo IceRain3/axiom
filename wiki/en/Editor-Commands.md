@@ -885,6 +885,12 @@ Input: `id` (integer).
 
 Input: `path` (string).
 
+### remove_animation_value
+
+*change* — Take away the key set_animation_value made at a time (the time shown without it); with all true, every key of that value: the clip leaves it alone then. Undoable.
+
+Input: `all` (boolean, optional), `id` (integer), `property` (string / object), `time` (number / null, optional).
+
 ### remove_animator
 
 *change* — Remove an object's Animator (undoable); its model stays in its rest pose.
@@ -1153,6 +1159,12 @@ Input: `duration` (number).
 
 Input: `looping` (boolean / null).
 
+### set_animation_value
+
+*change* — A key of the open clip for something of an object besides its place. property: "active", "color" (red, green, blue, alpha), "emission" (red, green, blue), "light" (brightness), "alpha" (of an interface element or Canvas Group) or {"shape": name}; value: that many numbers, or one number, or true/false. time: seconds, the time shown without it. animation_window lists in can what the selected object has. Undoable.
+
+Input: `id` (integer), `property` (string / object), `time` (number / null, optional), `value` (number / boolean / array).
+
 ### set_animation_view
 
 *change* — Change what the Animation window shows and does; omitted fields stay: time (seconds), playing, recording (moving bones and objects under the Animator, by set_transform or in the Scene view, changes the clip), whole (a change is added to all of the clip instead of making a key), also (paths of other clips of the Animator that get changes of a whole clip too), ik (moving a hand or a foot bends the arm or the leg), rate (frames a second of the time line), all_bones.
@@ -1161,7 +1173,7 @@ Input: `all_bones` (boolean, optional), `also` (array, optional), `ik` (boolean,
 
 ### set_animator
 
-*change* — Replace an object's Animator settings: clips (list of .aanim paths under the project, at most 64), clip (index played on start), play_on_start, looping, speed (-10..10; negative plays backwards), avatar (an .aavatar file or null: how the skeleton stands in rest and which bone is which part of a body; see edit_avatar), controller (an .acontroller file or null: the graph of states that says which clips play; see animator_graph). Clips animate the object's children by name path (Armature/Hips/...). Validated and undoable.
+*change* — Replace an object's Animator settings: clips (list of .aanim paths under the project, at most 64), clip (index played on start), play_on_start, looping, speed (-10..10; negative plays backwards), avatar (an .aavatar file or null: how the skeleton stands in rest and which bone is which part of a body; see edit_avatar), controller (an .acontroller file or null: the graph of states that says which clips play; see animator_graph), root_motion (steps and turns of the clips move the object, through its Character Controller when it has one; false by default). Clips animate the object's children by name path (Armature/Hips/...). Validated and undoable.
 
 Input: `id` (integer), `settings` (object).
 
@@ -1236,6 +1248,12 @@ Input: `id` (integer), `mesh` (string / null).
 *change* — Replace a renderer's settings (undoable). kind mesh_renderer: {enabled, cast_shadows off|on|shadows_only, receive_shadows, in_front (drawn over the world, with the objects under it)}; skinned_mesh_renderer: the same plus quality auto|one_bone|two_bones|four_bones and update_when_offscreen.
 
 Input: `id` (integer), `kind` ("mesh_renderer" / "skinned_mesh_renderer"), `settings` (object).
+
+### set_mesh_shape
+
+*change* — How much of a shape of its mesh (a smile, a blink) an object has: weight, 1 is the whole shape; null: as the model says. The section skinned_mesh_renderer lists shapes [{name, weight, own}]. Undoable.
+
+Input: `id` (integer), `name` (string), `weight` (number / null, optional).
 
 ### set_nav_component
 

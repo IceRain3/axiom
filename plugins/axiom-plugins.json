@@ -35,6 +35,8 @@
       "call:project_session.animation_keys",
       "call:project_session.set_animation_length",
       "call:project_session.set_animation_events",
+      "call:project_session.set_animation_value",
+      "call:project_session.remove_animation_value",
       "call:project_session.set_animation_looping",
       "call:project_session.pin_bone",
       "call:project_session.new_animation",
@@ -523,6 +525,7 @@
     ],
     "skinned_mesh_renderer": [
       "call:project_session.skinned_mesh_renderer",
+      "call:project_session.set_mesh_shape",
       "call:project_session.set_mesh_component",
       "call:project_session.add_mesh_component",
       "call:project_session.remove_mesh_component",

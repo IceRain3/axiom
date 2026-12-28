@@ -1359,6 +1359,21 @@ fn run_phases(engine: &Engine, cell: &Cell, events: &[ScriptCall], running: bool
         });
         host.destroying.append(&mut due);
     }
+    let switches = std::mem::take(&mut lock(cell).stage.switches);
+    for (node, active) in switches {
+        let owed = {
+            let mut host = lock(cell);
+            match host
+                .stage
+                .live(node)
+                .or_else(|| host.stage.index.get(&node).copied())
+            {
+                Some(index) => host.set_active(index, active)?,
+                None => continue,
+            }
+        };
+        crate::script_api::run_owed(engine, cell, owed)?;
+    }
     for phase in PHASES {
         if !running && matches!(phase, Phase::Contacts | Phase::Fixed | Phase::Timers) {
             continue;

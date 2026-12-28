@@ -11,6 +11,7 @@
   },
   "capabilities": [
     "call:project_session.skinned_mesh_renderer",
+    "call:project_session.set_mesh_shape",
     "call:project_session.set_mesh_component",
     "call:project_session.add_mesh_component",
     "call:project_session.remove_mesh_component",

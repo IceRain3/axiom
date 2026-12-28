@@ -87,7 +87,7 @@ pub use physics::{Axis, ColliderExtra};
 pub use script_host::{HostRequest, OneShot, CTX_KEYS, OBJECT_KEYS, REQUEST_KEYS};
 pub use script_net::Access as NetworkAccess;
 use serde::{Deserialize, Serialize};
-pub use stage::{AudioLook, CameraLook, Cursor, DebugLine, LightLook, Look, Pool};
+pub use stage::{AudioLook, CameraLook, Cursor, DebugLine, LightLook, Look, Pool, ShapesLook};
 use stage::{Object, Stage};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
@@ -325,6 +325,8 @@ pub struct RenderObject<'a> {
     /// How opaque it is, and its numbers for custom shaders.
     pub opacity: f32,
     pub values: [f32; 4],
+    /// How it glows instead of the way its material does.
+    pub glow: Option<[f32; 3]>,
     /// Drawn over the world: it or something above it is.
     pub front: bool,
 }
@@ -1779,6 +1781,12 @@ impl Game {
     }
 
     /// Looks scripts changed on an object: colour, light, camera, sound.
+    /// How much of the shapes of its mesh an object has now, where that is
+    /// not what the model says.
+    pub fn shapes(&self, node: u32) -> Option<&BTreeMap<String, f32>> {
+        Some(&self.look(node)?.shapes.as_ref()?.set)
+    }
+
     pub fn look(&self, node: u32) -> Option<&Look> {
         self.stage.looks.get(&node)
     }
@@ -2127,6 +2135,14 @@ impl Game {
                         .is_some_and(|&at| world.contains(objects[at].entity))
                 });
                 stage.refresh_animated();
+                stage.follow_clip_values();
+                if self.behaviors.is_none() {
+                    for (node, active) in std::mem::take(&mut self.stage.switches) {
+                        if let Some(&index) = self.stage.index.get(&node) {
+                            self.stage.set_active(index, active)?;
+                        }
+                    }
+                }
                 self.follow_ways(dt as f32)?;
             }
         }
@@ -3294,6 +3310,7 @@ impl Game {
                     material: look.and_then(|look| look.material.as_deref()),
                     opacity: look.and_then(|look| look.opacity).unwrap_or(1.0),
                     values: look.map_or([0.0; 4], |look| look.values),
+                    glow: look.and_then(|look| look.glow),
                     front: fronts && self.stage.in_front(index),
                 })
             });
@@ -3336,6 +3353,7 @@ impl Game {
                     material: None,
                     opacity: 1.0,
                     values: [0.0; 4],
+                    glow: None,
                     front: false,
                 })
             });

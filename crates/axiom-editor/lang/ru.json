@@ -441,5 +441,15 @@
   "set_ik: the bones of {} were not found: name them in the avatar of the model": "set_ik: кости для {} не найдены: назовите их в аватаре модели",
   "set_ik knows {}, not {}": "set_ik знает {}, а не {}",
   "set_ik needs a position or a target": "set_ik нужны position или target",
-  "set_ik: the object has no Animator": "set_ik: у объекта нет аниматора"
+  "set_ik: the object has no Animator": "set_ik: у объекта нет аниматора",
+  "the mesh of the object has no shape {}": "у меша объекта нет формы {}",
+  "the clip has no such key": "в клипе нет такого ключа",
+  "the value takes {} numbers": "значение состоит из {} чисел",
+  "a key is at 0 to 3600 seconds": "ключ стоит на 0…3600 секундах",
+  "the object has nothing that {} could change: no such component or shape": "у объекта нет того, что меняет {}: нет такого компонента или формы",
+  "the weight of a shape is from -10 to 10": "вес формы от -10 до 10",
+  "the shape {} does not fit its mesh of {} vertices": "форма {} не подходит мешу из {} вершин",
+  "the shapes take {} MiB of at most {}: use fewer of them": "формы занимают {} МиБ, а можно не больше {}: уменьшите их число",
+  "the {} shapes of the mesh take {} MiB on the graphics card of at most {}: use fewer of them or a simpler mesh": "{} форм меша занимают в видеопамяти {} МиБ, а можно не больше {}: уменьшите их число или упростите меш",
+  "Malformed morph targets were skipped.": "Повреждённые формы (morph targets) пропущены."
 }

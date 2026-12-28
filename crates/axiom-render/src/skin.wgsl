@@ -15,8 +15,22 @@ struct Bound {
 struct Job {
     place: u32,
     bones: u32,
+    // Where the shapes of a face it has just now begin, and how many.
+    mixes: u32,
+    shapes: u32,
 }
 @group(0) @binding(3) var<storage, read> jobs: array<Job>;
+// How each vertex goes in each shape, one shape after another.
+struct Delta {
+    position: vec4<f32>,
+    normal: vec4<f32>,
+}
+@group(0) @binding(4) var<storage, read> deltas: array<Delta>;
+struct Mix {
+    shape: u32,
+    weight: f32,
+}
+@group(0) @binding(5) var<storage, read> mixes: array<Mix>;
 
 @compute @workgroup_size(64)
 fn cs_skin(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -26,7 +40,13 @@ fn cs_skin(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let job = jobs[id.y];
-    let source = bound[at];
+    var source = bound[at];
+    for (var i = 0u; i < job.shapes; i += 1u) {
+        let mix = mixes[job.mixes + i];
+        let delta = deltas[mix.shape * count + at];
+        source.position += delta.position.xyz * mix.weight;
+        source.normal += delta.normal.xyz * mix.weight;
+    }
     let joints = vec4<u32>(
         source.joints_low & 0xffffu, source.joints_low >> 16u,
         source.joints_high & 0xffffu, source.joints_high >> 16u,

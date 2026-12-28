@@ -4,9 +4,11 @@
 //! node). Units become meters and axes right-handed Y-up, so Mixamo
 //! characters and Mixamo "without skin" animation files import directly.
 use crate::gltf_import::{
-    error, node_paths, reencode_png, skeleton_json, smooth_normals, split_transform, ImportReport,
-    Package, MAX_CLIP_KEYS, MAX_MESH, MAX_OUTPUT, MAX_SKIN_JOINTS,
+    error, node_paths, reencode_png, shape_channel, shape_objects, skeleton_json, smooth_normals,
+    split_transform, unique_name, ImportReport, Package, MAX_CLIP_KEYS, MAX_MESH, MAX_OUTPUT,
+    MAX_SKIN_JOINTS,
 };
+use crate::shapes::{MeshShape, MeshShapes, SHAPES_VERSION};
 use crate::{companions, decode_mesh, import, Manifest, NormalMap, PbrMaterial, MAX_VERTICES};
 use axiom_core::Result;
 use axiom_scene::{Document, Node, Scene, MAX_NODES};
@@ -91,6 +93,22 @@ struct Builder<'a> {
     warnings: BTreeSet<String>,
     triangles: usize,
     output_bytes: usize,
+}
+
+/// The shapes of a mesh with names of their own.
+fn blend_channels(mesh: &ufbx::Mesh) -> Vec<(String, &ufbx::BlendChannel)> {
+    let mut named: Vec<(String, &ufbx::BlendChannel)> = Vec::new();
+    for deformer in mesh.blend_deformers.iter() {
+        for channel in deformer.channels.iter() {
+            let name = channel.element.name.as_ref() as &str;
+            // "Face.Smile": the name of its deformer goes before it.
+            let name = name.rsplit('.').next().unwrap_or(name);
+            let taken = |name: &str| named.iter().any(|(own, _)| own == name);
+            let name = unique_name(name, named.len(), taken);
+            named.push((name, channel));
+        }
+    }
+    named
 }
 
 impl Builder<'_> {
@@ -417,6 +435,7 @@ impl Builder<'_> {
             }
             None => None,
         };
+        let shapes_file = self.shapes(mesh, &sources, bake, index)?;
         let mut obj = String::new();
         for [x, y, z] in &positions {
             writeln!(obj, "v {x} {y} {z}").expect("String write");
@@ -544,6 +563,7 @@ impl Builder<'_> {
             pbr: Some(pbr),
             normal_map,
             skin: skin_file,
+            shapes: shapes_file,
             sides: Default::default(),
             blend: Default::default(),
             cutoff: crate::CUTOFF,
@@ -555,6 +575,61 @@ impl Builder<'_> {
             serde_json::to_vec_pretty(&manifest).map_err(|e| error(e.to_string()))?,
         )?;
         Ok(Some(path))
+    }
+
+    /// The shapes of a mesh for the vertices it is written with.
+    fn shapes(
+        &mut self,
+        mesh: &ufbx::Mesh,
+        sources: &[(u32, usize)],
+        bake: Option<Mat4>,
+        index: usize,
+    ) -> Result<Option<String>> {
+        let bake = bake.unwrap_or(Mat4::IDENTITY);
+        let turn = bake.inverse().transpose();
+        let mut shapes: Vec<MeshShape> = Vec::new();
+        for (name, channel) in blend_channels(mesh) {
+            let Some(target) = &channel.target_shape else {
+                continue;
+            };
+            let offsets = target.offset_vertices.iter().enumerate();
+            let of: HashMap<u32, usize> = offsets.map(|(at, vertex)| (*vertex, at)).collect();
+            let mut shape = MeshShape {
+                name,
+                weight: (channel.weight as f32).clamp(-10.0, 10.0),
+                vertices: Vec::new(),
+                positions: Vec::new(),
+                normals: Vec::new(),
+            };
+            for (place, (vertex, _)) in sources.iter().enumerate() {
+                let Some(by) = of
+                    .get(vertex)
+                    .and_then(|at| target.position_offsets.get(*at))
+                else {
+                    continue;
+                };
+                let by = bake.transform_vector3(vec3(*by));
+                let bent = target.normal_offsets.get(of[vertex]);
+                let bent = bent.map_or(Vec3::ZERO, |bent| turn.transform_vector3(vec3(*bent)));
+                if by.is_finite() && bent.is_finite() {
+                    shape.vertices.push(place as u32);
+                    shape.positions.push(by.to_array());
+                    shape.normals.push(bent.to_array());
+                }
+            }
+            shapes.push(shape);
+        }
+        if shapes.is_empty() {
+            return Ok(None);
+        }
+        let file = format!("shapes-{index}.ashapes");
+        let shapes = MeshShapes {
+            version: SHAPES_VERSION,
+            shapes,
+        };
+        let bytes = serde_json::to_vec(&shapes).map_err(|told| error(told.to_string()))?;
+        self.insert(file.clone(), bytes)?;
+        Ok(Some(file))
     }
 
     fn write_skins(&mut self, paths: &BTreeMap<u32, String>) -> Result<usize> {
@@ -722,6 +797,34 @@ impl Builder<'_> {
                     point(rest.scale),
                 );
             }
+            let mut values = Vec::new();
+            for node in scene.nodes.iter() {
+                let Some(mesh) = &node.mesh else {
+                    continue;
+                };
+                let Some(id) = self.imported.get(&node.element.typed_id) else {
+                    continue;
+                };
+                for (name, channel) in blend_channels(mesh) {
+                    let mut elements = baked.elements.iter();
+                    let id_of = channel.element.element_id;
+                    let element = elements.find(|own| own.element_id == id_of);
+                    let mut props = element.into_iter().flat_map(|own| own.props.iter());
+                    let Some(prop) = props.find(|own| own.name.as_ref() as &str == "DeformPercent")
+                    else {
+                        continue;
+                    };
+                    let times = prop.keys.iter().map(|key| (key.time - start) as f32);
+                    let times: Vec<f32> = times.collect();
+                    let weights = prop.keys.iter().map(|key| key.value.x as f32 / 100.0);
+                    let weights: Vec<f32> = weights.collect();
+                    let objects = shape_objects(&self.document, *id);
+                    let paths: Vec<&String> =
+                        objects.iter().filter_map(|id| paths.get(id)).collect();
+                    shape_channel(&mut values, &paths, &name, false, (&times, &weights));
+                    duration = times.iter().copied().fold(duration, f32::max);
+                }
+            }
             // Exporters give takes generic names (Mixamo: "mixamo.com");
             // then the file name says what the animation is.
             let take = stack.element.name.as_ref() as &str;
@@ -738,7 +841,7 @@ impl Builder<'_> {
             } else {
                 format!("Animation {}", index + 1)
             };
-            if channels.is_empty() {
+            if channels.is_empty() && values.is_empty() {
                 // Nothing moves. Of a character it is a pose to hold, such
                 // as the T-pose; of a thing an empty take of its exporter.
                 // Mixamo adds a nameless empty one to its own.
@@ -784,6 +887,7 @@ impl Builder<'_> {
                 "name": name,
                 "duration": if duration.is_finite() { duration.min(3600.0) } else { 0.0 },
                 "channels": channels,
+                "values": values,
                 "skeleton": skeleton,
             }))
             .map_err(|e| error(e.to_string()))?;
@@ -905,15 +1009,6 @@ pub fn convert(source: &Path) -> Result<Package> {
     for node in scene.root_node.children.iter() {
         builder.node(node, None, 1)?;
     }
-    if scene
-        .meshes
-        .iter()
-        .any(|mesh| !mesh.blend_deformers.is_empty())
-    {
-        builder
-            .warnings
-            .insert("Blend shapes are not imported; meshes use their base shape.".into());
-    }
     let paths = node_paths(&builder.document);
     let skins = builder.write_skins(&paths)?;
     let stem = source
@@ -1002,6 +1097,95 @@ mod tests {
         let last = channel["values"].as_array().unwrap().last().unwrap();
         assert!((last[2].as_f64().unwrap() - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-4);
         assert_eq!(clip["skeleton"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn shapes_come_with_an_fbx() {
+        let text = std::fs::read_to_string(sample("wave.fbx")).unwrap();
+        let objects = "	Geometry: 7000, \"Geometry::Smile\", \"Shape\" {
+		Version: 100
+		Indexes: *1 {
+			a: 2
+		}
+		Vertices: *3 {
+			a: 0,50,0
+		}
+		Normals: *3 {
+			a: 0,0,0
+		}
+	}
+	Deformer: 7100, \"Deformer::Face\", \"BlendShape\" {
+		Version: 100
+	}
+	Deformer: 7200, \"SubDeformer::Face.Smile\", \"BlendShapeChannel\" {
+		Version: 100
+		DeformPercent: 25
+		FullWeights: *1 {
+			a: 100
+		}
+	}
+	AnimationCurveNode: 7300, \"AnimCurveNode::DeformPercent\", \"\" {
+		Properties70:  {
+			P: \"d|DeformPercent\", \"Number\", \"\", \"A\",0
+		}
+	}
+	AnimationCurve: 7400, \"AnimCurve::\", \"\" {
+		Default: 0
+		KeyVer: 4008
+		KeyTime: *2 {
+			a: 0,46186158000
+		}
+		KeyValueFloat: *2 {
+			a: 0,100
+		}
+		KeyAttrFlags: *1 {
+			a: 24836
+		}
+		KeyAttrDataFloat: *4 {
+			a: 0,0,0,0
+		}
+		KeyAttrRefCount: *1 {
+			a: 2
+		}
+	}
+}
+Connections:  {
+	C: \"OO\",7100,1000
+	C: \"OO\",7200,7100
+	C: \"OO\",7000,7200
+	C: \"OO\",7300,6100
+	C: \"OP\",7300,7200, \"DeformPercent\"
+	C: \"OP\",7400,7300, \"d|DeformPercent\"
+";
+        let at = text
+            .find("}\nConnections:  {\n")
+            .or_else(|| text.find("}\n\nConnections:"));
+        let at = at.unwrap();
+        let rest = &text[at..];
+        let after = rest.find("{\n").unwrap() + 2;
+        let text = format!("{}{objects}{}", &text[..at], &rest[after..]);
+        let file = std::env::temp_dir().join(format!("axiom-shapes-{}.fbx", std::process::id()));
+        std::fs::write(&file, text).unwrap();
+        let package = convert(&file);
+        std::fs::remove_file(&file).unwrap();
+        let package = package.unwrap();
+        let manifest: Manifest = serde_json::from_slice(&package.files["material-0.json"]).unwrap();
+        assert!(manifest.skin.is_some());
+        let shapes: MeshShapes =
+            serde_json::from_slice(&package.files[&manifest.shapes.unwrap()]).unwrap();
+        let shape = &shapes.shapes[0];
+        assert_eq!((shape.name.as_str(), shape.weight), ("Smile", 0.25));
+        let mesh = decode_mesh(&package.files["mesh-0.obj"]).unwrap();
+        assert_eq!(shape.vertices.len(), 1);
+        let place = mesh.vertices[shape.vertices[0] as usize].position;
+        assert!((place[0] - 2.0).abs() < 1e-4, "{place:?}");
+        // Half a meter, not fifty.
+        assert!((shape.positions[0][1] - 0.5).abs() < 1e-4, "{shape:?}");
+        let clip = json(&package, "anim-0.aanim");
+        let value = &clip["values"][0];
+        assert_eq!(value["property"], serde_json::json!({"shape": "Smile"}));
+        let last = value["values"].as_array().unwrap().last().unwrap();
+        assert!((last[0].as_f64().unwrap() - 1.0).abs() < 1e-4, "{value}");
     }
 
     #[test]

@@ -124,6 +124,7 @@ impl AnimationWindow {
         rows.push(self.line(context));
         rows.push(self.keys(context));
         rows.extend(events(context));
+        rows.extend(values(context));
         rows.extend(ends(context));
         Ui::column(rows)
     }
@@ -376,6 +377,34 @@ impl AnimationWindow {
                 all.push(json!({"time": time, "name": "event"}));
                 call("set_animation_events", json!({ "events": all }))
             }
+            field if field.starts_with("value_add/") => {
+                let at = field.rsplit('/').next().and_then(|at| at.parse().ok());
+                let own = at.and_then(|at: usize| list(&context, "can").nth(at));
+                let own = own.ok_or_else(|| PluginError::invalid("no such value"))?;
+                call(
+                    "set_animation_value",
+                    json!({"id": own["id"], "property": own["property"], "value": own["value"]}),
+                )
+            }
+            field if field.starts_with("value/") => {
+                let mut parts = field.split('/').skip(1);
+                let at = parts.next().and_then(|at| at.parse::<usize>().ok());
+                let own = at.and_then(|at| list(&context, "values").nth(at));
+                let own = own.ok_or_else(|| PluginError::invalid("no such value"))?;
+                let mut input = json!({"id": own["id"], "property": own["property"]});
+                match parts.next().unwrap_or_default() {
+                    "set" => {
+                        input["value"] = event.value.clone();
+                        call("set_animation_value", input)
+                    }
+                    "key" => call("remove_animation_value", input),
+                    "remove" => {
+                        input["all"] = json!(true);
+                        call("remove_animation_value", input)
+                    }
+                    other => Err(PluginError::invalid(format!("unknown action {other}"))),
+                }
+            }
             field if field.starts_with("event/") => {
                 let mut parts = field.split('/').skip(1);
                 let at = parts.next().and_then(|at| at.parse::<usize>().ok());
@@ -517,6 +546,77 @@ fn events(context: &Value) -> Vec<Ui> {
     rows
 }
 
+/// A value of an object in words.
+fn property(value: &Value) -> String {
+    if let Some(shape) = value["shape"].as_str() {
+        return format!("Форма {shape}");
+    }
+    match value.as_str().unwrap_or_default() {
+        "active" => "Включён",
+        "color" => "Цвет",
+        "emission" => "Свечение",
+        "light" => "Яркость лампы",
+        "alpha" => "Прозрачность интерфейса",
+        other => other,
+    }
+    .to_owned()
+}
+
+/// What the clip changes besides places: colours, lamps, shapes.
+fn values(context: &Value) -> Vec<Ui> {
+    if on(context, "foreign") {
+        return Vec::new();
+    }
+    let can = list(context, "can").enumerate();
+    let can: Vec<MenuItem> = can
+        .map(|(at, own)| {
+            let label = property(&own["property"]);
+            MenuItem::new(&label, &format!("value_add/{at}"), false)
+        })
+        .collect();
+    let mut rows = Vec::new();
+    if !can.is_empty() {
+        let menu = Ui::menu("Добавить значение", can);
+        rows.push(Ui::row([
+            menu.with_hint("Цвет, свечение, лампа, включённость или форма выбранного объекта"),
+            Ui::label(short(text(context, "selected_name"))),
+        ]));
+    }
+    rows.extend(list(context, "values").enumerate().map(|(at, own)| {
+        let action = |what: &str| format!("value/{at}/{what}");
+        let numbers: Vec<f64> = list(own, "value").filter_map(Value::as_f64).collect();
+        let first = numbers.first().copied().unwrap_or(0.0);
+        let field = match own["property"].as_str() {
+            Some("active") => Ui::checkbox("", first >= 0.5, &action("set")),
+            Some("color") => {
+                let part = |at: usize| numbers.get(at).copied().unwrap_or(1.0) as f32;
+                Ui::color("", [part(0), part(1), part(2), part(3)], &action("set"))
+            }
+            Some("emission") => Ui::vector(numbers, 0.05, &action("set")),
+            _ => Ui::number("", first, 0.01, &action("set")),
+        };
+        let name = format!(
+            "{} — {}",
+            short(text(own, "name")),
+            property(&own["property"])
+        );
+        let known = !own["id"].is_null();
+        Ui::property(
+            name,
+            [Ui::row([
+                field.disabled(!known),
+                Ui::button("Убрать ключ", &action("key"))
+                    .disabled(!known || !on(own, "keyed"))
+                    .with_hint("Убрать ключ на этом кадре"),
+                Ui::button("×", &action("remove"))
+                    .disabled(!known)
+                    .with_hint("Клип больше не меняет это"),
+            ])],
+        )
+    }));
+    rows
+}
+
 /// What to know before the clip is changed.
 fn notes(context: &Value) -> Vec<Ui> {
     let mut rows = Vec::new();
@@ -638,6 +738,10 @@ mod tests {
             "events": [{"time": 0.4, "name": "step", "value": "left"}, {"time": 1.0, "name": "hit"}],
             "rate": 30.0, "playing": false, "recording": false, "whole": false, "ik": true,
             "all_bones": false, "also": [], "changed": false, "imported": true, "foreign": false,
+            "values": [
+                {"id": 7, "name": "Кисть", "property": "color", "value": [1, 0, 0, 1], "keyed": true, "keys": 2},
+                {"id": null, "name": "Gone", "property": {"shape": "Blink"}, "value": [0.5], "keyed": false, "keys": 1}],
+            "can": [{"id": 9, "property": {"shape": "Smile"}, "value": [0.0]}, {"id": 9, "property": "active", "value": [1.0]}],
             "moved": 65, "times": [0.0, 0.5, 1.0, 2.0],
             "rows": [{"id": 7, "name": "Кисть", "times": [0.0, 1.0]}],
             "ends": [{"id": 7, "name": "Кисть", "held": null},
@@ -662,6 +766,9 @@ mod tests {
             "Кисть",
             "Закрепить за «Цевьё»",
             "держится за «Пол»",
+            "Форма Smile",
+            "Кисть — Цвет",
+            "Gone — Форма Blink",
             "hold_all",
         ] {
             assert!(ui.contains(part), "{part}");
@@ -798,6 +905,31 @@ mod tests {
         ] {
             sends(action, value, "set_animation_events", events(wanted));
         }
+        // Colours, lamps and shapes.
+        sends(
+            "value_add/0",
+            Value::Null,
+            "set_animation_value",
+            json!({"id": 9, "property": {"shape": "Smile"}, "value": [0.0]}),
+        );
+        sends(
+            "value/0/set",
+            json!([0.0, 1.0, 0.0, 1.0]),
+            "set_animation_value",
+            json!({"id": 7, "property": "color", "value": [0.0, 1.0, 0.0, 1.0]}),
+        );
+        sends(
+            "value/0/key",
+            Value::Null,
+            "remove_animation_value",
+            json!({"id": 7, "property": "color"}),
+        );
+        sends(
+            "value/0/remove",
+            Value::Null,
+            "remove_animation_value",
+            json!({"id": 7, "property": "color", "all": true}),
+        );
         // Keys are picked, moved, copied and deleted.
         assert!(send("keys:select", json!([["7", 1.0], ["4", 2.0]]))
             .unwrap()
@@ -822,6 +954,8 @@ mod tests {
         let sent = send("keys:delete", Value::Null).unwrap().unwrap();
         assert_eq!(sent.1, events(json!([step])));
         assert!(send("event/7/remove", Value::Null).is_err());
+        assert!(send("value/7/set", json!(1)).is_err());
+        assert!(send("value_add/5", Value::Null).is_err());
         assert!(send("event/0/name", json!(" ")).is_err());
         for (action, value) in [
             ("clip", json!("Nobody")),

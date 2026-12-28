@@ -153,6 +153,15 @@ pub struct Instance3d {
     pub color: [f32; 4],
     /// Numbers of the object for custom shaders (`in.values`).
     pub values: [f32; 4],
+    /// How it glows, and 1; zeros: the way its material does.
+    pub glow: [f32; 4],
+}
+
+impl Instance3d {
+    /// See [`Self::glow`].
+    pub fn glowing(glow: Option<[f32; 3]>) -> [f32; 4] {
+        glow.map_or([0.0; 4], |[r, g, b]| [r, g, b, 1.0])
+    }
 }
 
 /// An alpha of an [`Instance3d`] colour with how opaque the instance is,
@@ -239,6 +248,7 @@ impl Frame3d {
                 model: mesh.matrix().to_cols_array_2d(),
                 color: mesh.color,
                 values: [0.0; 4],
+                glow: [0.0; 4],
             });
         }
         Ok(())

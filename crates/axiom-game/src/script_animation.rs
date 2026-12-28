@@ -466,6 +466,42 @@ pub(crate) fn register<T: crate::script_api::Target>(engine: &mut Engine, cell: 
     );
     let shared = cell.clone();
     engine.register_fn(
+        "set_shape",
+        move |target: &mut T, name: ImmutableString, weight: Dynamic| -> Outcome<()> {
+            let mut host = lock(&shared);
+            let node = host.at(target.node()).map(|at| host.node(at))?;
+            let weight = want("set_shape", "a number", &weight, number(&weight))?;
+            if !weight.is_finite() || weight.abs() > 10.0 {
+                return fail("set_shape: how much is from -10 to 10, 1 is the whole shape");
+            }
+            let look = host.stage.looks.entry(node).or_default();
+            // What another model has is known once it is drawn.
+            let other = look.model.is_some();
+            let shapes = look.shapes.get_or_insert_with(Default::default);
+            if shapes.put(&name, weight) {
+                return Ok(());
+            }
+            if other {
+                shapes.set.insert(name.to_string(), weight);
+                return Ok(());
+            }
+            fail(format!("set_shape: {}", shapes.missing(&name)))
+        },
+    );
+    let shared = cell.clone();
+    engine.register_fn(
+        "shape",
+        move |target: &mut T, name: ImmutableString| -> Outcome<Dynamic> {
+            let host = lock(&shared);
+            let node = host.at(target.node()).map(|at| host.node(at))?;
+            let look = host.stage.looks.get(&node);
+            let shapes = look.and_then(|look| look.shapes.as_ref());
+            let set = shapes.and_then(|own| own.get(&name).or(own.set.get(&*name).copied()));
+            Ok(set.map_or(Dynamic::UNIT, Dynamic::from))
+        },
+    );
+    let shared = cell.clone();
+    engine.register_fn(
         "animation_value",
         move |target: &mut T, name: ImmutableString| -> Outcome<Dynamic> {
             let mut host = lock(&shared);

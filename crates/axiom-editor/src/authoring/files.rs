@@ -41,7 +41,7 @@ pub fn kind(path: &str, dir: bool) -> &'static str {
         "aanim" => "animation",
         "aavatar" => "avatar",
         "acontroller" => "controller",
-        "askin" | "adata" => "data",
+        "askin" | "ashapes" | "adata" => "data",
         "wav" | "ogg" | "mp3" | "flac" => "audio",
         "json" | "toml" | "yaml" | "yml" | "ron" => "data",
         "txt" | "md" => "text",

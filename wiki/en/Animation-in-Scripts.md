@@ -124,6 +124,31 @@ fn on_animation_event(ctx, event) {
 
 An event comes once in each pass of the clip: at a high speed, backwards and when frames were lost too. A clip that is being left for another one tells nothing any more, nor does a layer of weight 0.
 
+## Faces: a smile, a blink, speech
+
+The shapes of a face (blend shapes, shape keys, morph targets) come with an FBX or glTF model. How much of a shape there is, from 0 to 1, is set in three places:
+
+- in the Inspector: **Shapes (faces)** of the Skinned Mesh Renderer;
+- in a clip: keys from the file of the model, or your own from the [[Animation window|Animation-Window]];
+- in a script: `set_shape`.
+
+```rust
+fn update(ctx) {
+    let head = ctx.child("Head");                 // the object with the mesh of the face
+    if head == -1 { return; }
+    let open = if ctx.key_down("T") { 1.0 } else { 0.0 };
+    head.set_shape("MouthOpen", lerp(head.shape("MouthOpen"), open, 0.2));
+}
+```
+
+`shape("Name")` tells how much of a shape there is now, or `()` when the mesh has none of that name. `set_shape` with an unknown name is an error that lists the names there are. While a clip changes a shape, the clip goes before the script. Shapes need no skeleton. Import models from before again: their shapes were left out.
+
+## A clip changes colours, lights and what is on
+
+Besides bones a clip can change of any object under the Animator, and of its own: whether it is on, the colour and the glow of its material, the brightness of its lamp, how solid an element of the interface is, the shapes of a face. Keys are made in the [[Animation window|Animation-Window]], among the values.
+
+Between two clips and in layers values mix as poses do. Being on does not mix: the clip that counts for more than half decides. When no playing clip changes a value any more, it is again what it was before the clip. Scripts of an object a clip switches get `on_disable` and `on_enable` as always.
+
 ## Another model on the same skeleton
 
 `model` puts clothes, armour or another character with the same bones on an object. The new model finds the bones by their names and moves instead of the old one; the clip goes on:

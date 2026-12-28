@@ -32,6 +32,14 @@ The row All keys has the keys of all bones together: moving a key there moves th
 
 **Event on the frame** puts a mark where the time line stands. Below the line every event has its time, name and value, and on the line there is a row of its own, **Events**: marks are picked, moved, copied and deleted like keys. What a script does with them is in [[Animation in Scripts|Animation-in-Scripts]]. Importing the model again keeps the events.
 
+## Colour, light, faces
+
+Select an object under the Animator in the scene (or the Animator's own) and press **Add a value**. The list has what the object has: whether it is on, its colour, its glow, the brightness of its lamp, how solid it is in the interface, the shapes of its face. A key with what the scene has appears on the frame.
+
+Then go to another frame and change the number or the colour in the row of the value: there is another key now. **Remove key** takes the key of this frame away, **×** all of them: the clip does not change this any more. On the time line the keys of values are in the row of their object, and are moved and copied with the keys of bones.
+
+The colour is multiplied with that of the material, its fourth number is how opaque it is. The glow replaces that of the material. The scene shows all of it but the interface: how solid that is shows only in the game.
+
 ## Changing the pose
 
 1. Turn **Record** on. Without it bones under the clip do not move, so that a pose does not get into the scene or the prefab by chance.

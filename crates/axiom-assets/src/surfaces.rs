@@ -276,6 +276,7 @@ impl SurfaceMaterial {
                     flip_y: self.normal_flip_y,
                 }),
                 skin: mesh_asset.material.skin.clone(),
+                shapes: mesh_asset.material.shapes.clone(),
                 sides: self.sides,
                 blend: self.blend,
                 cutoff: self.cutoff,

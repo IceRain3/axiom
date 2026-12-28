@@ -7,6 +7,7 @@ use crate::animator_machine::{Machine, MachineView};
 use axiom_animation::avatar::Avatar;
 use axiom_animation::controller::{Controller, ParameterKind};
 use axiom_animation::ik::{Body, Part, Place, Reach};
+use axiom_animation::model::Value as ClipValue;
 use axiom_animation::model::{
     events_on, BoundClip, Clock, ModelClip, Pose, Property, Rig, RigNode, Wrap,
 };
@@ -537,6 +538,21 @@ impl Track {
         true
     }
 
+    /// The clips it plays, where they are and the share of each.
+    fn parts(&self) -> Vec<(usize, f32, f32)> {
+        let Some(current) = self.current else {
+            return Vec::new();
+        };
+        let fade = self.fade.as_ref();
+        let left = fade.map_or(0.0, |fade| 1.0 - fade.elapsed / fade.seconds);
+        let from = fade.and_then(|fade| fade.from.as_ref());
+        // From a pose that stands still there is nothing to mix with.
+        let left = if from.is_some() { left } else { 0.0 };
+        let mut parts = vec![(current, self.clock.time, 1.0 - left)];
+        parts.extend(from.map(|(clip, clock)| (*clip, clock.time, left)));
+        parts
+    }
+
     /// Another speed of the Animator.
     fn set_speed(&mut self, speed: f32) {
         // On its way back between the ends of a clip it stays on it.
@@ -701,6 +717,8 @@ struct Animator {
     body: Option<Body>,
     /// The pose with that.
     reached: Pose,
+    /// By clip: the node of each of its values.
+    values: Vec<Vec<Option<usize>>>,
 }
 
 impl Animator {
@@ -791,6 +809,76 @@ impl Animator {
             body.reach(&self.rig, &mut pose, reach);
         }
         self.reached = pose;
+    }
+
+    /// The nodes the values of a clip belong to.
+    fn bind_values(rig: &Rig, clip: &BoundClip) -> Vec<Option<usize>> {
+        let values = clip.clip().values.iter();
+        let find = |own: &axiom_animation::model::ValueChannel| match own.path.as_str() {
+            "" => Some(0),
+            path => rig.find_loose(path),
+        };
+        values.map(find).collect()
+    }
+
+    /// What clips say of objects besides their places: the value of each,
+    /// and how much of it counts, 0 to 1.
+    fn values(&self) -> BTreeMap<(usize, ClipValue), ([f32; 4], f32)> {
+        type Values = BTreeMap<(usize, ClipValue), ([f32; 4], f32)>;
+        let mut all = Values::new();
+        if self.values.iter().all(Vec::is_empty) {
+            return all;
+        }
+        // Several clips at once, by their shares.
+        let mixed = |parts: &[(usize, f32, f32)], mask: Option<&[bool]>| {
+            let mut found = Values::new();
+            for &(clip, time, share) in parts.iter().filter(|(.., share)| *share > 0.0) {
+                let channels = self.clips[clip].clip().values.iter();
+                for (channel, node) in channels.zip(&self.values[clip]) {
+                    let Some(node) = node.filter(|node| mask.is_none_or(|mask| mask[*node])) else {
+                        continue;
+                    };
+                    let key = (node, channel.property.clone());
+                    let (sum, whole) = found.entry(key).or_default();
+                    let value = channel.at(time);
+                    sum.iter_mut()
+                        .zip(value)
+                        .for_each(|(sum, v)| *sum += v * share);
+                    *whole += share;
+                }
+            }
+            found.retain(|_, (_, whole)| *whole > 0.0);
+            for (sum, whole) in found.values_mut() {
+                sum.iter_mut().for_each(|value| *value /= *whole);
+            }
+            found
+        };
+        let over = |all: &mut Values, found: Values, amount: f32| {
+            for (key, (value, share)) in found {
+                let share = share * amount;
+                let below = all.entry(key).or_insert((value, 0.0));
+                let whole = share + below.1 * (1.0 - share);
+                if whole > 0.0 {
+                    let own = share / whole;
+                    let mix = below.0.iter_mut().zip(value);
+                    mix.for_each(|(below, value)| *below += (value - *below) * own);
+                    below.1 = whole;
+                }
+            }
+        };
+        match self.machine.as_ref().filter(|_| self.led) {
+            Some(machine) => {
+                for (parts, mask, amount) in machine.parts(&self.clips) {
+                    over(&mut all, mixed(&parts, mask), amount);
+                }
+            }
+            None => over(&mut all, mixed(&self.base.parts(), None), 1.0),
+        }
+        for layer in self.layers.iter().filter(|layer| layer.shown()) {
+            let found = mixed(&layer.track.parts(), Some(&layer.mask));
+            over(&mut all, found, layer.share * layer.settings.weight);
+        }
+        all
     }
 
     /// Look where the goals are now, by the places of the objects.
@@ -1293,7 +1381,12 @@ impl SceneAnimators {
                 reaches: Vec::new(),
                 body: None,
                 reached,
+                values: Vec::new(),
             };
+            let clips = animator.clips.iter();
+            animator.values = clips
+                .map(|clip| Animator::bind_values(&animator.rig, clip))
+                .collect();
             animator.ways = settings
                 .root_motion
                 .then(|| Ways::new(&animator.rig, &animator.clips));
@@ -1422,6 +1515,19 @@ impl SceneAnimators {
 
     pub fn advance(&mut self, seconds: f32) {
         self.advance_where(seconds, |_| true);
+    }
+
+    /// What the clips say of objects now besides their places: the value and
+    /// how much of it counts.
+    pub fn clip_values(&self) -> Vec<(u32, ClipValue, [f32; 4], f32)> {
+        let mut all = Vec::new();
+        for animator in &self.animators {
+            let values = animator.values().into_iter();
+            all.extend(values.map(|((node, property), (value, share))| {
+                (animator.nodes[node], property, value, share)
+            }));
+        }
+        all
     }
 
     /// Where clips took the objects of their Animators since the last time.
@@ -1756,6 +1862,10 @@ impl SceneAnimators {
                     }
                 }
             }
+            let clips = animator.clips.iter();
+            animator.values = clips
+                .map(|clip| Animator::bind_values(&animator.rig, clip))
+                .collect();
             if let Some(ways) = &mut animator.ways {
                 *ways = Ways::new(&animator.rig, &animator.clips);
             }
@@ -1793,6 +1903,8 @@ impl SceneAnimators {
         if let Some(ways) = &mut animator.ways {
             ways.motions.push(RootMotion::of(&animator.rig, &clip));
         }
+        let values = Animator::bind_values(&animator.rig, &clip);
+        animator.values.push(values);
         animator.clips.push(clip.clone());
         animator.settings.clips.push(path.to_owned());
         if let Some(mut machine) = animator.machine.take() {

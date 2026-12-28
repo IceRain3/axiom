@@ -127,6 +127,7 @@ impl Primitive {
                 pbr: None,
                 normal_map: None,
                 skin: None,
+                shapes: None,
                 sides: Default::default(),
                 blend: Default::default(),
                 cutoff: super::CUTOFF,

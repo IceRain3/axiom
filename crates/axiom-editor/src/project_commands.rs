@@ -1134,6 +1134,14 @@ pub fn mesh_component(session: &ProjectSession, id: u32, kind: &str) -> Result<V
                 let file = axiom_assets::resolve_file(session.root(), Path::new(skin_path)).ok()?;
                 axiom_animation::model::ModelSkin::load(&file).ok()
             });
+            let shapes = node.asset.as_deref();
+            let shapes = shapes.map(|path| shapes_of(session.root(), path));
+            let own = project.meshes.shapes.get(&id);
+            let shapes = shapes.into_iter().flatten().map(|(name, weight)| {
+                let set = own.and_then(|own| own.get(&name)).copied();
+                json!({"name": name, "weight": set.unwrap_or(weight), "own": weight})
+            });
+            out["shapes"] = json!(shapes.collect::<Vec<_>>());
             out["bones"] = json!(skin.as_ref().map(|skin| skin.joints.len()));
             out["root_bone"] = json!(skin.as_ref().and_then(|skin| skin.joints.first()));
             out["material"] = json!(project.surfaces.assignments.get(&id));
@@ -1142,6 +1150,19 @@ pub fn mesh_component(session: &ProjectSession, id: u32, kind: &str) -> Result<V
         other => return Err(Error(format!("unknown mesh component {other}"))),
     }
     Ok(out)
+}
+
+/// The shapes of the mesh at `path` with the weights of the model.
+pub(crate) fn shapes_of(root: &Path, path: &str) -> Vec<(String, f32)> {
+    let read = || {
+        let file = axiom_assets::resolve_file(root, Path::new(path)).ok()?;
+        let manifest: Value = serde_json::from_str(&std::fs::read_to_string(file).ok()?).ok()?;
+        let shapes = manifest["shapes"].as_str()?;
+        axiom_assets::shapes::MeshShapes::shared(root, shapes).ok()
+    };
+    let shapes = read();
+    let shapes = shapes.iter().flat_map(|own| &own.shapes);
+    shapes.map(|own| (own.name.clone(), own.weight)).collect()
 }
 
 /// Context of a navigation section: settings or null, selection, the
@@ -1703,6 +1724,88 @@ fn animation_window_commands(context: &mut PluginContext) -> Result<()> {
             }
             let Events { events } = parse(input)?;
             session_mut(services)?.set_animation_events(events)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "set_animation_value",
+        "A key of the open clip for something of an object besides its place. property: \"active\", \"color\" (red, green, blue, alpha), \"emission\" (red, green, blue), \"light\" (brightness), \"alpha\" (of an interface element or Canvas Group) or {\"shape\": name}; value: that many numbers, or one number, or true/false. time: seconds, the time shown without it. animation_window lists in can what the selected object has. Undoable.",
+        json!({"type":"object","properties":{"id":{"type":"integer"},"property":{"type":["string","object"]},"value":{"type":["number","boolean","array"]},"time":{"type":["number","null"]}},"required":["id","property","value"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            #[derive(Deserialize)]
+            #[serde(untagged)]
+            enum Given {
+                Flag(bool),
+                One(f32),
+                All(Vec<f32>),
+            }
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Key {
+                id: u32,
+                property: axiom_animation::model::Value,
+                value: Given,
+                #[serde(default)]
+                time: Option<f32>,
+            }
+            let Key {
+                id,
+                property,
+                value,
+                time,
+            } = parse(input)?;
+            let value = match value {
+                Given::Flag(on) => vec![f32::from(u8::from(on))],
+                Given::One(value) => vec![value],
+                Given::All(values) => values,
+            };
+            session_mut(services)?.set_animation_value(id, &property, &value, time)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "remove_animation_value",
+        "Take away the key set_animation_value made at a time (the time shown without it); with all true, every key of that value: the clip leaves it alone then. Undoable.",
+        json!({"type":"object","properties":{"id":{"type":"integer"},"property":{"type":["string","object"]},"time":{"type":["number","null"]},"all":{"type":"boolean"}},"required":["id","property"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Key {
+                id: u32,
+                property: axiom_animation::model::Value,
+                #[serde(default)]
+                time: Option<f32>,
+                #[serde(default)]
+                all: bool,
+            }
+            let Key {
+                id,
+                property,
+                time,
+                all,
+            } = parse(input)?;
+            session_mut(services)?.remove_animation_value(id, &property, time, all)?;
+            Ok(Value::Null)
+        },
+    )?;
+    context.command(
+        "set_mesh_shape",
+        "How much of a shape of its mesh (a smile, a blink) an object has: weight, 1 is the whole shape; null: as the model says. The section skinned_mesh_renderer lists shapes [{name, weight, own}]. Undoable.",
+        json!({"type":"object","properties":{"id":{"type":"integer"},"name":{"type":"string"},"weight":{"type":["number","null"]}},"required":["id","name"],"additionalProperties":false}),
+        json!({"type":"null"}),
+        |services, input| {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Shape {
+                id: u32,
+                name: String,
+                #[serde(default)]
+                weight: Option<f32>,
+            }
+            let Shape { id, name, weight } = parse(input)?;
+            session_mut(services)?.set_mesh_shape(id, &name, weight)?;
             Ok(Value::Null)
         },
     )?;

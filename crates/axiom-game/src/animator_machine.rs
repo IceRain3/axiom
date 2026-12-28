@@ -54,6 +54,9 @@ pub(crate) struct Machine {
     looping: bool,
 }
 
+/// Clips with their times and shares, the bones they are for, a weight.
+type Parts<'a> = (Vec<(usize, f32, f32)>, Option<&'a [bool]>, f32);
+
 /// What a layer of a graph does now.
 pub(crate) struct Now<'a> {
     pub state: &'a str,
@@ -652,6 +655,37 @@ impl Machine {
             run.pose.copy_from(&run.left);
             left
         }
+    }
+
+    /// The clips each layer plays: where they are and the share of each, the
+    /// bones of the layer, and how much of it counts.
+    pub fn parts(&self, clips: &Clips) -> Vec<Parts<'_>> {
+        let runs = self.runs.iter().enumerate();
+        runs.filter_map(|(at, run)| {
+            let playing = run.playing.as_ref()?;
+            let fade = run.fade.as_ref();
+            let from = fade.and_then(|fade| fade.from.as_ref());
+            let left = match (fade, from) {
+                (Some(fade), Some(_)) => 1.0 - fade.elapsed / fade.seconds,
+                _ => 0.0,
+            };
+            let mut parts = Vec::new();
+            let both = [(Some(playing), 1.0 - left), (from, left)];
+            for (playing, share) in both {
+                let Some(playing) = playing else {
+                    continue;
+                };
+                let own = self.clips[at][playing.state].iter().zip(&playing.shares);
+                parts.extend(own.filter_map(|(clip, part)| {
+                    let clip = (*clip)?;
+                    let time = clips[clip].duration() * playing.clock.time;
+                    Some((clip, time, part * share))
+                }));
+            }
+            let mask = (at > 0).then_some(run.mask.as_slice());
+            Some((parts, mask, run.weight))
+        })
+        .collect()
     }
 
     /// Whether a clip that plays has keys for a node of the rig.

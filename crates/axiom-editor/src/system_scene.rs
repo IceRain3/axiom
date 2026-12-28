@@ -5,6 +5,7 @@ use crate::i18n::t;
 use crate::shell::{LogLevel, ProjectSession, PROJECT_REVISION, PROJECT_ROLE};
 use crate::uploads::{Look, Uploads};
 use crate::viewport::{project, Bounds, Ray};
+use axiom_animation::model::Value as ClipValue;
 use axiom_assets::cache::AssetCache;
 use axiom_assets::AssetStore;
 use axiom_core::{Error, Plugin, PluginContext, Provider, Requirement, Result};
@@ -1021,7 +1022,7 @@ impl Viewport {
                 continue;
             };
             let asset = self.assets.asset(root, path)?;
-            if asset.material.skin.is_none() || project.empty_nodes.contains(&node.id) {
+            if !asset.material.deforms() || project.empty_nodes.contains(&node.id) {
                 continue;
             }
             // The same mesh on the same bones stays as it is.
@@ -1222,7 +1223,33 @@ impl Viewport {
                 Some(animated_worlds(&scene, |id| pose.get(&id).copied()))
             })
             .unwrap_or_default();
-        let inactive = project.inactive_objects();
+        let mut inactive = project.inactive_objects();
+        // What clips on show make of objects besides their places.
+        let values = match &self.edit_animation {
+            Some(edit) => {
+                let values = edit.animators.clip_values().into_iter();
+                values
+                    .map(|(id, property, value, _)| ((id, property), value))
+                    .collect()
+            }
+            None => session.animation_values(),
+        };
+        let shown = |id: u32, value: ClipValue| values.get(&(id, value)).copied();
+        if values.keys().any(|(_, value)| *value == ClipValue::Active) {
+            let off = |id: u32| match shown(id, ClipValue::Active) {
+                Some(on) => on[0] < 0.5,
+                None => project.inactive.contains(&id),
+            };
+            let parents: BTreeMap<u32, Option<u32>> = scene
+                .iter()
+                .map(|(node, _)| (node.id, node.parent))
+                .collect();
+            let up = |id: &u32| parents.get(id).copied().flatten();
+            let ids = parents.keys().copied();
+            inactive = ids
+                .filter(|id| std::iter::successors(Some(*id), up).any(off))
+                .collect();
+        }
         // Constraints move their objects (and children) in Edit mode too.
         let constrained = constrained_worlds(project, &scene, &animated);
         // Objects drawn over the world, with those under them.
@@ -1287,7 +1314,11 @@ impl Viewport {
             }
             let light = project.lights.components.get(&node.id);
             if let Some(light) = light {
-                self.lights.push((node.id, *matrix, *light));
+                let mut light = *light;
+                if let Some(value) = shown(node.id, ClipValue::Light) {
+                    light.intensity = value[0].clamp(0.0, 128.0);
+                }
+                self.lights.push((node.id, *matrix, light));
             }
             let camera = project.cameras.components.contains_key(&node.id);
             if camera {
@@ -1351,6 +1382,12 @@ impl Viewport {
             let mut color = color;
             color[3] =
                 axiom_render::scene3d::shadow_alpha(draw.cast, draw.receive, draw.shadows_only);
+            if let Some(value) = shown(node.id, ClipValue::Color) {
+                (0..3).for_each(|i| color[i] *= value[i].max(0.0));
+                color[3] = axiom_render::scene3d::faded(color[3], value[3]);
+            }
+            let glow = shown(node.id, ClipValue::Emission);
+            let glow = glow.map(|[r, g, b, _]| [r, g, b].map(|part| part.max(0.0)));
             if fronts.contains(&node.id) {
                 color[3] += axiom_render::scene3d::IN_FRONT;
             }
@@ -1362,6 +1399,7 @@ impl Viewport {
                     model,
                     color,
                     values: [0.0; 4],
+                    glow: Instance3d::glowing(glow),
                 },
             );
         }
@@ -1369,6 +1407,14 @@ impl Viewport {
         let mut character = axiom_game::skinning::Character::default();
         for slot in self.skins.values_mut() {
             let world = |id: u32| worlds.get(&id).copied();
+            let node = slot.mesh.node;
+            let own = project.meshes.shapes.get(&node);
+            let mut set = own.cloned().unwrap_or_default();
+            set.extend(values.iter().filter_map(|((id, value), to)| match value {
+                ClipValue::Shape(name) if *id == node => Some((name.clone(), to[0])),
+                _ => None,
+            }));
+            slot.mesh.set_shapes(Some(&set));
             slot.mesh
                 .show_of(&mut character, &mut self.renderer, slot.handle, world)?;
         }
@@ -2015,6 +2061,7 @@ impl Viewport {
                     model,
                     color,
                     values,
+                    glow: Instance3d::glowing(object.glow),
                 };
                 self.batches.push(handle, object.node, instance);
             }
@@ -2043,6 +2090,7 @@ impl Viewport {
             let mut character = axiom_game::skinning::Character::default();
             for slot in self.skins.values_mut() {
                 let world = |id: u32| game.node_world(id);
+                slot.mesh.set_shapes(game.shapes(slot.mesh.node));
                 slot.mesh
                     .show_of(&mut character, &mut self.renderer, slot.handle, world)?;
             }
@@ -5373,6 +5421,7 @@ mod tests {
             model: Mat4::from_scale(Vec3::new(20.0, 20.0, 0.1)).to_cols_array_2d(),
             color: [0.3, 0.3, 0.3, 1.0],
             values: [0.0; 4],
+            glow: [0.0; 4],
         }];
         let mut red = |z: f32| {
             let lines = [line([-90.0, 0.03, z], [90.0, 0.03, z])];
@@ -5431,6 +5480,7 @@ mod tests {
                     model: Mat4::IDENTITY.to_cols_array_2d(),
                     color: [node as f32, 0.0, 0.0, 1.0],
                     values: [0.0; 4],
+                    glow: [0.0; 4],
                 };
                 batches.push(node % 2, node, instance);
             }

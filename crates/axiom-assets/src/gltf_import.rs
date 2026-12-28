@@ -1,4 +1,5 @@
 //! Bounded host-side static glTF/GLB conversion to native Axiom scene bundles.
+use crate::shapes::{MeshShape, MeshShapes, SHAPES_VERSION};
 use crate::{
     decode_mesh, decode_texture, import, Asset, Blend, Manifest, Mesh, NormalMap, PbrMaterial,
     Sides, Texture, Vertex, MAX_INDICES, MAX_VERTICES,
@@ -401,6 +402,7 @@ impl GltfSource {
                 pbr: Some(pbr),
                 normal_map,
                 skin: None,
+                shapes: None,
                 sides: Default::default(),
                 blend: Default::default(),
                 cutoff: crate::CUTOFF,
@@ -517,10 +519,6 @@ impl Builder<'_> {
                 "glTF node graph exceeds depth limit or repeats a node",
             ));
         }
-        if node.weights().is_some() {
-            self.warnings
-                .insert("Morph targets are not imported; base shapes are used.".into());
-        }
         if node.camera().is_some() {
             self.warnings
                 .insert("Source cameras are not imported.".into());
@@ -560,7 +558,9 @@ impl Builder<'_> {
                 let path = if let Some(path) = self.primitives.get(&key) {
                     path.clone()
                 } else {
-                    let converted = self.primitive(primitive, self.primitives.len(), bake, skin)?;
+                    let named = shape_names(&mesh);
+                    let at = self.primitives.len();
+                    let converted = self.primitive(primitive, at, bake, (skin, &named))?;
                     self.primitives.insert(key, converted.clone());
                     converted
                 };
@@ -597,7 +597,7 @@ impl Builder<'_> {
         primitive: gltf::Primitive<'_>,
         index: usize,
         bake: Option<Mat4>,
-        skin: Option<usize>,
+        (skin, named): (Option<usize>, &[(String, f32)]),
     ) -> Result<Option<String>> {
         use gltf::mesh::Mode;
         let mode = primitive.mode();
@@ -608,10 +608,6 @@ impl Builder<'_> {
             self.warnings
                 .insert("Point and line primitives are not imported.".into());
             return Ok(None);
-        }
-        if primitive.morph_targets().next().is_some() {
-            self.warnings
-                .insert("Morph targets are not imported; base shapes are used.".into());
         }
         for (_, accessor) in primitive.attributes() {
             if accessor.count() > MAX_VERTICES || accessor.sparse().is_some() {
@@ -791,6 +787,7 @@ impl Builder<'_> {
             },
             None => None,
         };
+        let shapes = self.shapes(&primitive, named, positions.len(), &indices, bake);
         // Native OBJ importer flips V; invert here to preserve glTF's UV origin.
         let mut obj = String::new();
         for [x, y, z] in positions {
@@ -879,10 +876,12 @@ impl Builder<'_> {
             }
             _ => None,
         };
+        let shapes_file = self.write_shapes(index, shapes)?;
         let manifest = Manifest {
             mesh,
             texture,
             tint,
+            shapes: shapes_file,
             pbr: Some(pbr_values),
             normal_map,
             skin: skin_file,
@@ -897,6 +896,151 @@ impl Builder<'_> {
             serde_json::to_vec_pretty(&manifest).map_err(|e| error(e.to_string()))?,
         )?;
         Ok(Some(path))
+    }
+}
+
+/// Whether the reader can take the ways of a shape from an accessor; most
+/// exporters write only the vertices that move (sparse).
+fn shape_accessor(accessor: &gltf::Accessor<'_>) -> bool {
+    let within = |view: gltf::buffer::View<'_>, offset: usize, count: usize, size: usize| {
+        let stride = view.stride().unwrap_or(size);
+        let last = count
+            .checked_sub(1)
+            .and_then(|last| last.checked_mul(stride));
+        let end = last.and_then(|last| last.checked_add(offset + size));
+        stride >= size && end.is_some_and(|end| end <= view.length())
+    };
+    let sparse = accessor.sparse().is_none_or(|sparse| {
+        use gltf::accessor::sparse::IndexType;
+        let (indices, values, count) = (sparse.indices(), sparse.values(), sparse.count());
+        let size = match indices.index_type() {
+            IndexType::U8 => 1,
+            IndexType::U16 => 2,
+            IndexType::U32 => 4,
+        };
+        count <= accessor.count()
+            && within(indices.view(), indices.offset(), count, size)
+            && within(values.view(), values.offset(), count, 12)
+    });
+    let base = accessor
+        .view()
+        .is_none_or(|view| within(view, accessor.offset(), accessor.count(), 12));
+    accessor.dimensions() == Dimensions::Vec3
+        && accessor.data_type() == DataType::F32
+        && accessor.count() <= MAX_VERTICES
+        && sparse
+        && base
+}
+
+/// The names of the shapes of a mesh and how much of each it has at first.
+fn shape_names(mesh: &gltf::Mesh<'_>) -> Vec<(String, f32)> {
+    let extras = mesh.extras().as_ref();
+    let extras = extras.and_then(|raw| serde_json::from_str::<serde_json::Value>(raw.get()).ok());
+    let named = extras.as_ref().map(|extras| &extras["targetNames"]);
+    let named = named.and_then(|named| named.as_array()).cloned();
+    let named = named.unwrap_or_default();
+    let count = mesh.primitives().map(|own| own.morph_targets().count());
+    let weights = mesh.weights().unwrap_or_default();
+    let mut names: Vec<(String, f32)> = Vec::new();
+    for at in 0..count.max().unwrap_or(0) {
+        let own = named.get(at).and_then(|name| name.as_str()).unwrap_or("");
+        let weight = weights.get(at).copied().filter(|weight| weight.is_finite());
+        names.push((
+            unique_name(own, at, |name| names.iter().any(|(own, _)| own == name)),
+            weight.unwrap_or(0.0),
+        ));
+    }
+    names
+}
+
+/// A name of a shape nobody has yet.
+pub(crate) fn unique_name(name: &str, at: usize, taken: impl Fn(&str) -> bool) -> String {
+    let base: String = match name.trim() {
+        "" => format!("Shape {}", at + 1),
+        name => name.chars().take(100).collect(),
+    };
+    let more = (2..).map(|copy| format!("{base} ({copy})"));
+    let mut names = std::iter::once(base.clone()).chain(more);
+    names.find(|name| !taken(name)).unwrap_or(base)
+}
+
+impl Builder<'_> {
+    /// The shapes of a primitive, by the vertices the native mesh will have.
+    fn shapes(
+        &mut self,
+        primitive: &gltf::Primitive<'_>,
+        named: &[(String, f32)],
+        count: usize,
+        indices: &[u32],
+        bake: Option<Mat4>,
+    ) -> Vec<MeshShape> {
+        let vectors = |accessor: Option<gltf::Accessor<'_>>| {
+            let whole = accessor.as_ref().is_none_or(|own| own.count() == count);
+            whole && accessor.is_none_or(|own| shape_accessor(&own))
+        };
+        let mut targets = primitive.morph_targets();
+        if !targets.all(|own| vectors(own.positions()) && vectors(own.normals())) {
+            self.warnings
+                .insert("Malformed morph targets were skipped.".into());
+            return Vec::new();
+        }
+        let mut place = vec![u32::MAX; count];
+        let mut next = 0;
+        for vertex in indices {
+            let place = &mut place[*vertex as usize];
+            if *place == u32::MAX {
+                *place = next;
+                next += 1;
+            }
+        }
+        let bake = bake.unwrap_or(Mat4::IDENTITY);
+        let turn = bake.inverse().transpose();
+        let reader = primitive.reader(|buffer| self.buffers.get(buffer.index()).map(Vec::as_slice));
+        let targets = reader.read_morph_targets().zip(named);
+        targets
+            .map(|((positions, normals, _), (name, weight))| {
+                let mut shape = MeshShape {
+                    name: name.clone(),
+                    weight: *weight,
+                    vertices: Vec::new(),
+                    positions: Vec::new(),
+                    normals: Vec::new(),
+                };
+                let positions = positions.map(|own| own.collect::<Vec<_>>());
+                let normals = normals.map(|own| own.collect::<Vec<_>>());
+                for (vertex, place) in place.iter().enumerate() {
+                    let of = |list: &Option<Vec<[f32; 3]>>| {
+                        let value = list.as_ref().and_then(|list| list.get(vertex));
+                        value.map_or(Vec3::ZERO, |value| Vec3::from_array(*value))
+                    };
+                    let (by, bent) = (of(&positions), of(&normals));
+                    let still = by.length_squared() < 1e-14 && bent.length_squared() < 1e-10;
+                    if *place == u32::MAX || still || !by.is_finite() || !bent.is_finite() {
+                        continue;
+                    }
+                    shape.vertices.push(*place);
+                    shape.positions.push(bake.transform_vector3(by).to_array());
+                    if normals.is_some() {
+                        shape.normals.push(turn.transform_vector3(bent).to_array());
+                    }
+                }
+                shape
+            })
+            .collect()
+    }
+
+    fn write_shapes(&mut self, index: usize, shapes: Vec<MeshShape>) -> Result<Option<String>> {
+        if shapes.is_empty() {
+            return Ok(None);
+        }
+        let file = format!("shapes-{index}.ashapes");
+        let shapes = MeshShapes {
+            version: SHAPES_VERSION,
+            shapes,
+        };
+        let bytes = serde_json::to_vec(&shapes).map_err(|told| error(told.to_string()))?;
+        self.insert(file.clone(), bytes)?;
+        Ok(Some(file))
     }
 }
 
@@ -989,6 +1133,51 @@ pub(crate) fn smooth_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<[f3
         .into_iter()
         .map(|normal| normal.try_normalize().unwrap_or(Vec3::Y).to_array())
         .collect()
+}
+
+/// The objects made of one node with a mesh: itself, or its parts.
+pub(crate) fn shape_objects(document: &Document, id: u32) -> Vec<u32> {
+    let own = |node: &&axiom_scene::Node| {
+        node.asset.is_some() && (node.id == id || node.parent == Some(id))
+    };
+    document
+        .nodes
+        .iter()
+        .filter(own)
+        .map(|node| node.id)
+        .collect()
+}
+
+/// Weights of a shape over time as channels of a clip, for each object that
+/// has it.
+pub(crate) fn shape_channel(
+    values: &mut Vec<serde_json::Value>,
+    paths: &[&String],
+    shape: &str,
+    step: bool,
+    (times, weights): (&[f32], &[f32]),
+) {
+    let (mut kept, mut keys) = (Vec::<f32>::new(), Vec::new());
+    for (time, weight) in times.iter().zip(weights) {
+        let time = time.max(0.0);
+        let sound = time.is_finite() && weight.is_finite() && weight.abs() <= 1e3;
+        if sound && kept.last().is_none_or(|last| time > *last) {
+            kept.push(time);
+            keys.push([*weight, 0.0, 0.0, 0.0]);
+        }
+    }
+    if keys.is_empty() {
+        return;
+    }
+    for path in paths {
+        values.push(serde_json::json!({
+            "path": path,
+            "property": {"shape": shape},
+            "interpolation": if step { "step" } else { "linear" },
+            "times": kept,
+            "values": keys,
+        }));
+    }
 }
 
 /// Path of every imported node from the model root ("Armature/Hips").
@@ -1174,6 +1363,7 @@ fn write_animations(
             copy += 1;
         }
         let mut channels = Vec::new();
+        let mut values = Vec::new();
         let mut duration = 0.0f32;
         let mut keys = 0usize;
         for channel in animation.channels() {
@@ -1215,7 +1405,7 @@ fn write_animations(
                 continue;
             };
             let times: Vec<f32> = times.collect();
-            let (property, values): (&str, Vec<[f32; 4]>) = match reader.read_outputs() {
+            let (property, turned): (&str, Vec<[f32; 4]>) = match reader.read_outputs() {
                 Some(ReadOutputs::Translations(values)) => (
                     "translation",
                     values.map(|[x, y, z]| [x, y, z, 0.0]).collect(),
@@ -1224,10 +1414,33 @@ fn write_animations(
                 Some(ReadOutputs::Scales(values)) => {
                     ("scale", values.map(|[x, y, z]| [x, y, z, 0.0]).collect())
                 }
-                Some(ReadOutputs::MorphTargetWeights(_)) => {
-                    builder
-                        .warnings
-                        .insert("Morph target animation is not imported.".into());
+                Some(ReadOutputs::MorphTargetWeights(weights)) => {
+                    let node = channel.target().node();
+                    let names = node.mesh().map(|mesh| shape_names(&mesh));
+                    let names = names.unwrap_or_default();
+                    let cubic = channel.sampler().interpolation() == Interpolation::CubicSpline;
+                    let weights: Vec<f32> = weights.into_f32().collect();
+                    let all = if cubic { names.len() * 3 } else { names.len() };
+                    if names.is_empty() || weights.len() != times.len() * all {
+                        builder
+                            .warnings
+                            .insert("Malformed animation channels were skipped.".into());
+                        continue;
+                    }
+                    let skip = if cubic { names.len() } else { 0 };
+                    let at = |key: usize, shape: usize| weights[key * all + skip + shape];
+                    let keys_of = names.iter().enumerate().map(|(shape, (name, _))| {
+                        let keys = (0..times.len()).map(|key| at(key, shape)).collect();
+                        (name.clone(), keys)
+                    });
+                    let step = channel.sampler().interpolation() == Interpolation::Step;
+                    let objects = shape_objects(&builder.document, builder.imported[&node.index()]);
+                    let paths = objects.iter().filter_map(|id| paths.get(id));
+                    let paths: Vec<&String> = paths.collect();
+                    for (name, keys) in keys_of.collect::<Vec<(String, Vec<f32>)>>() {
+                        shape_channel(&mut values, &paths, &name, step, (&times, &keys));
+                    }
+                    duration = times.iter().copied().fold(duration, f32::max);
                     continue;
                 }
                 None => continue,
@@ -1235,19 +1448,19 @@ fn write_animations(
             let interpolation = channel.sampler().interpolation();
             // Cubic splines store (in-tangent, value, out-tangent) per key;
             // the values are kept and interpolated linearly.
-            let values: Vec<[f32; 4]> = if interpolation == Interpolation::CubicSpline {
-                values.as_chunks::<3>().0.iter().map(|key| key[1]).collect()
+            let turned: Vec<[f32; 4]> = if interpolation == Interpolation::CubicSpline {
+                turned.as_chunks::<3>().0.iter().map(|key| key[1]).collect()
             } else {
-                values
+                turned
             };
-            if values.len() != times.len() {
+            if turned.len() != times.len() {
                 builder
                     .warnings
                     .insert("Malformed animation channels were skipped.".into());
                 continue;
             }
             let (mut kept_times, mut kept_values) = (Vec::new(), Vec::new());
-            for (time, value) in times.into_iter().zip(values) {
+            for (time, value) in times.into_iter().zip(turned) {
                 if !time.is_finite() {
                     continue;
                 }
@@ -1274,7 +1487,7 @@ fn write_animations(
                 "values": kept_values,
             }));
         }
-        if channels.is_empty() {
+        if channels.is_empty() && values.is_empty() {
             builder.warnings.insert(format!(
                 "Animation \"{name}\" has no usable channels and was skipped."
             ));
@@ -1291,6 +1504,7 @@ fn write_animations(
             "name": name,
             "duration": duration,
             "channels": channels,
+            "values": values,
             "skeleton": skeleton,
         }))
         .map_err(|e| error(e.to_string()))?;
@@ -1378,6 +1592,129 @@ pub fn convert(source: &Path) -> Result<Package> {
 mod tests {
     use super::*;
     use crate::AssetStore;
+
+    /// A square whose vertices are named out of order, with two shapes, and a
+    /// clip that brings the first in; the node mirrors it.
+    pub(crate) fn face(folder: &Path) -> PathBuf {
+        let mut bytes: Vec<u8> = Vec::new();
+        let mut views = Vec::new();
+        let mut add = |part: Vec<u8>| {
+            views.push(serde_json::json!({"buffer": 0, "byteOffset": bytes.len(), "byteLength": part.len()}));
+            bytes.extend(part);
+        };
+        let floats = |list: &[f32]| {
+            list.iter()
+                .flat_map(|v| v.to_le_bytes())
+                .collect::<Vec<u8>>()
+        };
+        let square = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0];
+        add(floats(&square));
+        add([2u32, 0, 1, 2, 1, 3]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect());
+        // The first shape lifts vertex 3, the second moves vertex 0 aside.
+        add(floats(&[
+            0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0,
+        ]));
+        add(floats(&[0.25, 0.0, 0.0]));
+        add(floats(&[0.0, 1.0]));
+        add(floats(&[0.0, 0.5, 1.0, 0.5]));
+        add(vec![0; 4]);
+        let vec3 = |view: u32| {
+            serde_json::json!({"bufferView": view, "componentType": 5126, "count": 4, "type": "VEC3",
+                "min": [-1, -1, -1], "max": [1, 1, 1]})
+        };
+        let line = |view: u32, count: u32| {
+            serde_json::json!({"bufferView": view, "componentType": 5126, "count": count, "type": "SCALAR",
+                "min": [0.0], "max": [1.0]})
+        };
+        let uri = format!(
+            "data:application/octet-stream;base64,{}",
+            STANDARD.encode(&bytes)
+        );
+        // As Blender writes it: only the vertices that move.
+        let rare = serde_json::json!({"componentType": 5126, "count": 4, "type": "VEC3",
+            "min": [-1, -1, -1], "max": [1, 1, 1], "sparse": {"count": 1,
+                "indices": {"bufferView": 6, "componentType": 5125}, "values": {"bufferView": 3}}});
+        let document = serde_json::json!({ "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}],
+            "nodes": [{"name": "Face", "mesh": 0, "scale": [-1.0, 1.0, 1.0]}],
+            "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "indices": 1,
+                    "targets": [{"POSITION": 2}, {"POSITION": 3}]}],
+                "weights": [0.0, 0.5], "extras": {"targetNames": ["Smile", "Smile"]}}],
+            "animations": [{"name": "Grin", "samplers": [{"input": 4, "output": 5}],
+                "channels": [{"sampler": 0, "target": {"node": 0, "path": "weights"}}]}],
+            "accessors": [vec3(0), {"bufferView": 1, "componentType": 5125, "count": 6, "type": "SCALAR"},
+                vec3(2), rare, line(4, 2), line(5, 4)],
+            "bufferViews": views,
+            "buffers": [{"byteLength": bytes.len(), "uri": uri}],
+        });
+        let file = folder.join("face.gltf");
+        fs::write(&file, document.to_string()).unwrap();
+        file
+    }
+
+    #[test]
+    fn shapes_and_their_clips_come_with_a_model() {
+        let folder = std::env::temp_dir().join(format!("axiom-shapes-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let mut package = convert(&face(&folder)).unwrap();
+        fs::remove_dir_all(&folder).unwrap();
+        let manifest: Manifest = serde_json::from_slice(&package.files["material-0.json"]).unwrap();
+        assert!(manifest.skin.is_none() && manifest.deforms());
+        let file = manifest.shapes.unwrap();
+        let shapes = |package: &Package| -> MeshShapes {
+            serde_json::from_slice(&package.files[&file]).unwrap()
+        };
+        let mesh = crate::decode_mesh(&package.files[&manifest.mesh]).unwrap();
+        let own = shapes(&package);
+        own.validate(mesh.vertices.len()).unwrap();
+        let names: Vec<_> = own.shapes.iter().map(|own| own.name.as_str()).collect();
+        assert_eq!(names, ["Smile", "Smile (2)"]);
+        assert_eq!((own.shapes[0].weight, own.shapes[1].weight), (0.0, 0.5));
+        // They move the vertices they are of, mirrored as they are.
+        let moved = |package: &Package, at: usize| {
+            let mesh = crate::decode_mesh(&package.files[&manifest.mesh]).unwrap();
+            let shape = &shapes(package).shapes[at];
+            let places = shape
+                .vertices
+                .iter()
+                .map(|at| mesh.vertices[*at as usize].position);
+            (places.collect::<Vec<_>>(), shape.positions.clone())
+        };
+        let lifted = (vec![[-1.0, 1.0, 0.0]], vec![[0.0, 0.5, 0.0]]);
+        assert_eq!(moved(&package, 0), lifted);
+        assert_eq!(
+            moved(&package, 1),
+            (vec![[0.0; 3]], vec![[-0.25, 0.0, 0.0]])
+        );
+        let clip: serde_json::Value =
+            serde_json::from_slice(&package.files["anim-0.aanim"]).unwrap();
+        assert_eq!(
+            clip["values"][0]["property"],
+            serde_json::json!({"shape": "Smile"})
+        );
+        assert_eq!(clip["values"][0]["path"], "Face");
+        assert_eq!(clip["values"][0]["values"][1][0], 1.0);
+        assert_eq!(clip["duration"], 1.0);
+        assert!(!package
+            .report
+            .warnings
+            .iter()
+            .any(|told| told.contains("orph")));
+        // The options of an import reach them too.
+        let options = crate::import_options::ImportOptions {
+            scale: 2.0,
+            normals: crate::import_options::Normals::Computed,
+            ..Default::default()
+        };
+        options.apply(&mut package).unwrap();
+        let (places, ways) = moved(&package, 0);
+        assert!(!places.is_empty() && places.iter().all(|at| *at == [-2.0, 2.0, 0.0]));
+        assert!(ways.iter().all(|way| *way == [0.0, 1.0, 0.0]));
+        // A file that does not fit its mesh is refused.
+        assert!(own.validate(2).is_err());
+    }
 
     const DEMO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/gltf/demo.gltf");
 

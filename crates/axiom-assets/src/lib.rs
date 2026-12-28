@@ -6,6 +6,7 @@ pub mod cache;
 pub mod catalog;
 mod import;
 mod picture;
+pub mod shapes;
 pub mod surfaces;
 pub mod video;
 
@@ -218,6 +219,9 @@ pub struct Manifest {
     /// Skin (`.askin`) deforming this mesh with a model's bones.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skin: Option<String>,
+    /// Shapes (`.ashapes`) it can be given: a smile, a blink.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shapes: Option<String>,
     #[serde(default, skip_serializing_if = "Sides::is_front")]
     pub sides: Sides,
     #[serde(default, skip_serializing_if = "Blend::is_opaque")]
@@ -228,6 +232,13 @@ pub struct Manifest {
     /// Numbers for a shader of the project (`material.values`).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub values: [f32; 4],
+}
+
+impl Manifest {
+    /// Whether every object that shows the mesh has vertices of its own.
+    pub fn deforms(&self) -> bool {
+        self.skin.is_some() || self.shapes.is_some()
+    }
 }
 
 fn is_zero(values: &[f32; 4]) -> bool {
@@ -731,6 +742,7 @@ mod tests {
                 pbr: None,
                 normal_map: None,
                 skin: None,
+                shapes: None,
                 sides: Default::default(),
                 blend: Default::default(),
                 cutoff: CUTOFF,
