@@ -2003,6 +2003,7 @@ impl WidgetRuntime {
     }
 
     /// The same for many: those of fields and dropdowns are looked up once.
+    #[cfg(feature = "render")]
     pub(crate) fn said<'a>(&'a self, components: &'a UiComponents) -> Said<'a> {
         let fields = components.input_fields.values();
         let fields = fields.flat_map(|own| [own.text_component, own.placeholder]);
@@ -2105,15 +2106,16 @@ impl WidgetRuntime {
 }
 
 /// What the texts of an interface say.
+#[cfg(feature = "render")]
 pub(crate) struct Said<'a> {
     special: BTreeMap<u32, String>,
     widgets: &'a WidgetRuntime,
     components: &'a UiComponents,
 }
 
+#[cfg(feature = "render")]
 impl Said<'_> {
     /// Whether a text belongs to a field or a dropdown.
-    #[cfg(feature = "render")]
     pub fn special(&self) -> impl Iterator<Item = u32> + '_ {
         self.special.keys().copied()
     }

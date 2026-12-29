@@ -22,6 +22,7 @@ pub mod i18n;
 pub mod interface_objects;
 #[cfg(feature = "desktop")]
 pub(crate) mod nav_floors;
+#[cfg(feature = "desktop")]
 pub mod object_catalog;
 #[cfg(feature = "desktop")]
 pub(crate) mod object_select;

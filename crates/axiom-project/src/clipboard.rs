@@ -742,6 +742,7 @@ mod tests {
     }
 
     /// Texts of old files look as they did: a size was that of a line.
+    #[cfg(feature = "desktop")]
     #[test]
     fn old_sizes_of_texts_are_changed_with_their_fonts() {
         let root = std::env::temp_dir().join(format!("axiom-sizes-{}", std::process::id()));
@@ -776,6 +777,7 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    #[cfg(feature = "desktop")]
     fn tests_scene() -> crate::Project {
         let node = Node {
             id: 1,

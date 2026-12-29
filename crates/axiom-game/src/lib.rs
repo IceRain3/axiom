@@ -71,6 +71,23 @@ pub mod ui_render;
 mod ui_state;
 #[cfg(feature = "render")]
 pub mod ui_text;
+/// Without fonts texts have no sizes, and old ones keep theirs.
+#[cfg(not(feature = "render"))]
+pub mod ui_text {
+    use crate::ui::{self, UiComponents, UiLayout, UiNode};
+    use std::path::Path;
+
+    pub fn renew(_: &Path, _: &mut UiComponents) {}
+
+    pub fn layout_of(
+        _: &Path,
+        components: &UiComponents,
+        nodes: &[UiNode],
+        screen: [f32; 2],
+    ) -> UiLayout {
+        ui::layout(components, nodes, screen)
+    }
+}
 pub mod ui_widgets;
 #[cfg(feature = "render")]
 pub mod video_render;
@@ -798,6 +815,9 @@ impl GameSetup<'_> {
     pub fn set_ui_files(&mut self, root: &std::path::Path) {
         self.scene_setup.ui_files = Some(ui_text::Book::of(root));
     }
+
+    #[cfg(not(feature = "render"))]
+    pub fn set_ui_files(&mut self, _: &std::path::Path) {}
 
     /// Install the scene's canvases and layout components.
     pub fn set_ui(&mut self, components: ui::UiComponents) -> Result<()> {

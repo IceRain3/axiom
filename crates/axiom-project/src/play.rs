@@ -193,9 +193,14 @@ impl Project {
     /// inactive instances. Hosts (the editor's Play and built games) run
     /// this one.
     pub fn for_play(&self, root: &Path) -> Result<Playable> {
+        // Without fonts (a build with no window) they stay as they are.
         if self.ui.texts.values().any(|text| text.line_sized) {
-            return self.clone().renewed(root).for_play(root);
+            return self.clone().renewed(root).playable(root);
         }
+        self.playable(root)
+    }
+
+    fn playable(&self, root: &Path) -> Result<Playable> {
         let mut playable = match self.lacks_files(root) {
             // The game goes on without them, as it does without prefabs.
             true => {
@@ -484,6 +489,25 @@ mod tests {
     use super::*;
     use axiom_scene::{Document, Node, Scene, Transform};
     use serde_json::json;
+
+    /// Builds with fonts and without them play scenes with texts of old files.
+    #[test]
+    fn texts_of_old_files_are_played() {
+        let scene = Scene::new(Document {
+            version: 1,
+            nodes: vec![node(1, "A", None)],
+        });
+        let root = Path::new(".");
+        let mut project = Project::from_scene(root, &scene.unwrap(), None, None).unwrap();
+        project.empty_nodes.insert(1);
+        project.ui.canvases.insert(1, Default::default());
+        let text = axiom_game::ui_widgets::TextSettings {
+            line_sized: true,
+            ..Default::default()
+        };
+        project.ui.texts.insert(1, text);
+        assert!(project.for_play(root).is_ok());
+    }
 
     fn node(id: u32, name: &str, parent: Option<u32>) -> Node {
         Node {

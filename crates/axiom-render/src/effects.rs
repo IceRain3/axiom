@@ -107,6 +107,7 @@ impl From<&ScreenBatch> for ScreenRun {
 
 #[derive(Debug)]
 pub(crate) struct ScreenBase {
+    #[cfg_attr(not(feature = "gpu"), expect(dead_code))]
     pub id: u64,
     /// The picture, the clip and how many vertices of each draw.
     pub runs: Vec<ScreenRun>,
