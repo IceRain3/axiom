@@ -1,5 +1,6 @@
 //! Shared context action and independent Add Object window content.
 use crate::i18n::t;
+use crate::interface_objects::Element;
 use crate::shell::ProjectSession;
 use axiom_assets::builtin::Primitive;
 use axiom_project::LightKind;
@@ -28,6 +29,9 @@ pub enum ObjectType {
     /// A screen Canvas with its Canvas Scaler and Graphic Raycaster (and an
     /// Event System when the scene has none), like Unity's UI › Canvas.
     Canvas,
+    /// A ready element of the interface, on the canvas it is added to, the
+    /// first one of the scene, or one that comes with it.
+    Interface(Element),
     Mesh(Primitive),
 }
 
@@ -41,6 +45,7 @@ impl ObjectType {
             Self::Particles => "Particle System",
             Self::EventSystem => "EventSystem",
             Self::Canvas => "Canvas",
+            Self::Interface(element) => element.name(),
             Self::Mesh(primitive) => primitive.name(),
         }
     }
@@ -57,11 +62,14 @@ impl ObjectType {
             "particle_system" => Self::Particles,
             "event_system" => Self::EventSystem,
             "canvas" => Self::Canvas,
-            _ => Self::Mesh(
-                Primitive::ALL
-                    .into_iter()
-                    .find(|primitive| primitive.name().eq_ignore_ascii_case(name))?,
-            ),
+            _ => match Element::parse(name) {
+                Some(element) => Self::Interface(element),
+                None => Self::Mesh(
+                    Primitive::ALL
+                        .into_iter()
+                        .find(|primitive| primitive.name().eq_ignore_ascii_case(name))?,
+                ),
+            },
         })
     }
 }

@@ -1599,5 +1599,15 @@
   "Небо сцены": "The scene's sky",
   "Студия": "Studio",
   "Поворот студии": "Studio rotation",
-  "Что видно в блестящих предметах и какой свет идёт со всех сторон. Небо сцены — небо или цвет фона основной камеры; студия — комната с тремя лампами, для показа предметов": "What is seen in shiny things and what light comes from all around. The scene's sky: the sky or the background colour of the main camera; studio: a room with three lamps, for showing things"
+  "Что видно в блестящих предметах и какой свет идёт со всех сторон. Небо сцены — небо или цвет фона основной камеры; студия — комната с тремя лампами, для показа предметов": "What is seen in shiny things and what light comes from all around. The scene's sky: the sky or the background colour of the main camera; studio: a room with three lamps, for showing things",
+  "Надпись": "A caption",
+  "Картинка или цвет": "A picture or a colour",
+  "Кнопка с надписью": "A button with a caption",
+  "Флажок с подписью": "A check box with a caption",
+  "Ползунок с полосой и ручкой": "A slider with its bar and handle",
+  "Полоса прокрутки": "A scroll bar",
+  "Список с прокруткой: кладите строки в Content": "A list that scrolls: put the rows into Content",
+  "Выпадающий список": "A dropdown",
+  "Поле, в которое печатают": "A field to type into",
+  "Подложка во весь холст": "A ground as large as the canvas"
 }

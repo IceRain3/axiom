@@ -32,6 +32,13 @@ fn update(ctx) {
 }
 ```
 
+## Ready elements
+
+**Add Object** › **UI** makes a whole element: a text, an image, a button with its caption, a toggle, a slider, a scrollbar, a scroll view, a dropdown, an input field and a panel. The parts are linked already, and one undo takes all of it back. The element goes into the selected object on a canvas; when another object is selected, to the first canvas of the scene, and when there is none, a canvas comes with it and an Event System.
+
+- The rows of a **scroll view** go into `Content`. Give it a Vertical Layout Group and a Content Size Fitter, and its height is worked out. The bar and the list move each other, and the length of the handle shows how much of the list is seen.
+- Change the looks on the parts: `Background`, `Fill` and `Handle` of a slider, `Background` and `Checkmark` of a toggle.
+
 ## A button
 
 In the button's **On Click** list press **+ Call**, choose an object and a function of its script. Any function with two parameters will do:

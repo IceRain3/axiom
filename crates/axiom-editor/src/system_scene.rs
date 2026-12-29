@@ -5454,7 +5454,7 @@ mod tests {
             };
             renderer.effects_mut().clear();
             painter.draw(&mut renderer, &scene).unwrap();
-            let batches = &renderer.effects_mut().screen;
+            let batches = renderer.effects_mut().screen_layers[0].batches();
             let across = batches[0].vertices.iter().map(|vertex| vertex.position[0]);
             let wide = across.clone().fold(f32::MIN, f32::max) - across.fold(f32::MAX, f32::min);
             let picture = batches.last().unwrap().texture;
@@ -5545,7 +5545,11 @@ mod tests {
                 renderer.effects_mut().clear();
                 painter.draw(&mut renderer, &scene).unwrap();
                 let frame = renderer.effects_mut();
-                let screen = frame.screen.iter().flat_map(|batch| batch.vertices.clone());
+                let screen = frame
+                    .screen_layers
+                    .iter()
+                    .flat_map(|layer| layer.batches())
+                    .flat_map(|batch| batch.vertices);
                 let world = frame
                     .sprites
                     .iter()

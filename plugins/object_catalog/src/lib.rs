@@ -11,7 +11,7 @@ const PANEL: &str = "catalog";
 const GRID: &str = "items";
 
 /// (type for `add_object`, title, icon, hint, category).
-const ITEMS: [(&str, &str, &str, &str, &str); 16] = [
+const ITEMS: [(&str, &str, &str, &str, &str); 26] = [
     (
         "empty",
         "Empty Object",
@@ -73,6 +73,64 @@ const ITEMS: [(&str, &str, &str, &str, &str); 16] = [
         "Canvas",
         "canvas",
         "Холст интерфейса: кнопки, панели",
+        "canvas",
+    ),
+    ("text", "Text", "ui_text", "Надпись", "canvas"),
+    ("image", "Image", "ui_image", "Картинка или цвет", "canvas"),
+    (
+        "button",
+        "Button",
+        "ui_button",
+        "Кнопка с надписью",
+        "canvas",
+    ),
+    (
+        "toggle",
+        "Toggle",
+        "ui_toggle",
+        "Флажок с подписью",
+        "canvas",
+    ),
+    (
+        "slider",
+        "Slider",
+        "ui_slider",
+        "Ползунок с полосой и ручкой",
+        "canvas",
+    ),
+    (
+        "scrollbar",
+        "Scrollbar",
+        "scrollbar",
+        "Полоса прокрутки",
+        "canvas",
+    ),
+    (
+        "scroll_view",
+        "Scroll View",
+        "scroll_rect",
+        "Список с прокруткой: кладите строки в Content",
+        "canvas",
+    ),
+    (
+        "dropdown",
+        "Dropdown",
+        "dropdown",
+        "Выпадающий список",
+        "canvas",
+    ),
+    (
+        "input_field",
+        "Input Field",
+        "input_field",
+        "Поле, в которое печатают",
+        "canvas",
+    ),
+    (
+        "panel",
+        "Panel",
+        "ui_image",
+        "Подложка во весь холст",
         "canvas",
     ),
     (
@@ -312,7 +370,7 @@ mod tests {
     #[test]
     fn categories_and_search_filter_the_tiles() {
         let mut catalog = Catalog::default();
-        assert_eq!(catalog.shown().len(), 16);
+        assert_eq!(catalog.shown().len(), 26);
         catalog
             .invoke("ui_event", event("category/light", Value::Null))
             .unwrap();
@@ -336,7 +394,8 @@ mod tests {
             .invoke("ui_event", event("category/canvas", Value::Null))
             .unwrap();
         let kinds: Vec<_> = catalog.shown().iter().map(|item| item.0).collect();
-        assert_eq!(kinds, ["canvas", "event_system"]);
+        assert_eq!(kinds.first(), Some(&"canvas"));
+        assert!(kinds.len() == 12 && kinds.contains(&"scroll_view"));
         assert!(catalog
             .invoke("ui_event", event("category/nope", Value::Null))
             .is_err());

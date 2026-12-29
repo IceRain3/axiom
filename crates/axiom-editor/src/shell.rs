@@ -2535,6 +2535,9 @@ impl ProjectSession {
             .high_id
             .checked_add(1)
             .ok_or_else(|| Error("node IDs exhausted".into()))?;
+        if let ObjectType::Interface(element) = kind {
+            return self.add_element(element, request.parent);
+        }
         let mut candidate = self.project.clone();
         let mut transform = Transform::default();
         let asset = match kind {
@@ -2597,17 +2600,8 @@ impl ProjectSession {
                     .insert(id, axiom_project::InputModuleSettings::default());
                 None
             }
-            ObjectType::Canvas => {
-                use axiom_project::UiComponentKind;
-                candidate.empty_nodes.insert(id);
-                let _ = UiComponentKind::Canvas;
-                candidate.ui.rect_transforms.insert(id, Default::default());
-                candidate.ui.canvases.insert(id, Default::default());
-                candidate.ui.canvas_scalers.insert(id, Default::default());
-                candidate
-                    .events
-                    .graphic_raycasters
-                    .insert(id, Default::default());
+            ObjectType::Canvas | ObjectType::Interface(_) => {
+                give_canvas(&mut candidate, id);
                 None
             }
             ObjectType::Audio => {
@@ -2649,28 +2643,7 @@ impl ProjectSession {
         });
         match kind {
             // Like Unity: a Canvas brings an Event System when there is none.
-            ObjectType::Canvas if candidate.events.event_system().is_none() => {
-                let system = id
-                    .checked_add(1)
-                    .ok_or_else(|| Error("node IDs exhausted".into()))?;
-                candidate.high_id = system;
-                candidate.empty_nodes.insert(system);
-                candidate
-                    .events
-                    .event_systems
-                    .insert(system, axiom_project::EventSystemSettings::default());
-                candidate
-                    .events
-                    .input_modules
-                    .insert(system, axiom_project::InputModuleSettings::default());
-                candidate.scene.nodes.push(Node {
-                    id: system,
-                    name: "EventSystem".into(),
-                    parent: None,
-                    transform: Transform::default(),
-                    asset: None,
-                });
-            }
+            ObjectType::Canvas => add_event_system(&mut candidate)?,
             // An empty object under a Canvas is a UI object.
             ObjectType::Empty if under_canvas(&candidate, request.parent) => {
                 candidate.ui.rect_transforms.insert(id, Default::default());
@@ -2678,6 +2651,51 @@ impl ProjectSession {
             _ => {}
         }
         // It names no file of the project, so none has to be read.
+        candidate.validated_scene()?;
+        self.publish(candidate, true)?;
+        self.selection = vec![id];
+        self.selected_file = None;
+        Ok(id)
+    }
+
+    /// A ready element of the interface: in the parent when that is on a
+    /// canvas, or on the first canvas, or on a new one. One undo step.
+    fn add_element(
+        &mut self,
+        element: crate::interface_objects::Element,
+        parent: Option<u32>,
+    ) -> Result<u32> {
+        let mut candidate = self.project.clone();
+        let inactive = candidate.inactive_objects();
+        let screen = |id: &u32| {
+            let canvas = candidate.ui.canvases.get(id);
+            canvas.is_some_and(|own| own.render_mode != axiom_game::ui::RenderMode::WorldSpace)
+                && !inactive.contains(id)
+        };
+        let nodes = candidate.scene.nodes.iter().map(|node| node.id);
+        let first = nodes.into_iter().find(screen);
+        let parent = match parent
+            .filter(|_| under_canvas(&candidate, parent))
+            .or(first)
+        {
+            Some(parent) => parent,
+            None => {
+                let id = candidate.high_id.checked_add(1);
+                let id = id.ok_or_else(|| Error("node IDs exhausted".into()))?;
+                candidate.high_id = id;
+                give_canvas(&mut candidate, id);
+                candidate.scene.nodes.push(Node {
+                    id,
+                    name: format!("{} {id}", crate::i18n::t(ObjectType::Canvas.name())),
+                    parent: None,
+                    transform: Transform::default(),
+                    asset: None,
+                });
+                id
+            }
+        };
+        add_event_system(&mut candidate)?;
+        let id = crate::interface_objects::add(&mut candidate, element, parent)?;
         candidate.validated_scene()?;
         self.publish(candidate, true)?;
         self.selection = vec![id];
@@ -3931,6 +3949,38 @@ fn give_camera(project: &mut Project, id: u32) {
 }
 
 /// Whether `parent` is a Canvas or lies under one.
+/// What makes an object a canvas of the screen that takes the pointer.
+fn give_canvas(project: &mut Project, id: u32) {
+    project.empty_nodes.insert(id);
+    project.ui.rect_transforms.insert(id, Default::default());
+    project.ui.canvases.insert(id, Default::default());
+    project.ui.canvas_scalers.insert(id, Default::default());
+    let raycasters = &mut project.events.graphic_raycasters;
+    raycasters.insert(id, Default::default());
+}
+
+/// Like Unity: a Canvas brings an Event System when there is none.
+fn add_event_system(project: &mut Project) -> Result<()> {
+    if project.events.event_system().is_some() {
+        return Ok(());
+    }
+    let id = project.high_id.checked_add(1);
+    let id = id.ok_or_else(|| Error("node IDs exhausted".into()))?;
+    project.high_id = id;
+    project.empty_nodes.insert(id);
+    let events = &mut project.events;
+    events.event_systems.insert(id, Default::default());
+    events.input_modules.insert(id, Default::default());
+    project.scene.nodes.push(Node {
+        id,
+        name: "EventSystem".into(),
+        parent: None,
+        transform: Transform::default(),
+        asset: None,
+    });
+    Ok(())
+}
+
 fn under_canvas(project: &Project, parent: Option<u32>) -> bool {
     let mut current = parent;
     for _ in 0..256 {
@@ -5079,6 +5129,45 @@ mod tests {
             .add_object(request(&session, None), ObjectType::Canvas)
             .unwrap();
         assert_eq!(session.project().events.event_systems.len(), 1);
+        // Ready elements go to the canvas, with one step to take them back.
+        use crate::interface_objects::Element;
+        let count = session.project().scene.nodes.len();
+        let slider = session
+            .add_object(
+                request(&session, None),
+                ObjectType::Interface(Element::Slider),
+            )
+            .unwrap();
+        let nodes = &session.project().scene.nodes;
+        assert_eq!(nodes.len(), count + 6);
+        let own = nodes.iter().find(|node| node.id == slider).unwrap();
+        assert_eq!(own.parent, Some(canvas));
+        assert_eq!(session.selection(), [slider]);
+        session
+            .add_object(
+                request(&session, Some(slider)),
+                ObjectType::Interface(Element::Text),
+            )
+            .unwrap();
+        let nodes = &session.project().scene.nodes;
+        assert_eq!(nodes.last().unwrap().parent, Some(slider));
+        session.undo().unwrap();
+        session.undo().unwrap();
+        assert_eq!(session.project().scene.nodes.len(), count);
+        // Where there is no canvas one comes along, and the Event System.
+        let empty = Temp::new();
+        let mut other = ProjectSession::new(&empty.0).unwrap();
+        other
+            .add_object(
+                request(&other, None),
+                ObjectType::Interface(Element::Button),
+            )
+            .unwrap();
+        assert_eq!(other.project().scene.nodes.len(), 4);
+        assert_eq!(other.project().ui.canvases.len(), 1);
+        assert_eq!(other.project().events.event_systems.len(), 1);
+        other.undo().unwrap();
+        assert!(other.project().scene.nodes.is_empty());
         // Empty objects under a canvas get a Rect Transform; others don't.
         let panel = session
             .add_object(request(&session, Some(canvas)), ObjectType::Empty)

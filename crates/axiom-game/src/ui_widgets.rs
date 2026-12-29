@@ -924,6 +924,9 @@ pub struct WidgetRuntime {
     /// per second) for inertia.
     scroll_drags: BTreeSet<u32>,
     scroll_velocity: BTreeMap<u32, [f32; 2]>,
+    /// What Scroll Rects gave their bars: the value and how long the handle
+    /// is.
+    bars: BTreeMap<u32, [f32; 2]>,
 }
 
 /// Unity's rubber band: how far content moves past its edge when dragged
@@ -1005,6 +1008,7 @@ impl WidgetRuntime {
             calls: self.calls.clone(),
             scroll_drags: self.scroll_drags.clone(),
             scroll_velocity: self.scroll_velocity.clone(),
+            bars: self.bars.clone(),
         }
     }
 
@@ -1021,6 +1025,7 @@ impl WidgetRuntime {
         self.pressed.retain(|id| !gone(*id));
         self.scroll_drags.retain(|id| !gone(*id));
         self.scroll_velocity.retain(|id, _| !gone(*id));
+        self.bars.retain(|id, _| !gone(*id));
         self.open_dropdown = self.open_dropdown.filter(|id| !gone(*id));
         self.focused = self.focused.filter(|id| !gone(*id));
         self.selected = self.selected.filter(|id| !gone(*id));
@@ -1461,7 +1466,7 @@ impl WidgetRuntime {
         }
         if let Some(bar) = components.scrollbars.get(&node) {
             // The handle's centre follows the pointer.
-            let size = bar.size.clamp(0.0, 1.0);
+            let size = self.bar_size(node, bar);
             let t = ((along(bar.direction) - size / 2.0) / (1.0 - size).max(1e-4)).clamp(0.0, 1.0);
             self.set_scrollbar(components, node, t);
         }
@@ -1503,6 +1508,7 @@ impl WidgetRuntime {
             let Some(scroll) = components.scroll_rects.get(&node) else {
                 continue;
             };
+            self.follow_bars(components, layout, scroll, node);
             if self.scroll_drags.contains(&node) {
                 continue;
             }
@@ -1552,6 +1558,64 @@ impl WidgetRuntime {
                 }
             }
         }
+    }
+
+    /// A bar that was moved scrolls the content; otherwise it shows where the
+    /// content is, and its handle how much of it is seen.
+    fn follow_bars(
+        &mut self,
+        components: &UiComponents,
+        layout: &UiLayout,
+        scroll: &ScrollRectSettings,
+        node: u32,
+    ) {
+        let own = [scroll.horizontal_scrollbar, scroll.vertical_scrollbar];
+        if own == [None; 2] {
+            return;
+        }
+        let Some(room) = Self::scroll_room(layout, scroll, node) else {
+            return;
+        };
+        let view = Self::view_size(layout, scroll, node);
+        for (axis, bar) in own.into_iter().enumerate() {
+            let Some(bar) = bar.filter(|bar| components.scrollbars.contains_key(bar)) else {
+                continue;
+            };
+            let offset = self.scrolls.get(&node).copied().unwrap_or([0.0; 2]);
+            let share = match room[axis] > 0.0 {
+                true => offset[axis].abs() / room[axis],
+                false => 0.0,
+            };
+            // The upper end of a vertical one is 1.
+            let shown = if axis == 1 { 1.0 - share } else { share }.clamp(0.0, 1.0);
+            let long = (view[axis] / (view[axis] + room[axis]).max(1e-3)).clamp(0.05, 1.0);
+            let now = self.scrollbars.get(&bar).copied();
+            let given = self.bars.get(&bar).map(|[value, _]| *value);
+            if let (Some(now), Some(given)) = (now, given) {
+                if now != given && now != shown {
+                    let share = if axis == 1 { 1.0 - now } else { now };
+                    let sign = if axis == 1 { 1.0 } else { -1.0 };
+                    let mut to = offset;
+                    to[axis] = sign * share * room[axis];
+                    self.scroll_velocity.remove(&node);
+                    self.scrolls.insert(node, to);
+                    let calls = scroll.on_value_changed.clone();
+                    self.push(node, &calls, WidgetValue::Number(now));
+                    self.bars.insert(bar, [now, long]);
+                    continue;
+                }
+            }
+            if self.bars.get(&bar) != Some(&[shown, long]) || now != Some(shown) {
+                self.scrollbars.insert(bar, shown);
+                self.bars.insert(bar, [shown, long]);
+            }
+        }
+    }
+
+    /// How long the handle of a bar is, of all of it.
+    fn bar_size(&self, node: u32, bar: &ScrollbarSettings) -> f32 {
+        let own = self.bars.get(&node).map_or(bar.size, |[_, size]| *size);
+        own.clamp(0.0, 1.0)
     }
 
     /// How far content can move: (content size − viewport size), ≥ 0.
@@ -1840,7 +1904,7 @@ impl WidgetRuntime {
                 continue;
             };
             let value = self.scrollbars.get(node).copied().unwrap_or(bar.value);
-            let size = bar.size.clamp(0.0, 1.0);
+            let size = self.bar_size(*node, bar);
             let mut start = value * (1.0 - size);
             if bar.direction.reversed() {
                 start = 1.0 - size - start;
@@ -2327,6 +2391,73 @@ mod tests {
         assert_eq!(runtime.scrolls[&40], [0.0, 200.0]);
         let driven = runtime.drive(&ui);
         assert_eq!(driven.rect_transforms[&41].anchored_position, [0.0, 0.0]);
+    }
+
+    #[test]
+    fn a_list_and_its_bar_go_together() {
+        let mut ui = components();
+        let rect = |x: f32, w: f32, h: f32| {
+            serde_json::from_value(json!({"anchor_min": [0.0, 1.0], "anchor_max": [0.0, 1.0], "pivot": [0.0, 1.0], "anchored_position": [x, 0.0], "size_delta": [w, h]})).unwrap()
+        };
+        ui.rect_transforms.insert(40, rect(0.0, 100.0, 100.0));
+        ui.rect_transforms.insert(41, rect(0.0, 100.0, 400.0));
+        ui.rect_transforms.insert(42, rect(100.0, 20.0, 100.0));
+        ui.scrollbars.insert(
+            42,
+            ScrollbarSettings {
+                direction: Direction::BottomToTop,
+                handle_rect: Some(43),
+                ..Default::default()
+            },
+        );
+        ui.scroll_rects.insert(
+            40,
+            ScrollRectSettings {
+                content: Some(41),
+                vertical_scrollbar: Some(42),
+                ..Default::default()
+            },
+        );
+        let one = Some(1);
+        let list = [
+            (1, None),
+            (40, one),
+            (41, Some(40)),
+            (42, one),
+            (43, Some(42)),
+        ];
+        let base = layout(&ui, &nodes(&list), [800.0, 600.0]);
+        let mut runtime = WidgetRuntime::new(&ui);
+        runtime.tick(&ui, &base, 0.02);
+        // The top, and a quarter of it is seen.
+        assert_eq!(runtime.scrollbars[&42], 1.0);
+        assert_eq!(
+            runtime.drive(&ui).rect_transforms[&43].anchor_min,
+            [0.0, 0.75]
+        );
+        // The wheel takes the bar along.
+        let mut wheel = event(EventKind::Scroll, [0.0; 2]);
+        wheel.scroll = -7.5;
+        runtime.event(&ui, &base, 40, &wheel);
+        runtime.tick(&ui, &base, 0.02);
+        assert_eq!(
+            (runtime.scrolls[&40], runtime.scrollbars[&42]),
+            ([0.0, 150.0], 0.5)
+        );
+        // And the bar the list.
+        runtime.event(
+            &ui,
+            &base,
+            42,
+            &event(EventKind::PointerDown, [110.0, 99.0]),
+        );
+        runtime.tick(&ui, &base, 0.02);
+        assert_eq!(runtime.scrolls[&40], [0.0, 300.0]);
+        runtime.tick(&ui, &base, 0.02);
+        assert_eq!(
+            (runtime.scrolls[&40], runtime.scrollbars[&42]),
+            ([0.0, 300.0], 0.0)
+        );
     }
 
     /// Thirty options in a view that has room for some of them.

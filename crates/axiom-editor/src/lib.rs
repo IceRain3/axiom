@@ -19,8 +19,9 @@ pub(crate) mod gizmo;
 #[cfg(feature = "desktop")]
 pub mod i18n;
 #[cfg(feature = "desktop")]
-pub(crate) mod nav_floors;
+pub mod interface_objects;
 #[cfg(feature = "desktop")]
+pub(crate) mod nav_floors;
 pub mod object_catalog;
 #[cfg(feature = "desktop")]
 pub(crate) mod object_select;

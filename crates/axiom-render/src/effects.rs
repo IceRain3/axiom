@@ -139,14 +139,21 @@ impl ScreenLayer {
         (count * 4 <= self.len().max(4096)).then_some(layer)
     }
 
-    /// As it is drawn, for tests.
-    pub fn vertices(&self) -> Vec<ScreenVertex> {
-        let mut out = self.base.vertices.clone();
+    /// As it is drawn, for who wants to look at it.
+    pub fn batches(&self) -> Vec<ScreenBatch> {
+        let mut vertices = self.base.vertices.clone();
         for (from, (_, own)) in &self.patches {
             let from = *from as usize;
-            out[from..from + own.len()].copy_from_slice(own);
+            vertices[from..from + own.len()].copy_from_slice(own);
         }
-        out
+        let mut vertices = vertices.into_iter();
+        let runs = self.base.runs.iter();
+        runs.map(|(texture, clip, count)| ScreenBatch {
+            texture: *texture,
+            clip: *clip,
+            vertices: vertices.by_ref().take(*count as usize).collect(),
+        })
+        .collect()
     }
 }
 

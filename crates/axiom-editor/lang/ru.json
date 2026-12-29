@@ -491,5 +491,10 @@
   "the far plane of a camera is from {} to {}, not {}": "дальняя граница камеры от {} до {}, а не {}",
   "the size of a camera is from {} to {}, not {}": "размер кадра камеры от {} до {}, а не {}",
   "the far plane of a camera ({}) is beyond the near one ({})": "дальняя граница камеры ({}) должна быть дальше ближней ({})",
-  "{} controls cannot be pressed, a text or an unseen picture lies over them: {}; switch its Raycast Target off": "Элементов управления, на которые нельзя нажать: {}. Над ними лежит текст или невидимая картинка: {}. Выключите у неё «Ловит лучи»"
+  "{} controls cannot be pressed, a text or an unseen picture lies over them: {}; switch its Raycast Target off": "Элементов управления, на которые нельзя нажать: {}. Над ними лежит текст или невидимая картинка: {}. Выключите у неё «Ловит лучи»",
+  "Scroll View": "Список с прокруткой",
+  "Panel": "Панель",
+  "New Text": "Новый текст",
+  "Option": "Вариант",
+  "Enter text...": "Введите текст..."
 }
