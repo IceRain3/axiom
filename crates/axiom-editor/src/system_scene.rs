@@ -1922,18 +1922,12 @@ impl Viewport {
             self.particles.apply(request);
         }
         if !self.particles.is_empty() {
-            let emitters = game.node_worlds(self.particles.ids());
-            let fields = game.node_worlds(self.effects.components().objects());
+            let places = game.places();
             let time = (game.world().tick() as f64 * axiom_game::FIXED_DT) as f32;
-            self.particles.set_forces(self.effects.external_forces(
-                |id| fields.iter().find(|(node, _)| *node == id).map(|e| e.1),
-                time,
-            ));
-            self.particles.update(
-                dt as f32,
-                |id| emitters.iter().find(|(node, _)| *node == id).map(|e| e.1),
-                |_| true,
-            );
+            self.particles
+                .set_forces(self.effects.external_forces(|id| places.world(id), time));
+            self.particles
+                .update(dt as f32, |id| places.world(id), |_| true);
         }
         // Trails and Visual Effects follow game time; every one runs.
         self.effects.follow_epoch(game.reset_epoch());

@@ -2333,19 +2333,12 @@ impl DesktopGame {
             crate::effects::frame_step(elapsed)
         };
         if !self.particles.is_empty() {
-            let emitters = game.node_worlds(self.particles.ids());
+            let places = game.places();
             // Force Fields and Wind Zones push the particles.
-            let fields = game.node_worlds(self.effects.components().objects());
             let time = (game.world().tick() as f64 * crate::FIXED_DT) as f32;
-            self.particles.set_forces(self.effects.external_forces(
-                |id| fields.iter().find(|(node, _)| *node == id).map(|e| e.1),
-                time,
-            ));
-            self.particles.update(
-                dt,
-                |id| emitters.iter().find(|(node, _)| *node == id).map(|e| e.1),
-                |_| true,
-            );
+            self.particles
+                .set_forces(self.effects.external_forces(|id| places.world(id), time));
+            self.particles.update(dt, |id| places.world(id), |_| true);
         }
         // Effects: trails and Visual Effects follow game time too.
         self.effects.follow_epoch(game.reset_epoch());
@@ -2450,11 +2443,11 @@ impl DesktopGame {
         // Volumes near the camera change the post-processing.
         let volumes = &self.settings.effects.volumes;
         if !volumes.is_empty() {
-            let worlds = game.node_worlds(volumes.keys().copied());
+            let places = game.places();
             let post = crate::effects::volume_post(
                 self.settings.post,
                 volumes,
-                |id| worlds.iter().find(|(node, _)| *node == id).map(|e| e.1),
+                |id| places.world(id),
                 glam::Vec3::from_array(camera.eye),
             );
             renderer.set_post_settings(post)?;

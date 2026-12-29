@@ -849,8 +849,8 @@ impl Animator {
                 for (channel, node) in channels.zip(&self.values[clip]) {
                     // One that joined later is of the part of the body the
                     // known object above it is of.
-                    let near = node.unwrap_or_else(|| self.above(&channel.path));
-                    if mask.is_some_and(|mask| !mask[near]) {
+                    let near = || node.unwrap_or_else(|| self.above(&channel.path));
+                    if mask.is_some_and(|mask| !mask[near()]) {
                         continue;
                     }
                     let holder = match node {
