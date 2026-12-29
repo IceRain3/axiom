@@ -251,6 +251,9 @@ pub const OBJECT_KEYS: &[&str] = &[
     "light_angle",
     "fov",
     "front_fov",
+    "ortho_size",
+    "near",
+    "far",
     "in_front",
     "sound_group",
     "background",
@@ -814,6 +817,18 @@ impl Host {
                 look.and_then(|look| look.camera?.front_fov)
                     .map(Dynamic::from),
             ),
+            "ortho_size" => maybe(
+                look.and_then(|look| look.camera?.orthographic)
+                    .map(Dynamic::from),
+            ),
+            "near" => maybe(
+                look.and_then(|look| look.camera)
+                    .map(|camera| Dynamic::from(camera.near)),
+            ),
+            "far" => maybe(
+                look.and_then(|look| look.camera)
+                    .map(|camera| Dynamic::from(camera.far)),
+            ),
             "in_front" => maybe(
                 look.map(|look| Dynamic::from(look.front))
                     .or(Some(false.into())),
@@ -1302,7 +1317,7 @@ impl Host {
                     _ => light.spot_angle = want_number(key, value)?.clamp(4.0, 178.0),
                 }
             }
-            "fov" | "front_fov" | "background" => {
+            "fov" | "front_fov" | "background" | "ortho_size" | "near" | "far" => {
                 let Some(camera) = self
                     .stage
                     .looks
@@ -1311,7 +1326,19 @@ impl Host {
                 else {
                     return fail(format!("{key}: the object has no camera"));
                 };
-                if key == "fov" {
+                if key == "ortho_size" {
+                    camera.orthographic = match value.is_unit() {
+                        true => None,
+                        false => Some(want_number(key, value)?.clamp(0.001, 1e5)),
+                    };
+                } else if key == "near" {
+                    // Never beyond the other one.
+                    let most = (camera.far * 0.5).min(1000.0);
+                    camera.near = want_number(key, value)?.clamp(0.001, most.max(0.001));
+                } else if key == "far" {
+                    let least = (camera.near * 2.0).max(0.1);
+                    camera.far = want_number(key, value)?.clamp(least, 1e5);
+                } else if key == "fov" {
                     camera.fov = want_number(key, value)?.clamp(1.0, 179.0);
                 } else if key == "front_fov" {
                     camera.front_fov = if value.is_unit() {

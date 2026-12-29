@@ -676,6 +676,10 @@ impl EventComponents {
     }
 }
 
+/// How a camera sees: its field of view in degrees, and half of the height it
+/// sees when it is orthographic.
+pub type Lens = (f32, Option<f32>);
+
 /// The camera a game view is drawn with.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ViewCamera {
@@ -684,6 +688,8 @@ pub struct ViewCamera {
     pub fov_degrees: f32,
     /// What is up in the picture, about.
     pub up: [f32; 3],
+    /// Everything in its size, so many metres up from the middle.
+    pub orthographic: Option<f32>,
 }
 
 impl ViewCamera {
@@ -835,7 +841,7 @@ struct Hit {
 #[derive(Debug, Clone)]
 pub struct EventRuntime {
     components: EventComponents,
-    cameras: BTreeMap<u32, f32>,
+    cameras: BTreeMap<u32, Lens>,
     pointer: PointerInput,
     /// Press and release edges since the last step, per button.
     downs: [bool; 3],
@@ -863,7 +869,7 @@ pub struct EventRuntime {
 
 impl EventRuntime {
     /// `cameras`: field of view (degrees) of each object with a Camera.
-    pub fn new(components: EventComponents, cameras: BTreeMap<u32, f32>) -> Self {
+    pub fn new(components: EventComponents, cameras: BTreeMap<u32, Lens>) -> Self {
         Self {
             components,
             cameras,
@@ -1335,13 +1341,13 @@ impl EventRuntime {
         };
         let world = |node: u32| scene.object(node).filter(|object| object.alive);
         for (&node, settings) in &self.components.physics_raycasters {
-            let (Some(object), Some(&fov)) = (world(node), self.cameras.get(&node)) else {
+            let (Some(object), Some(&lens)) = (world(node), self.cameras.get(&node)) else {
                 continue;
             };
             let eye = object.matrix.w_axis.truncate();
             let forward = (-object.matrix.z_axis.truncate()).normalize_or_zero();
             let up = object.matrix.y_axis.truncate().normalize_or_zero();
-            let direction = ray_direction(forward, up, fov, aspect, ndc);
+            let (eye, direction) = view_ray(eye, [forward, up], lens, aspect, ndc);
             if let Some((hit, distance)) =
                 raycast(eye, direction, settings.max_distance, settings.event_mask)
             {
@@ -1355,7 +1361,8 @@ impl EventRuntime {
         if let Some(camera) = self.pointer.camera {
             let eye = Vec3::from_array(camera.eye);
             let [forward, _, up] = camera.axes();
-            let direction = ray_direction(forward, up, camera.fov_degrees, aspect, ndc);
+            let lens = (camera.fov_degrees, camera.orthographic);
+            let (eye, direction) = view_ray(eye, [forward, up], lens, aspect, ndc);
             for (&root, settings) in &self.components.graphic_raycasters {
                 // A Canvas's raycaster hits its UI rectangles (set_ui_hit).
                 if self.ui_canvases.contains(&root) {
@@ -1399,7 +1406,9 @@ impl EventRuntime {
                 let point = self.pointer.camera.map_or(Vec3::ZERO, |camera| {
                     let eye = Vec3::from_array(camera.eye);
                     let [forward, _, up] = camera.axes();
-                    eye + ray_direction(forward, up, camera.fov_degrees, aspect, ndc) * distance
+                    let lens = (camera.fov_degrees, camera.orthographic);
+                    let (eye, direction) = view_ray(eye, [forward, up], lens, aspect, ndc);
+                    eye + direction * distance
                 });
                 let hit = Hit {
                     node,
@@ -1436,10 +1445,8 @@ impl PointerInput {
         );
         let eye = Vec3::from_array(camera.eye);
         let [forward, _, up] = camera.axes();
-        Some((
-            eye,
-            ray_direction(forward, up, camera.fov_degrees, width / height, ndc),
-        ))
+        let lens = (camera.fov_degrees, camera.orthographic);
+        Some(view_ray(eye, [forward, up], lens, width / height, ndc))
     }
 
     /// Where a world point is in the view: pixels from the top-left corner
@@ -1454,13 +1461,32 @@ impl PointerInput {
         let [forward, right, up] = camera.axes();
         let to = point - eye;
         let depth = to.dot(forward);
-        let scale = (camera.fov_degrees.to_radians() * 0.5).tan() * depth.abs().max(1e-4);
+        let wide = || (camera.fov_degrees.to_radians() * 0.5).tan() * depth.abs().max(1e-4);
+        let scale = camera.orthographic.unwrap_or_else(wide);
         Some(Vec3::new(
             (to.dot(right) / (scale * width / height) + 1.0) * 0.5 * width,
             (1.0 - to.dot(up) / scale) * 0.5 * height,
             depth,
         ))
     }
+}
+
+/// Where a camera ray through `ndc` begins and where it goes: with half of
+/// the height the camera sees everywhere, or from its eye by the angle.
+fn view_ray(
+    eye: Vec3,
+    [forward, up]: [Vec3; 2],
+    (fov, orthographic): Lens,
+    aspect: f32,
+    ndc: Vec2,
+) -> (Vec3, Vec3) {
+    let Some(half) = orthographic else {
+        return (eye, ray_direction(forward, up, fov, aspect, ndc));
+    };
+    let right = forward.cross(up).normalize_or_zero();
+    let up = right.cross(forward);
+    let aside = right * ndc.x * half * aspect + up * ndc.y * half;
+    (eye + aside, forward)
 }
 
 /// A camera ray through `ndc` (x right, y up, -1..1).
@@ -1550,6 +1576,7 @@ mod tests {
                 target: [0.0; 3],
                 fov_degrees: 60.0,
                 up: [0.0, 1.0, 0.0],
+                orthographic: None,
             }),
             ..PointerInput::default()
         }
@@ -1756,6 +1783,7 @@ mod tests {
                 target: (eye - turn * Vec3::Z).to_array(),
                 fov_degrees: 60.0,
                 up: (turn * Vec3::Y).to_array(),
+                orthographic: None,
             }),
             ..Default::default()
         };
@@ -1791,5 +1819,33 @@ mod tests {
             Vec3::splat(0.5)
         )
         .is_none());
+    }
+
+    /// A point of the view and back, with both kinds of cameras.
+    #[test]
+    fn rays_go_where_points_are_seen() {
+        for orthographic in [None, Some(4.0)] {
+            let pointer = PointerInput {
+                size: [800.0, 400.0],
+                camera: Some(ViewCamera {
+                    eye: [1.0, 2.0, 3.0],
+                    target: [4.0, 1.0, -9.0],
+                    fov_degrees: 60.0,
+                    up: [0.0, 1.0, 0.0],
+                    orthographic,
+                }),
+                ..Default::default()
+            };
+            for position in [[400.0, 200.0], [20.0, 30.0], [790.0, 350.0]] {
+                let (from, way) = pointer.ray(position).unwrap();
+                let near = pointer.project(from + way * 3.0).unwrap();
+                let far = pointer.project(from + way * 300.0).unwrap();
+                for seen in [near, far] {
+                    assert!((seen.x - position[0]).abs() < 0.1, "{seen} {position:?}");
+                    assert!((seen.y - position[1]).abs() < 0.1, "{seen} {position:?}");
+                }
+                assert!(far.z > near.z && near.z > 0.0);
+            }
+        }
     }
 }

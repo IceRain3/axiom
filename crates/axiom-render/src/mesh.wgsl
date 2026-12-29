@@ -29,6 +29,8 @@ struct Camera {
     // Suns after the first (local_count.y): the way there with the
     // intensity, then the colour.
     suns: array<vec4<f32>, 6>,
+    // Where the camera looks; w: 1 when it is orthographic.
+    ahead: vec4<f32>,
 }
 @group(0) @binding(0) var<uniform> camera: Camera;
 @group(0) @binding(1) var shadow_depth: texture_depth_2d_array;
@@ -154,7 +156,7 @@ fn shadow_visibility(world: vec3<f32>, nl: f32) -> f32 {
         return 1.0;
     }
     let reach = camera.shadow_params.y;
-    let lit = smoothstep(reach * 0.9, reach, length(camera.eye.xyz - world));
+    let lit = smoothstep(reach * 0.9, reach, how_far(world));
     if lit >= 1.0 {
         return 1.0;
     }
@@ -276,8 +278,8 @@ fn lamps_near(world: vec3<f32>) -> vec2<u32> {
         return vec2<u32>(0u);
     }
     let clip = camera.view_projection * vec4<f32>(world, 1.0);
-    let depth = max(clip.w, 0.0001);
-    let place = clamp(clip.xy / depth * 0.5 + 0.5, vec2<f32>(0.0), vec2<f32>(1.0));
+    let depth = max(dot(world - camera.eye.xyz, camera.ahead.xyz), 0.0001);
+    let place = clamp(clip.xy / max(clip.w, 0.0001) * 0.5 + 0.5, vec2<f32>(0.0), vec2<f32>(1.0));
     let side = min(vec2<u32>(place * vec2<f32>(grid.xy)), grid.xy - 1u);
     let layer = clamp(log2(depth) * camera.lamp_layers.x + camera.lamp_layers.y, 0.0, f32(grid.z - 1u));
     let cell = (u32(layer) * grid.y + side.y) * grid.x + side.x;
@@ -351,7 +353,7 @@ fn surface_normal(in: VertexOut) -> vec3<f32> {
         return n;
     }
     let face = cross(dpdx(in.world), dpdy(in.world));
-    let toward = dot(face, camera.eye.xyz - in.world);
+    let toward = dot(face, to_eye(in.world));
     return select(n, -n, dot(face, n) * toward < 0.0);
 }
 
@@ -390,6 +392,20 @@ fn shade(in: VertexOut, hdr: bool) -> vec4<f32> {
     return color;
 }
 
+// The way from a place to whoever looks.
+fn to_eye(world: vec3<f32>) -> vec3<f32> {
+    if camera.ahead.w > 0.5 {
+        return -camera.ahead.xyz;
+    }
+    return safe_normalize(camera.eye.xyz - world);
+}
+
+// How far a place is: from the eye, or from the plane of an orthographic camera.
+fn how_far(world: vec3<f32>) -> f32 {
+    let way = world - camera.eye.xyz;
+    return select(length(way), max(dot(way, camera.ahead.xyz), 0.0), camera.ahead.w > 0.5);
+}
+
 // How much of the fog's colour there is so far away (axiom_core::fog).
 fn fog_share(distance: f32) -> f32 {
     let thick = distance * camera.fog_shape.x;
@@ -409,9 +425,9 @@ fn shaded(in: VertexOut, hdr: bool) -> vec4<f32> {
     let geometric_normal = surface_normal(in);
     let n = mapped_normal(in, geometric_normal);
     let light = safe_normalize(camera.light_direction_intensity.xyz);
-    let view = safe_normalize(camera.eye.xyz - in.world);
+    let view = to_eye(in.world);
     let albedo = textureSample(base_color, base_sampler, in.uv).rgb * in.color.rgb;
-    let fog = fog_share(length(camera.eye.xyz - in.world));
+    let fog = fog_share(how_far(in.world));
     // Alpha 2 (UNLIT in scene3d.rs): effects such as particles.
     let flag = round(in.color.a);
     if flag == 2.0 {

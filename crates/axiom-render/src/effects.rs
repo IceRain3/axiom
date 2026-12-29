@@ -716,15 +716,15 @@ impl Layer {
 }
 
 /// Everything transparent of a frame in the order to draw it: by `order`,
-/// then far things first. `glass`: how far (squared) the transparent meshes
+/// then far things first. `far`: how far a place is, squared;
+/// `glass`: the same of the transparent meshes
 /// are, far ones first; `effects`: where the Visual Effects are.
 pub(crate) fn layers(
     frame: &EffectFrame,
-    eye: Vec3,
+    far: impl Fn(Vec3) -> f32,
     glass: impl Iterator<Item = f32>,
     effects: impl Iterator<Item = (u32, Vec3)>,
 ) -> Vec<Layer> {
-    let far = |place: Vec3| place.distance_squared(eye);
     let middle = |vertices: &[EffectVertex]| {
         let sum: Vec3 = vertices.iter().map(|own| Vec3::from(own.position)).sum();
         sum / vertices.len().max(1) as f32
@@ -925,7 +925,12 @@ mod tests {
         frame.alpha.push(EffectVertex::default());
         let glass = [100.0, 81.0, 9.0];
         let effects = [(7, Vec3::new(0.0, 0.0, -20.0))];
-        let steps = layers(&frame, Vec3::ZERO, glass.into_iter(), effects.into_iter());
+        let steps = layers(
+            &frame,
+            |at| at.length_squared(),
+            glass.into_iter(),
+            effects.into_iter(),
+        );
         use EffectBlend::{Additive, Alpha};
         assert_eq!(
             steps,

@@ -60,6 +60,8 @@ Properties and functions of the **«Any object»** sections belong both to `ctx`
 | `ctx.light_on`, `ctx.light_color`, `ctx.light_intensity`, `ctx.light_range`, `ctx.light_angle` | RW | a light |
 | `ctx.fov`, `ctx.background` | RW | a camera: field of view, 1…179 degrees (what is beyond becomes the nearest of these); background colour, `()` for the sky |
 | `ctx.front_fov` | RW | a camera: field of view of what is drawn over the world; `()` for the same as the world |
+| `ctx.near`, `ctx.far` | RW | a camera: metres between which it sees (0.1 and 2000) |
+| `ctx.ortho_size` | RW | a camera: metres from the middle of the picture to its upper edge, everything in its size; `()` for ordinary perspective |
 | `ctx.model`, `ctx.material` | RW | a model and a material in place of its own; `()`: its own |
 | `ctx.clip` | RW | the sound file of the source in place of its own |
 | `ctx.volume`, `ctx.pitch` | RW | an Audio Source: volume 0…1, pitch 0.1…3 |

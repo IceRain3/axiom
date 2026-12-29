@@ -103,8 +103,18 @@ impl ShadowSettings {
         let mut from = 0.0;
         Ok(self.splits().map(|to| {
             // The ball around a slice does not change when the camera turns.
-            let middle = ((from + to) * 0.5 * (1.0 + corner)).min(to);
-            let radius = ((to - middle).powi(2) + to * to * corner).sqrt();
+            let (middle, radius) = match camera.orthographic {
+                None => {
+                    let middle = ((from + to) * 0.5 * (1.0 + corner)).min(to);
+                    (middle, ((to - middle).powi(2) + to * to * corner).sqrt())
+                }
+                // As wide near as far.
+                Some(half) => {
+                    let side = half * half * (1.0 + aspect * aspect);
+                    let deep = (to - from) * 0.5;
+                    ((from + to) * 0.5, (deep * deep + side).sqrt())
+                }
+            };
             // Room for the filter and for moving in whole texels.
             let radius = radius * (1.0 + 8.0 / self.resolution as f32);
             let texel = 2.0 * radius / self.resolution as f32;

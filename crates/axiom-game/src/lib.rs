@@ -745,7 +745,7 @@ impl GameSetup<'_> {
     pub fn set_events(
         &mut self,
         components: events::EventComponents,
-        cameras: BTreeMap<u32, f32>,
+        cameras: BTreeMap<u32, events::Lens>,
         bounds: BTreeMap<String, (Vec3, Vec3)>,
     ) -> Result<()> {
         if components.is_empty() {
@@ -3851,7 +3851,7 @@ mod tests {
                 ]}))),
             )
             .unwrap();
-        let cameras = BTreeMap::from([(1, 60.0)]);
+        let cameras = BTreeMap::from([(1, (60.0, None))]);
         let mut game = Game::with_setup(&scene, &rules, |setup| {
             setup.set_behaviors(std::slice::from_ref(&script))?;
             setup.set_events(components.clone(), cameras.clone(), BTreeMap::new())
@@ -4537,7 +4537,11 @@ mod tests {
             setup.set_behaviors(&scripts)?;
             setup.set_ui(ui.clone())?;
             setup.set_physics(&physics, &BTreeMap::new(), Vec::new())?;
-            setup.set_events(events.clone(), BTreeMap::from([(2, 60.0)]), BTreeMap::new())
+            setup.set_events(
+                events.clone(),
+                BTreeMap::from([(2, (60.0, None))]),
+                BTreeMap::new(),
+            )
         })
         .unwrap();
         let click_at = |game: &mut Game, x: f32| {
@@ -4552,6 +4556,7 @@ mod tests {
                         target: [0.0, 1.6, -1.0],
                         fov_degrees: 60.0,
                         up: [0.0, 1.0, 0.0],
+                        orthographic: None,
                     }),
                     ..PointerInput::default()
                 });

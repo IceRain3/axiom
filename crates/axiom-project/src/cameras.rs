@@ -38,6 +38,31 @@ pub struct CameraSettings {
     /// the same as the world's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub front_fov_degrees: Option<f32>,
+    /// Metres between which it sees things.
+    #[serde(default = "nearest", skip_serializing_if = "is_nearest")]
+    pub near: f32,
+    #[serde(default = "farthest", skip_serializing_if = "is_farthest")]
+    pub far: f32,
+    /// Everything in its true size: metres from the middle to the upper edge
+    /// of the picture. None: by the field of view.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orthographic: Option<f32>,
+}
+
+fn nearest() -> f32 {
+    0.1
+}
+
+fn is_nearest(near: &f32) -> bool {
+    *near == nearest()
+}
+
+fn farthest() -> f32 {
+    2000.0
+}
+
+fn is_farthest(far: &f32) -> bool {
+    *far == farthest()
 }
 
 impl Default for CameraSettings {
@@ -47,6 +72,9 @@ impl Default for CameraSettings {
             clear: CameraClear::Skybox,
             background: [0.19, 0.3, 0.47],
             front_fov_degrees: None,
+            near: nearest(),
+            far: farthest(),
+            orthographic: None,
         }
     }
 }
@@ -62,7 +90,7 @@ impl CameraSettings {
         {
             return Err(Error("invalid camera settings".into()));
         }
-        Ok(())
+        Camera3d::check_lens(self.near, self.far, self.orthographic)
     }
 }
 
@@ -93,6 +121,9 @@ impl CameraRig {
             target: (eye + direction).to_array(),
             fov_degrees: settings.fov_degrees,
             up: matrix.y_axis.truncate().normalize().to_array(),
+            near: settings.near,
+            far: settings.far,
+            orthographic: settings.orthographic,
         };
         camera.view_projection(1.0)?;
         Ok(camera)

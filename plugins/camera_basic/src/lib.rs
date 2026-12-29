@@ -3,6 +3,8 @@
 use axiom_plugin_sdk::prelude::*;
 
 const PANEL: &str = "section";
+const DEEP: &str = "Перспектива";
+const FLAT: &str = "Ортографическая";
 
 #[derive(Default)]
 struct CameraSection;
@@ -24,6 +26,12 @@ impl Plugin for CameraSection {
                 let camera = input
                     .pointer("/context/camera")
                     .filter(|camera| camera.is_object());
+                let setting = |key: &str| {
+                    let settings = camera.and_then(|camera| camera.get("settings"))?;
+                    settings.get(key).and_then(Value::as_f64)
+                };
+                let number = |key: &str, usual: f64| setting(key).unwrap_or(usual);
+                let flat = setting("orthographic");
                 let tree = match (camera, input.pointer("/context/id").and_then(Value::as_u64)) {
                     (Some(camera), Some(id)) => Ui::component(
                         &format!("camera/{id}"),
@@ -63,17 +71,39 @@ impl Plugin for CameraSection {
                                 )],
                             ),
                             Ui::property(
-                                "Поле зрения",
-                                [Ui::slider(
+                                "Проекция",
+                                [Ui::select(
                                     "",
-                                    camera
-                                        .pointer("/settings/fov_degrees")
-                                        .and_then(Value::as_f64)
-                                        .unwrap_or(50.0),
-                                    10.0,
-                                    170.0,
-                                    &format!("fov/{id}"),
-                                )],
+                                    if flat.is_some() { FLAT } else { DEEP },
+                                    [DEEP.to_owned(), FLAT.to_owned()],
+                                    &format!("projection/{id}"),
+                                )
+                                .with_hint("Перспектива — далёкое меньше; ортографическая — всё в своём размере: вид сверху, изометрия, чертёж")],
+                            ),
+                            match flat {
+                                Some(half) => Ui::property(
+                                    "Размер, м",
+                                    [Ui::number("", half, 0.1, &format!("orthographic/{id}"))
+                                        .with_hint("Метров от середины кадра до верхнего края")],
+                                ),
+                                None => Ui::property(
+                                    "Поле зрения",
+                                    [Ui::slider(
+                                        "",
+                                        number("fov_degrees", 50.0),
+                                        10.0,
+                                        170.0,
+                                        &format!("fov/{id}"),
+                                    )],
+                                ),
+                            },
+                            Ui::property(
+                                "Ближняя граница, м",
+                                [Ui::number("", number("near", 0.1), 0.01, &format!("near/{id}"))],
+                            ),
+                            Ui::property(
+                                "Дальняя граница, м",
+                                [Ui::number("", number("far", 2000.0), 10.0, &format!("far/{id}"))],
                             ),
                             Ui::property(
                                 "Угол поверх мира",
@@ -158,6 +188,18 @@ impl Plugin for CameraSection {
                             .value
                             .as_f64()
                             .ok_or_else(|| PluginError::invalid("expected a number"))?)
+                    }
+                    "near" | "far" | "orthographic" => {
+                        settings[field] = json!(event
+                            .value
+                            .as_f64()
+                            .ok_or_else(|| PluginError::invalid("expected a number"))?)
+                    }
+                    "projection" => {
+                        settings["orthographic"] = match event.value.as_str() {
+                            Some(FLAT) => json!(5.0),
+                            _ => Value::Null,
+                        };
                     }
                     "clear" => {
                         settings["clear"] = json!(match event.value.as_str() {
@@ -287,7 +329,8 @@ mod tests {
             .invoke("ui_panel", json!({"panel": PANEL, "context": {"id": 4, "camera": {"settings": {"fov_degrees": 50.0}, "main": true}}}))
             .unwrap();
         assert_eq!(tree["type"], "component");
-        assert_eq!(tree["children"][2]["children"][0]["action"], "fov/4");
+        assert_eq!(tree["children"][2]["children"][0]["action"], "projection/4");
+        assert_eq!(tree["children"][3]["children"][0]["action"], "fov/4");
         plugin
             .invoke(
                 "ui_event",
@@ -297,6 +340,28 @@ mod tests {
         assert_eq!(
             edits.borrow()[0],
             json!({"id": 4, "settings": {"fov_degrees": 75.0}, "main": true})
+        );
+        for (action, value) in [
+            ("projection/4", json!(FLAT)),
+            ("near/4", json!(0.5)),
+            ("projection/4", json!(DEEP)),
+        ] {
+            let event = json!({"panel": PANEL, "action": action, "value": value});
+            plugin.invoke("ui_event", event).unwrap();
+        }
+        {
+            let edits = edits.borrow();
+            assert_eq!(edits[1]["settings"]["orthographic"], 5.0);
+            assert_eq!(edits[2]["settings"]["near"], 0.5);
+            assert!(edits[3]["settings"]["orthographic"].is_null());
+        }
+        let flat = json!({"settings": {"orthographic": 7.0}, "main": true});
+        let input = json!({"panel": PANEL, "context": {"id": 4, "camera": flat}});
+        let tree = plugin.invoke("ui_panel", input).unwrap();
+        let size = &tree["children"][3]["children"][0];
+        assert_eq!(
+            (&size["action"], &size["value"]),
+            (&json!("orthographic/4"), &json!(7.0))
         );
         let none = plugin
             .invoke(

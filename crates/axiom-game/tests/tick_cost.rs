@@ -334,7 +334,7 @@ fn rooms(events: bool, constrained: bool, ui: bool) -> Game {
         if events {
             setup.set_events(
                 pointed.clone(),
-                BTreeMap::from([(camera, 60.0)]),
+                BTreeMap::from([(camera, (60.0, None))]),
                 BTreeMap::new(),
             )?;
         }

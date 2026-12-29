@@ -1590,5 +1590,10 @@
   "Карта затенения": "Occlusion map",
   "Сколько раз картинки материала повторяются на поверхности и насколько сдвинуты, вширь и ввысь": "How often the pictures of the material repeat on the surface and how far they are shifted, across and up",
   "Повтор картинки": "Tiling",
-  "Сдвиг картинки": "Offset"
+  "Сдвиг картинки": "Offset",
+  "Ортографическая": "Orthographic",
+  "Метров от середины кадра до верхнего края": "Metres from the middle of the picture to its upper edge",
+  "Ближняя граница, м": "Near plane, m",
+  "Дальняя граница, м": "Far plane, m",
+  "Перспектива — далёкое меньше; ортографическая — всё в своём размере: вид сверху, изометрия, чертёж": "Perspective: far things are smaller; orthographic: everything in its own size, for views from above, isometry, plans"
 }

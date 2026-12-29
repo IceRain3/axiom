@@ -431,6 +431,7 @@ fn every_script_example_runs() {
                         target: [0.0; 3],
                         fov_degrees: 60.0,
                         up: [0.0, 1.0, 0.0],
+                        orthographic: None,
                     };
                     game.set_pointer(axiom_game::events::PointerInput {
                         position: [400.0 + tick as f32, 300.0],

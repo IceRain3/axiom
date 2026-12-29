@@ -3542,20 +3542,20 @@ impl SceneEffects {
                 .is_none_or(|camera| layers.contains_key(&camera))
     }
 
-    /// Objects a LOD Group hides from a camera at `eye` with a vertical
-    /// field of view of `fov_degrees`.
+    /// Objects the LOD Groups hide from a camera.
+    #[cfg(feature = "render")]
     pub fn lod_hidden(
         &self,
-        eye: Vec3,
-        fov_degrees: f32,
+        camera: &axiom_render::scene3d::Camera3d,
         mut world: impl FnMut(u32) -> Option<Mat4>,
     ) -> std::collections::BTreeSet<u32> {
         let mut hidden = std::collections::BTreeSet::new();
         for (&id, group) in &self.components.lod_groups {
             let Some(matrix) = world(id) else { continue };
             let (scale, _, origin) = matrix.to_scale_rotation_translation();
-            let relative =
-                group.relative_height(eye.distance(origin), fov_degrees, scale.abs().max_element());
+            let away = Vec3::from_array(camera.eye).distance(origin).max(1e-3);
+            let large = group.size * scale.abs().max_element();
+            let relative = large / (2.0 * camera.half_height(away)).max(1e-7);
             let shown = group.level(relative);
             let keep: std::collections::BTreeSet<u32> = shown
                 .map(|level| group.levels[level].renderers.iter().copied().collect())
@@ -5168,9 +5168,12 @@ mod tests {
         );
         // LOD: near shows level 0, farther level 1, far away nothing.
         let hidden = |distance: f32| {
-            effects.lod_hidden(Vec3::new(5.0, 0.0, distance), 60.0, |id| {
-                Some(at(id as f32))
-            })
+            let camera = axiom_render::scene3d::Camera3d {
+                eye: [5.0, 0.0, distance],
+                fov_degrees: 60.0,
+                ..Default::default()
+            };
+            effects.lod_hidden(&camera, |id| Some(at(id as f32)))
         };
         assert_eq!(hidden(1.0), [7].into());
         assert_eq!(hidden(5.0), [6].into());

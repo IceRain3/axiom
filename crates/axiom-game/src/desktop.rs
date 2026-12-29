@@ -847,7 +847,7 @@ fn frame_camera(
     if let Some(node) = settings.view_camera {
         game.follow_camera(node, &mut camera);
         if let Some(look) = game.look(node).and_then(|look| look.camera) {
-            camera.fov_degrees = look.fov;
+            look.give(&mut camera);
         }
     }
     if let Some(update) = presentation.camera {
@@ -1960,6 +1960,7 @@ impl DesktopGame {
             target: camera.target,
             fov_degrees: camera.fov_degrees,
             up: camera.up,
+            orthographic: camera.orthographic,
         });
         self.runtime.set_pointer(self.pointer);
         self.pointer.scroll = 0.0;
@@ -2334,9 +2335,7 @@ impl DesktopGame {
                 .collect();
             let worlds: BTreeMap<u32, glam::Mat4> = game.node_worlds(groups).into_iter().collect();
             self.effects
-                .lod_hidden(glam::Vec3::from_array(view.eye), view.fov_degrees, |id| {
-                    worlds.get(&id).copied()
-                })
+                .lod_hidden(&view, |id| worlds.get(&id).copied())
         };
         self.mesh_instances.clear();
         for error in self.meshes.finish(renderer)? {

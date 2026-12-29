@@ -105,6 +105,8 @@ struct CameraUniform {
     fog: [[f32; 4]; 2],
     /// Suns after the first: the way to each with its intensity, its colour.
     suns: [[[f32; 4]; 2]; MAX_SUNS - 1],
+    /// Where the camera looks; 1 when it is orthographic.
+    ahead: [f32; 4],
 }
 
 #[repr(C)]
@@ -975,7 +977,8 @@ impl MeshPipelines {
                         format: DEPTH_FORMAT,
                         // Transparent ones hide nothing.
                         depth_write_enabled: !through,
-                        depth_compare: wgpu::CompareFunction::Less,
+                        // The nearer the greater (`Camera3d::drawn`).
+                        depth_compare: wgpu::CompareFunction::Greater,
                         stencil: Default::default(),
                         bias: Default::default(),
                     }),
@@ -2599,16 +2602,19 @@ impl Renderer3d {
         let start = Instant::now();
         // What is drawn over the world has the nearest hundredth of the
         // depth for itself: walls the camera touches are behind it.
-        let front_projection = match self.front_view {
+        let deep = camera.drawn(aspect)?;
+        let (front_projection, front_drawn) = match self.front_view {
             Some(fov_degrees) => {
                 let front = Camera3d {
                     fov_degrees,
                     ..*camera
                 };
-                let nearer = Mat4::from_scale(Vec3::new(1.0, 1.0, 0.01));
-                nearer * front.view_projection(aspect)?
+                let mut nearer = Mat4::from_scale(Vec3::new(1.0, 1.0, 0.01));
+                nearer.w_axis.z = 0.99;
+                let own = front.view_projection(aspect)?;
+                (own, nearer * front.drawn(aspect)?)
             }
-            None => view_projection,
+            None => (view_projection, deep),
         };
         let frustums = [view_projection, front_projection].map(Frustum::new);
         let seen = |instance: &Instance3d, bounds| {
@@ -2620,7 +2626,6 @@ impl Renderer3d {
         self.draws.clear();
         let mut visible_count = 0usize;
         self.see_through.clear();
-        let eye = Vec3::from_array(camera.eye);
         // Mirrored instances are drawn separately, culling the other face.
         let culling = self.culling;
         sort_instances(&mut self.kinds, &self.meshes, batches, |mesh, instance| {
@@ -2671,7 +2676,7 @@ impl Renderer3d {
                 let model = Mat4::from_cols_array_2d(&instance.model);
                 // By the way there, not along the view: a layer over
                 // another stays before it wherever the camera turns.
-                let mut far = model.transform_point3(middle).distance_squared(eye);
+                let mut far = camera.away(model.transform_point3(middle));
                 if self.front_view.is_some() && in_front(instance.color[3]).1 {
                     // After everything of the world.
                     far = far.min(1e12) - 1e13;
@@ -2701,11 +2706,10 @@ impl Renderer3d {
             None
         };
         let slice = |index: usize| cascades.as_ref().map(|cascades| cascades[index]);
-        let eye = Vec3::from_array(camera.eye);
-        let ahead = (Vec3::from_array(camera.target) - eye).normalize();
+        let ahead = camera.forward();
         let cells = self
             .lamps
-            .cells(&self.local_lights, view_projection, eye, ahead);
+            .cells(&self.local_lights, view_projection, camera);
         let (device, queue) = (&self.gpu.device, &self.gpu.queue);
         self.lamp_maps = LampMaps::of(&self.local_lights, camera, view_projection);
         let maps = &self.lamp_maps;
@@ -2730,7 +2734,7 @@ impl Renderer3d {
         }
         let (sin, cos) = self.environment.rotation_degrees.to_radians().sin_cos();
         let uniform = CameraUniform {
-            view_projection: view_projection.to_cols_array_2d(),
+            view_projection: deep.to_cols_array_2d(),
             eye: [eye_x, eye_y, eye_z, 1.0],
             light_direction_intensity: [lx, ly, lz, self.lighting.intensity],
             light_color: [r, g, b, 0.0],
@@ -2770,9 +2774,13 @@ impl Renderer3d {
             lamp_grid: cells.grid,
             lamp_layers: cells.layers,
             game_values: self.game_values,
-            front_projection: front_projection.to_cols_array_2d(),
+            front_projection: front_drawn.to_cols_array_2d(),
             fog: self.fog.uniform(),
             suns: self.sun_uniform(),
+            ahead: {
+                let flat = f32::from(u8::from(camera.orthographic.is_some()));
+                ahead.extend(flat).to_array()
+            },
         };
         self.gpu
             .queue
@@ -2881,7 +2889,7 @@ impl Renderer3d {
                                 wgpu::RenderPassDepthStencilAttachment {
                                     view: &tested,
                                     depth_ops: Some(wgpu::Operations {
-                                        load: wgpu::LoadOp::Clear(1.0),
+                                        load: wgpu::LoadOp::Clear(0.0),
                                         // Effects test against it later.
                                         store: if keep_depth {
                                             wgpu::StoreOp::Store
@@ -2936,7 +2944,7 @@ impl Renderer3d {
                         },
                         viewport,
                         camera,
-                        view_projection,
+                        deep,
                         self.fog.uniform(),
                         &self.effect_frame,
                         effects::Glass {
@@ -4838,10 +4846,106 @@ mod tests {
         assert!(packed[0] > apart[0] + 10, "{packed:?} {apart:?}");
     }
 
+    /// Two planes two centimetres apart are told apart half a mile away; what
+    /// is nearer or farther than the camera sees is not there, and an
+    /// orthographic one sees everything in its size.
+    #[test]
+    fn cameras_see_far_things_apart_and_in_their_size() {
+        let Ok(context) = pollster::block_on(GpuContext::headless()) else {
+            eprintln!("no GPU adapter; skipped");
+            return;
+        };
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let mut renderer = pollster::block_on(Renderer3d::offscreen(&context, format)).unwrap();
+        renderer.set_background([0.0; 3]).unwrap();
+        let looking = Camera3d {
+            eye: [0.0; 3],
+            target: [0.0, 0.0, -1.0],
+            ..Default::default()
+        };
+        let card = |far: f32, size: f32, color: [f32; 3]| Instance3d {
+            model: Mat4::from_scale_rotation_translation(
+                Vec3::new(size, size, 0.001),
+                glam::Quat::from_rotation_y(0.4),
+                Vec3::new(0.0, 0.0, -far),
+            )
+            .to_cols_array_2d(),
+            color: [color[0], color[1], color[2], crate::scene3d::UNLIT],
+            values: [0.0; 4],
+            glow: [0.0; 4],
+        };
+        let mut target = None;
+        let mut draw = |renderer: &mut Renderer3d, camera: &Camera3d, cards: &[Instance3d]| {
+            renderer
+                .render_to(&mut target, [64, 64], &[(0, cards)], camera)
+                .unwrap();
+            read_pixels(&context, target.as_ref().unwrap())
+        };
+        let (red, green) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let shown = |all: &[[u8; 4]]| all.iter().filter(|p| p[0] > 9 || p[1] > 9).count();
+        // The green one is behind the red one, drawn after it.
+        let pair = [card(800.0, 600.0, red), card(800.022, 600.0, green)];
+        let all = draw(&mut renderer, &looking, &pair);
+        assert!(shown(&all) > 1000);
+        assert_eq!(all.iter().filter(|p| p[1] > 9).count(), 0, "no stripes");
+
+        let near_sighted = Camera3d {
+            near: 3.0,
+            far: 50.0,
+            ..looking
+        };
+        for (far, seen) in [(1.5, false), (20.0, true), (80.0, false)] {
+            let one = [card(far, far, red)];
+            assert!(shown(&draw(&mut renderer, &looking, &one)) > 0, "{far}");
+            let all = draw(&mut renderer, &near_sighted, &one);
+            assert_eq!(shown(&all) > 0, seen, "{far}");
+        }
+
+        let flat = Camera3d {
+            orthographic: Some(5.0),
+            ..looking
+        };
+        let mut count = |renderer: &mut Renderer3d, camera: &Camera3d, far: f32, size: f32| {
+            shown(&draw(renderer, camera, &[card(far, size, red)]))
+        };
+        let (near, far) = (
+            count(&mut renderer, &flat, 10.0, 4.0),
+            count(&mut renderer, &flat, 500.0, 4.0),
+        );
+        assert!(near > 300 && near == far, "{near} {far}");
+        assert!(count(&mut renderer, &looking, 10.0, 4.0) > 0);
+        assert!(count(&mut renderer, &looking, 500.0, 4.0) < 10);
+        // Lamps, the sun's shadows and the sky go with it.
+        renderer
+            .set_local_lights(&[LocalLight {
+                shadows: false,
+                position: [0.0, 0.0, -96.0],
+                color: [1.0; 3],
+                intensity: 40.0,
+                range: 12.0,
+                cone: None,
+            }])
+            .unwrap();
+        renderer
+            .set_lighting(Lighting {
+                intensity: 0.0,
+                ..Lighting::default()
+            })
+            .unwrap();
+        let mut lit = card(100.0, 9.0, [1.0; 3]);
+        lit.color[3] = 1.0;
+        let all = draw(&mut renderer, &flat, &[lit]);
+        assert!(all[32 * 64 + 32][0] > 150, "{:?}", all[32 * 64 + 32]);
+
+        for (near, far, half) in [(0.0, 9.0, None), (5.0, 4.0, None), (0.1, 9.0, Some(0.0))] {
+            assert!(Camera3d::check_lens(near, far, half).is_err());
+        }
+    }
+
     #[test]
     fn light_uniform_matches_wgsl_layout() {
         assert_eq!(std::mem::size_of::<LightUniform>(), 64);
-        assert_eq!(std::mem::size_of::<CameraUniform>(), 1248);
+        assert_eq!(std::mem::size_of::<CameraUniform>(), 1264);
         assert_eq!(std::mem::offset_of!(CameraUniform, environment), 928);
         assert_eq!(std::mem::offset_of!(CameraUniform, local_lights), 416);
     }
@@ -4960,9 +5064,7 @@ mod tests {
                 let view = camera.view_projection(16.0 / 9.0).unwrap();
                 let start = std::time::Instant::now();
                 for _ in 0..20 {
-                    let ahead = Vec3::new(0.0, -4.0, -14.0).normalize();
-                    let eye = Vec3::from_array(camera.eye);
-                    std::hint::black_box(renderer.lamps.cells(&lights, view, eye, ahead));
+                    std::hint::black_box(renderer.lamps.cells(&lights, view, &camera));
                 }
                 let listed = start.elapsed().as_secs_f64() * 50.0;
                 let mut target = None;

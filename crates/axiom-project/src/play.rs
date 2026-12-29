@@ -411,6 +411,9 @@ impl Project {
             looks.entry(id).or_default().camera = Some(CameraLook {
                 fov: camera.fov_degrees,
                 front_fov: camera.front_fov_degrees,
+                near: camera.near,
+                far: camera.far,
+                orthographic: camera.orthographic,
                 background: (camera.clear != crate::CameraClear::Skybox)
                     .then_some(camera.background),
             });

@@ -65,6 +65,7 @@ fn camera_now(
         target: view.target,
         fov_degrees: view.fov_degrees,
         up: view.up,
+        orthographic: view.orthographic,
     };
     if let Some(matrix) = main.and_then(|node| game.node_world(node)) {
         let eye = matrix.w_axis.truncate();
@@ -74,7 +75,9 @@ fn camera_now(
         camera.up = matrix.y_axis.truncate().normalize_or_zero().to_array();
     }
     let look = main.and_then(|node| game.look(node)?.camera);
-    camera.fov_degrees = look.map_or(camera.fov_degrees, |look| look.fov);
+    if let Some(look) = look {
+        (camera.fov_degrees, camera.orthographic) = (look.fov, look.orthographic);
+    }
     camera
 }
 

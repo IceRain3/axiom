@@ -919,6 +919,9 @@ impl Host {
                 if let Some(camera) = look.and_then(|look| look.camera) {
                     now.insert("fov_degrees".into(), json!(camera.fov));
                     now.insert("front_fov_degrees".into(), json!(camera.front_fov));
+                    now.insert("near".into(), json!(camera.near));
+                    now.insert("far".into(), json!(camera.far));
+                    now.insert("orthographic".into(), json!(camera.orthographic));
                 }
             }
             "audiosource" => {

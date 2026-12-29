@@ -760,6 +760,7 @@ fn keys_mouse_and_cursor_reach_scripts_once_per_press() {
             target: [0.0, 0.0, -1.0],
             fov_degrees: 60.0,
             up: [0.0, 1.0, 0.0],
+            orthographic: None,
         }),
         ..Default::default()
     };
@@ -901,8 +902,7 @@ fn lights_cameras_and_sounds_are_changed_by_scripts() {
             Look {
                 camera: Some(CameraLook {
                     fov: 60.0,
-                    front_fov: None,
-                    background: None,
+                    ..Default::default()
                 }),
                 audio: Some(AudioLook {
                     group: "sounds".into(),
@@ -1984,8 +1984,7 @@ fn no_number_of_a_script_spoils_the_picture() {
             }),
             camera: Some(CameraLook {
                 fov: 60.0,
-                front_fov: None,
-                background: None,
+                ..Default::default()
             }),
             ..Default::default()
         };
@@ -2005,7 +2004,7 @@ fn no_number_of_a_script_spoils_the_picture() {
         }
         game.follow_camera(2, &mut camera);
         let look = game.look(2).and_then(|look| look.camera).unwrap();
-        camera.fov_degrees = look.fov;
+        look.give(&mut camera);
         renderer
             .set_background(look.background.unwrap_or_default())
             .unwrap();
@@ -2804,8 +2803,7 @@ fn scripts_draw_things_over_the_world() {
     let mut game = game_with(&scene, vec![], &scripts, |setup| {
         let camera = Some(CameraLook {
             fov: 60.0,
-            front_fov: None,
-            background: None,
+            ..Default::default()
         });
         let look = Look {
             camera,
@@ -3050,4 +3048,39 @@ fn update(ctx) {
     }
     game.reset().unwrap();
     assert_eq!(game.fog(), own);
+}
+
+/// Scripts zoom an orthographic camera and set how far it sees; what the
+/// pointer meets follows.
+#[test]
+fn scripts_change_how_a_camera_sees() {
+    let code = r##"
+fn update(ctx) {
+    let eye = ctx.find("Eye");
+    if ctx.frame == 1 {
+        ctx.state.was = [eye.near, eye.far, eye.ortho_size];
+        eye.ortho_size = 4.0; eye.near = 0.5; eye.far = 90.0;
+        ctx.state.now = [eye.near, eye.far, eye.ortho_size];
+        eye.near = 80.0;
+        ctx.state.held = eye.near < eye.far;
+        eye.ortho_size = ();
+        ctx.state.back = eye.ortho_size == ();
+        try { ctx.near = 1.0; } catch (error) { ctx.state.why = "" + error; }
+    }
+}"##;
+    let places = [(1, "One", None, [0.0; 3]), (2, "Eye", None, [0.0; 3])];
+    let scripts = [script(1, "One", code)];
+    let mut game = game_with(&scene(&places), vec![], &scripts, |setup| {
+        let look = Look {
+            camera: Some(CameraLook::default()),
+            ..Default::default()
+        };
+        setup.set_looks([(2, look)].into())
+    });
+    steps(&mut game, 1);
+    assert_eq!(text(&game, 1, "was"), "[0.1, 2000.0, ()]");
+    assert_eq!(text(&game, 1, "now"), "[0.5, 90.0, 4.0]");
+    assert_eq!(text(&game, 1, "held"), "true");
+    assert_eq!(text(&game, 1, "back"), "true");
+    assert!(text(&game, 1, "why").contains("the object has no camera"));
 }

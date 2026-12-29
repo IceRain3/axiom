@@ -200,6 +200,35 @@ pub struct CameraLook {
     pub front_fov: Option<f32>,
     /// None: the sky.
     pub background: Option<[f32; 3]>,
+    /// Metres between which it sees things.
+    pub near: f32,
+    pub far: f32,
+    /// Everything in its size, so many metres up from the middle; None: by
+    /// the field of view.
+    pub orthographic: Option<f32>,
+}
+
+impl Default for CameraLook {
+    fn default() -> Self {
+        Self {
+            fov: 50.0,
+            front_fov: None,
+            background: None,
+            near: 0.1,
+            far: 2000.0,
+            orthographic: None,
+        }
+    }
+}
+
+#[cfg(feature = "render")]
+impl CameraLook {
+    /// What of it a camera of the renderer has.
+    pub fn give(&self, camera: &mut axiom_render::scene3d::Camera3d) {
+        camera.fov_degrees = self.fov;
+        (camera.near, camera.far) = (self.near, self.far);
+        camera.orthographic = self.orthographic;
+    }
 }
 
 /// An Audio Source's settings scripts change.

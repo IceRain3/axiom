@@ -517,7 +517,7 @@ struct Preview {
     camera: Camera3d,
     /// The main camera node and its field of view: the camera follows its
     /// node (and parents) while the game runs.
-    camera_node: Option<(u32, f32)>,
+    camera_node: Option<u32>,
     /// Key name of each input control slot.
     slots: Vec<String>,
     /// Gamepads, one input device each (when an action binds one).
@@ -1478,7 +1478,7 @@ impl Viewport {
         let camera_node = project
             .cameras
             .main
-            .and_then(|id| Some((id, project.cameras.components.get(&id)?.fov_degrees)));
+            .filter(|id| project.cameras.components.contains_key(id));
         // With those of prefabs scripts may create.
         self.particles.sync(&project.particles.components)?;
         self.particles.restart();
@@ -1921,8 +1921,7 @@ impl Viewport {
         self.batches.clear();
         // The game camera follows its node (and the node's parents).
         let before = preview.camera;
-        if let Some((node, fov_degrees)) = preview.camera_node {
-            preview.camera.fov_degrees = fov_degrees;
+        if let Some(node) = preview.camera_node {
             preview
                 .runtime
                 .game()
@@ -1933,7 +1932,7 @@ impl Viewport {
                 .look(node)
                 .and_then(|look| look.camera)
             {
-                preview.camera.fov_degrees = look.fov;
+                look.give(&mut preview.camera);
                 self.background = look.background;
                 self.front_fov = look.front_fov;
             }
@@ -2769,6 +2768,7 @@ impl Viewport {
                         target: camera.target,
                         fov_degrees: camera.fov_degrees,
                         up: camera.up,
+                        orthographic: camera.orthographic,
                     }),
                 }
             });
@@ -3714,9 +3714,7 @@ impl SceneView for Viewport {
         } else {
             let worlds = &self.effect_worlds;
             self.effects
-                .lod_hidden(Vec3::from_array(camera.eye), camera.fov_degrees, |id| {
-                    worlds.get(&id).copied()
-                })
+                .lod_hidden(&camera, |id| worlds.get(&id).copied())
         };
         let filtered = self.batches.without(&lod_hidden);
         let batches: Vec<_> = self.batches.drawn(&filtered).collect();
@@ -4736,7 +4734,7 @@ fn draw_camera_marker(
     if selected {
         let forward = (Vec3::from_array(camera.target) - eye).normalize();
         let [right, up] = camera.axes();
-        let height = (camera.fov_degrees.to_radians() * 0.5).tan() * 2.0;
+        let height = camera.half_height(2.0);
         let target = eye + forward * 2.0;
         let corners = [
             target + up * height - right * height * 1.6,

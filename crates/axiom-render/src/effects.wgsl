@@ -39,9 +39,9 @@ fn vs_flare(
             let sample = clamp(pixel + vec2<f32>(f32(x), f32(y)) * 3.0, vec2<f32>(0.0), size - vec2<f32>(1.0));
             let depth = textureLoad(scene_depth, vec2<i32>(sample), 0).x;
             if source.w > 0.5 {
-                visible += select(0.0, 1.0, depth >= 0.99999);
+                visible += select(0.0, 1.0, depth <= 1e-6);
             } else {
-                visible += select(0.0, 1.0, depth >= source.z);
+                visible += select(0.0, 1.0, depth <= source.z);
             }
         }
     }
@@ -77,7 +77,8 @@ fn vs_fullscreen(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f
 @fragment
 fn fs_projector(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let depth = textureLoad(scene_depth, vec2<i32>(frag.xy), 0).x;
-    if depth >= 1.0 {
+    // 0 is as far as can be.
+    if depth <= 0.0 {
         discard;
     }
     let local = (frag.xy - camera.viewport.xy) / camera.viewport.zw;
@@ -133,13 +134,13 @@ fn fs_projector(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
 @vertex
 fn vs_sky(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
     let uv = vec2<f32>(f32((index << 1u) & 2u), f32(index & 2u));
-    return vec4<f32>(uv * 2.0 - vec2<f32>(1.0), 1.0, 1.0);
+    return vec4<f32>(uv * 2.0 - vec2<f32>(1.0), 0.0, 1.0);
 }
 
 @fragment
 fn fs_sky(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let local = (frag.xy - camera.viewport.xy) / camera.viewport.zw;
-    let far = camera.inverse_view_projection * vec4<f32>(local.x * 2.0 - 1.0, 1.0 - local.y * 2.0, 1.0, 1.0);
+    let far = camera.inverse_view_projection * vec4<f32>(local.x * 2.0 - 1.0, 1.0 - local.y * 2.0, 0.0, 1.0);
     let d = normalize(far.xyz / far.w - camera.eye.xyz);
     let sky = projector.view_projection;
     var rgb: vec3<f32>;
@@ -178,7 +179,7 @@ fn grid_lines(p: vec2<f32>, w: vec2<f32>, cell: f32) -> f32 {
 fn fs_grid(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let local = (frag.xy - camera.viewport.xy) / camera.viewport.zw;
     let ndc = vec2<f32>(local.x * 2.0 - 1.0, 1.0 - local.y * 2.0);
-    let far = camera.inverse_view_projection * vec4<f32>(ndc, 1.0, 1.0);
+    let far = camera.inverse_view_projection * vec4<f32>(ndc, 0.0, 1.0);
     let d = normalize(far.xyz / far.w - camera.eye.xyz);
     // Derivatives of the view ray are smooth across the horizon; those of
     // the ground point follow from them.
@@ -190,7 +191,7 @@ fn fs_grid(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     if abs(d.y) < 1e-5 || t <= 0.0 {
         discard;
     }
-    if depth < 1.0 {
+    if depth > 0.0 {
         // On a surface at the same height the surface wins.
         let point = camera.inverse_view_projection * vec4<f32>(ndc, depth, 1.0);
         if distance(point.xyz / point.w, camera.eye.xyz) < t * 1.001 + 0.02 {

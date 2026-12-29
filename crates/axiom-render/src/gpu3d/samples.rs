@@ -62,7 +62,7 @@ fn vs_all(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
 fn fs_depth(@builtin(position) at: vec4<f32>) -> @builtin(frag_depth) f32 {
     var nearest = textureLoad(samples, vec2<i32>(at.xy), 0).x;
     for (var i = 1; i < i32(textureNumSamples(samples)); i += 1) {
-        nearest = min(nearest, textureLoad(samples, vec2<i32>(at.xy), i).x);
+        nearest = max(nearest, textureLoad(samples, vec2<i32>(at.xy), i).x);
     }
     return nearest;
 }
@@ -184,7 +184,7 @@ impl Targets {
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: into,
                 depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(1.0),
+                    load: wgpu::LoadOp::Clear(0.0),
                     store: wgpu::StoreOp::Store,
                 }),
                 stencil_ops: None,

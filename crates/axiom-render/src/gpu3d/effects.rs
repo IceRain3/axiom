@@ -635,7 +635,7 @@ impl EffectRenderer {
         let depth_test = Some(wgpu::DepthStencilState {
             format: DEPTH_FORMAT,
             depth_write_enabled: false,
-            depth_compare: wgpu::CompareFunction::Less,
+            depth_compare: wgpu::CompareFunction::Greater,
             stencil: Default::default(),
             bias: Default::default(),
         });
@@ -761,7 +761,7 @@ impl EffectRenderer {
                 Some(wgpu::DepthStencilState {
                     format: DEPTH_FORMAT,
                     depth_write_enabled: false,
-                    depth_compare: wgpu::CompareFunction::LessEqual,
+                    depth_compare: wgpu::CompareFunction::GreaterEqual,
                     stencil: Default::default(),
                     bias: Default::default(),
                 }),
@@ -1075,7 +1075,9 @@ impl EffectRenderer {
                 bytemuck::bytes_of(&uniform),
             );
         }
-        if let Some(grid) = &frame.grid {
+        // Its lines are made for a camera with an eye.
+        let grid = (frame.grid.as_ref()).filter(|_| camera.orthographic.is_none());
+        if let Some(grid) = grid {
             let uniform = ProjectorUniform {
                 view_projection: [grid.minor, grid.major, grid.x_axis, grid.z_axis],
                 color: [0.0; 4],
@@ -1146,7 +1148,7 @@ impl EffectRenderer {
             pass.draw(0..3, 0..1);
             draws += 1;
         }
-        if frame.grid.is_some() {
+        if frame.grid.is_some() && camera.orthographic.is_none() {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Axiom grid"),
                 color_attachments: &[Some(color(wgpu::LoadOp::Load))],
@@ -1206,7 +1208,12 @@ impl EffectRenderer {
             let [x, y, z, _] = self.effects.get(id)?.last.emitter[3];
             Some((*id, Vec3::new(x, y, z)))
         });
-        let steps = layers(frame, eye, glass.far.iter().copied(), effects);
+        let steps = layers(
+            frame,
+            |at| camera.away(at),
+            glass.far.iter().copied(),
+            effects,
+        );
         if !steps.is_empty() {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Axiom transparent things"),

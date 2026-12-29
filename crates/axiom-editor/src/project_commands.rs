@@ -2866,7 +2866,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
     )?;
     context.command(
         "edit_camera",
-        "Edit a camera component {settings: {fov_degrees 1..179, front_fov_degrees (of what is drawn over the world; none: the same), clear skybox|solid_color, background [r,g,b] 0..1 (linear)}, main} of an object. With clear skybox the camera draws its object's Skybox component (or the default gradient sky).",
+        "Edit a camera component {settings: {fov_degrees 1..179, front_fov_degrees (of what is drawn over the world; none: the same), near (0.1) and far (2000) metres between which it sees, orthographic (null; else metres from the middle to the upper edge of the picture, everything in its size), clear skybox|solid_color, background [r,g,b] 0..1 (linear)}, main} of an object. With clear skybox the camera draws its object's Skybox component (or the default gradient sky).",
         json!({"type":"object","properties":{"id":{"type":"integer"},"settings":{"type":"object"},"main":{"type":"boolean"}},"required":["id","settings","main"],"additionalProperties":false}),
         json!({"type":"null"}),
         |services, input| {

@@ -771,7 +771,7 @@ impl Project {
                     self.cameras
                         .components
                         .iter()
-                        .map(|(&id, camera)| (id, camera.fov_degrees))
+                        .map(|(&id, camera)| (id, (camera.fov_degrees, camera.orthographic)))
                         .collect(),
                     self.graphic_bounds(root)?,
                 )?;

@@ -76,6 +76,24 @@ pub struct Camera3d {
     /// What is up on the screen, about: a camera that is tilted has its own.
     #[serde(default = "world_up")]
     pub up: [f32; 3],
+    /// Metres between which it sees things.
+    #[serde(default = "nearest")]
+    pub near: f32,
+    #[serde(default = "farthest")]
+    pub far: f32,
+    /// An orthographic camera sees everything in its true size: from its
+    /// middle to the upper edge of the picture so many metres. None: far
+    /// things are smaller, by `fov_degrees`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orthographic: Option<f32>,
+}
+
+fn nearest() -> f32 {
+    0.1
+}
+
+fn farthest() -> f32 {
+    2000.0
 }
 
 fn world_up() -> [f32; 3] {
@@ -89,6 +107,9 @@ impl Default for Camera3d {
             target: [0.0, 0.5, 0.0],
             fov_degrees: 50.0,
             up: world_up(),
+            near: nearest(),
+            far: farthest(),
+            orthographic: None,
         }
     }
 }
@@ -96,6 +117,60 @@ impl Default for Camera3d {
 impl Camera3d {
     /// Angles a camera may see, up and down together.
     pub const FOV: std::ops::RangeInclusive<f32> = 1.0..=179.0;
+    /// Where things begin to be seen, and where they end.
+    pub const NEAR: std::ops::RangeInclusive<f32> = 0.001..=1000.0;
+    pub const FAR: std::ops::RangeInclusive<f32> = 0.1..=100_000.0;
+    /// Half of the height an orthographic camera sees.
+    pub const HALF: std::ops::RangeInclusive<f32> = 0.001..=100_000.0;
+
+    /// What is wrong with how far it sees; None: nothing.
+    pub fn check_lens(near: f32, far: f32, orthographic: Option<f32>) -> Result<()> {
+        let told = |what: &str, range: &std::ops::RangeInclusive<f32>, value: f32| {
+            Error(format!(
+                "{what} of a camera is from {} to {}, not {value}",
+                range.start(),
+                range.end()
+            ))
+        };
+        for (what, range, value) in [
+            ("the near plane", Self::NEAR, near),
+            ("the far plane", Self::FAR, far),
+            ("the size", Self::HALF, orthographic.unwrap_or(1.0)),
+        ] {
+            if !range.contains(&value) {
+                return Err(told(what, &range, value));
+            }
+        }
+        if far <= near * 1.001 {
+            return Err(Error(format!(
+                "the far plane of a camera ({far}) is beyond the near one ({near})"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Half of the height it sees so far away.
+    pub fn half_height(&self, distance: f32) -> f32 {
+        let wide = (self.fov_degrees.to_radians() * 0.5).tan();
+        self.orthographic.unwrap_or(wide * distance)
+    }
+
+    pub fn forward(&self) -> Vec3 {
+        (Vec3::from_array(self.target) - Vec3::from_array(self.eye)).normalize_or_zero()
+    }
+
+    /// How far something is for this camera, squared: from its eye, or from
+    /// the plane of an orthographic one.
+    pub fn away(&self, place: Vec3) -> f32 {
+        let to = place - Vec3::from_array(self.eye);
+        match self.orthographic {
+            Some(_) => {
+                let depth = to.dot(self.forward());
+                depth * depth.abs()
+            }
+            None => to.length_squared(),
+        }
+    }
 
     /// The right and up axes of the picture.
     pub fn axes(&self) -> [Vec3; 2] {
@@ -108,7 +183,18 @@ impl Camera3d {
         [right, right.cross(forward).normalize_or_zero()]
     }
 
+    /// World to clip space: depth 0 at the near plane, 1 at the far one.
     pub fn view_projection(&self, aspect: f32) -> Result<Mat4> {
+        self.projected(aspect, self.near, self.far)
+    }
+
+    /// The same with the depth the other way round, 1 at the near plane, as
+    /// things are drawn: numbers are finest near 0, which far things need.
+    pub(crate) fn drawn(&self, aspect: f32) -> Result<Mat4> {
+        self.projected(aspect, self.far, self.near)
+    }
+
+    fn projected(&self, aspect: f32, near: f32, far: f32) -> Result<Mat4> {
         let eye = Vec3::from_array(self.eye);
         let target = Vec3::from_array(self.target);
         let up = Vec3::from_array(self.up);
@@ -126,10 +212,15 @@ impl Camera3d {
         {
             return Err(Error("invalid 3D camera".into()));
         }
-        Ok(
-            Mat4::perspective_rh(self.fov_degrees.to_radians(), aspect, 0.1, 2000.0)
-                * Mat4::look_at_rh(eye, target, up.normalize()),
-        )
+        Self::check_lens(self.near, self.far, self.orthographic)?;
+        let lens = match self.orthographic {
+            Some(half) => {
+                let wide = half * aspect;
+                Mat4::orthographic_rh(-wide, wide, -half, half, near, far)
+            }
+            None => Mat4::perspective_rh(self.fov_degrees.to_radians(), aspect, near, far),
+        };
+        Ok(lens * Mat4::look_at_rh(eye, target, up.normalize()))
     }
 
     fn schema() -> Value {

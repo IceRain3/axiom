@@ -3,6 +3,7 @@
 //! scene may have hundreds of them (clustered forward shading).
 use super::LightUniform;
 use crate::lighting::LocalLight;
+use crate::scene3d::Camera3d;
 use bytemuck::Zeroable;
 use glam::{Mat4, Vec3};
 
@@ -31,17 +32,18 @@ fn span(a: f32, b: f32) -> (f32, f32) {
 }
 
 impl Cells {
-    pub fn new(lights: &[LocalLight], view_projection: Mat4, eye: Vec3, ahead: Vec3) -> Self {
-        Self::of(GRID, lights, view_projection, eye, ahead)
+    pub fn new(lights: &[LocalLight], view_projection: Mat4, camera: &Camera3d) -> Self {
+        Self::of(GRID, lights, view_projection, camera)
     }
 
     pub fn of(
         grid: [u32; 3],
         lights: &[LocalLight],
         view_projection: Mat4,
-        eye: Vec3,
-        ahead: Vec3,
+        camera: &Camera3d,
     ) -> Self {
+        let (eye, ahead) = (Vec3::from_array(camera.eye), camera.forward());
+        let flat = camera.orthographic.is_some();
         let [across, down, deep] = grid;
         let depth_of = |light: &LocalLight| ahead.dot(Vec3::from_array(light.position) - eye);
         let reach = |light: &LocalLight| light.range * 1.01;
@@ -93,8 +95,14 @@ impl Cells {
                     let middle = row.dot(centre.extend(1.0));
                     let (low, high) = span(lean * (from - depth), lean * (to - depth));
                     let (low, high) = (middle + low - aside, middle + high + aside);
-                    let low = (low / from).min(low / to) - SLACK;
-                    let high = (high / from).max(high / to) + SLACK;
+                    let (low, high) = match flat {
+                        // As large far as near.
+                        true => (low - SLACK, high + SLACK),
+                        false => (
+                            (low / from).min(low / to) - SLACK,
+                            (high / from).max(high / to) + SLACK,
+                        ),
+                    };
                     // Written so that a broken number hides nothing.
                     if low > 1.0 || high < -1.0 {
                         return None;
@@ -159,11 +167,11 @@ impl LampBuffers {
         }
     }
 
-    pub fn cells(&self, lights: &[LocalLight], view: Mat4, eye: Vec3, ahead: Vec3) -> Cells {
+    pub fn cells(&self, lights: &[LocalLight], view: Mat4, camera: &Camera3d) -> Cells {
         #[cfg(test)]
-        return Cells::of(self.grid, lights, view, eye, ahead);
+        return Cells::of(self.grid, lights, view, camera);
         #[cfg(not(test))]
-        Cells::new(lights, view, eye, ahead)
+        Cells::new(lights, view, camera)
     }
 
     /// Write the lamps of a frame. Whether the buffers are other ones now.
@@ -220,7 +228,6 @@ pub(super) fn first<const N: usize>(lights: &[LocalLight]) -> [LightUniform; N] 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scene3d::Camera3d;
 
     fn random(seed: &mut u32) -> f32 {
         *seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
@@ -254,7 +261,6 @@ mod tests {
                 fov_degrees: 40.0 + 5.0 * round as f32,
                 ..Default::default()
             };
-            let (eye, target) = (Vec3::from(camera.eye), Vec3::from(camera.target));
             let view = camera.view_projection(1.7).unwrap();
             let lights: Vec<LocalLight> = (0..300)
                 .map(|_| LocalLight {
@@ -268,7 +274,7 @@ mod tests {
                     cone: None,
                 })
                 .collect();
-            let cells = Cells::new(&lights, view, eye, (target - eye).normalize());
+            let cells = Cells::new(&lights, view, &camera);
             for (at, light) in lights.iter().enumerate() {
                 for _ in 0..40 {
                     let way = Vec3::from_array(std::array::from_fn(|_| random(&mut seed) - 0.5));
@@ -298,7 +304,7 @@ mod tests {
     fn a_view_without_lamps_asks_none() {
         let camera = Camera3d::default();
         let view = camera.view_projection(1.0).unwrap();
-        let cells = Cells::new(&[], view, Vec3::from(camera.eye), Vec3::NEG_Z);
+        let cells = Cells::new(&[], view, &camera);
         assert!(cells
             .words
             .iter()
