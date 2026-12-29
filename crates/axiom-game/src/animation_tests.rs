@@ -1257,3 +1257,73 @@ fn a_place_beyond_the_world_is_told_with_the_limit() {
         }
     }
 }
+
+/// A KayKit-like skeleton: goals of IK beside the hips, under the same root.
+#[test]
+fn bones_that_carry_nothing_do_not_take_the_object_along() {
+    let bones = [
+        (1, "Hero", None),
+        (2, "root", Some(1)),
+        (3, "control-toe", Some(2)),
+        (4, "hips", Some(2)),
+        (5, "spine", Some(4)),
+        (6, "head", Some(5)),
+        (7, "arm", Some(5)),
+    ];
+    let scene = scene(&bones.map(|(id, name, parent)| (id, name, parent, [0.0; 3])));
+    let channel = |path: &str, ways: [f32; 3]| Channel {
+        path: path.into(),
+        property: Property::Translation,
+        interpolation: Interpolation::Linear,
+        times: vec![0.0, 0.5, 1.0],
+        values: ways.map(|z| [0.0, 0.0, z, 0.0]).to_vec(),
+    };
+    let run = |channels: Vec<Channel>, settings: AnimatorSettings| {
+        let clip = ModelClip {
+            channels,
+            ..clip("Clip", 1.0, 0.0)
+        };
+        let clips = BTreeMap::from([("0.aanim".to_owned(), Arc::new(clip))]);
+        let settings = AnimatorSettings {
+            clips: vec!["0.aanim".into()],
+            ..settings
+        };
+        let mut game = Game::with_setup(&scene, &Rules::physics_only(Vec::new()), |setup| {
+            setup.set_animators(&BTreeMap::from([(1, settings)]), &clips)
+        })
+        .unwrap();
+        let mut far = 0.0f32;
+        for _ in 0..60 {
+            steps(&mut game, 1);
+            far = far.max(at(&game, 1).z.abs());
+        }
+        far
+    };
+    let goal = || channel("root/control-toe", [0.0, 0.62, 0.0]);
+    let hips = |ways| channel("root/hips", ways);
+    let weighted = || AnimatorSettings {
+        weighted: ["root/hips", "root/hips/spine", "root/hips/spine/head"]
+            .map(String::from)
+            .to_vec(),
+        ..moved()
+    };
+    for settings in [moved, weighted] {
+        // On the spot, with the hips swaying.
+        assert_eq!(run(vec![goal(), hips([0.0, 0.1, 0.0])], settings()), 0.0);
+        // A real dash.
+        let far = run(vec![goal(), hips([0.0, 1.0, 2.0])], settings());
+        assert!((far - 2.0).abs() < 0.1, "{far}");
+        let far = run(vec![goal(), channel("root", [0.0, 1.0, 2.0])], settings());
+        assert!((far - 2.0).abs() < 0.1, "{far}");
+    }
+    // The bone that is chosen, by its name, and one that is not there.
+    let chosen = |bone: &str| AnimatorSettings {
+        root_bone: Some(bone.into()),
+        ..moved()
+    };
+    let far = run(vec![goal()], chosen("control-toe"));
+    assert!((far - 0.62).abs() < 0.05, "{far}");
+    assert_eq!(run(vec![hips([0.0, 1.0, 2.0])], chosen("root")), 0.0);
+    assert!(run(vec![hips([0.0, 1.0, 2.0])], chosen("tail")) > 1.5);
+    assert!(chosen(" ").validate().is_err());
+}

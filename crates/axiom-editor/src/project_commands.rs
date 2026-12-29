@@ -1345,6 +1345,39 @@ pub fn particles(session: &ProjectSession, id: u32) -> Result<Value> {
     }))
 }
 
+/// Paths of the objects under an Animator that takes its way from one of
+/// them.
+fn bones_under(
+    project: &axiom_project::Project,
+    id: u32,
+    settings: Option<&axiom_project::AnimatorSettings>,
+) -> Vec<String> {
+    if !settings.is_some_and(|settings| settings.root_motion) {
+        return Vec::new();
+    }
+    let mut children: BTreeMap<u32, Vec<&axiom_scene::Node>> = BTreeMap::new();
+    for node in &project.scene.nodes {
+        if let Some(parent) = node.parent {
+            children.entry(parent).or_default().push(node);
+        }
+    }
+    let mut paths = Vec::new();
+    let mut open = vec![(id, String::new())];
+    while let Some((at, above)) = open.pop() {
+        // More are no skeleton; and a scene that goes in a ring ends.
+        if paths.len() >= 2048 {
+            break;
+        }
+        for node in children.get(&at).into_iter().flatten().rev() {
+            open.push((node.id, format!("{above}{}/", node.name)));
+        }
+        if !above.is_empty() {
+            paths.push(above.trim_end_matches('/').to_owned());
+        }
+    }
+    paths
+}
+
 /// Animator section context: settings, each clip's name and length (or
 /// the error reading it), the clip files of the project and the preview.
 pub fn animator(session: &ProjectSession, id: u32) -> Result<Value> {
@@ -1384,6 +1417,7 @@ pub fn animator(session: &ProjectSession, id: u32) -> Result<Value> {
         "available": animation_files(session),
         "avatars": files_of(session, "avatar"),
         "controllers": files_of(session, "controller"),
+        "bones": bones_under(project, id, settings),
         "preview": preview,
         "playing": session.is_playing(),
         "selection": selection_of(session, id),
@@ -3302,7 +3336,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
     )?;
     context.read_command(
         "animator",
-        "Animator section context: {id, settings: {clips: [.aanim paths], clip (start index), play_on_start, looping, speed, layers: [{name, bones: [names or paths], weight 0..1, additive, looping, clip (start index or null)}]} or null, clips: [{path, name, duration, channels, retargeted (made for another humanoid skeleton and retargeted), mapped (bones it drives then), missing (channels without a bone), dropped (what a retargeted clip loses and why, or null)} or {path, error}], available: [.aanim files], avatars: [.aavatar files], controllers: [.acontroller files], preview: clip index or null, playing, selection}.",
+        "Animator section context: {id, settings: {clips: [.aanim paths], clip (start index), play_on_start, looping, speed, layers: [{name, bones: [names or paths], weight 0..1, additive, looping, clip (start index or null)}]} or null, clips: [{path, name, duration, channels, retargeted (made for another humanoid skeleton and retargeted), mapped (bones it drives then), missing (channels without a bone), dropped (what a retargeted clip loses and why, or null)} or {path, error}], available: [.aanim files], avatars: [.aavatar files], controllers: [.acontroller files], bones: [paths of the objects under it; only with root_motion], preview: clip index or null, playing, selection}.",
         json!({"type":"object","properties":{"id":{"type":"integer"}},"required":["id"],"additionalProperties":false}),
         json!({"type":"object"}),
         |services, input| {
@@ -3333,7 +3367,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
     )?;
     context.command(
         "set_animator",
-        "Replace an object's Animator settings: clips (list of .aanim paths under the project, at most 64), clip (index played on start), play_on_start, looping, speed (-10..10; negative plays backwards), avatar (an .aavatar file or null: how the skeleton stands in rest and which bone is which part of a body; see edit_avatar), controller (an .acontroller file or null: the graph of states that says which clips play; see animator_graph), root_motion (steps and turns of the clips move the object, through its Character Controller when it has one; false by default). Clips animate the object's children by name path (Armature/Hips/...). Validated and undoable.",
+        "Replace an object's Animator settings: clips (list of .aanim paths under the project), clip (index played on start), play_on_start, looping, speed (-10..10; negative plays backwards), avatar (an .aavatar file or null: how the skeleton stands in rest and which bone is which part of a body; see edit_avatar), controller (an .acontroller file or null: the graph of states that says which clips play; see animator_graph), root_motion (steps and turns of the clips move the object, through its Character Controller when it has one; false by default), root_bone (the bone whose way that is, by path or name; null: the topmost that travels of the hips and what is above them). Clips animate the object's children by name path (Armature/Hips/...). Validated and undoable.",
         json!({"type":"object","properties":{"id":{"type":"integer"},"settings":{"type":"object"}},"required":["id","settings"],"additionalProperties":false}),
         json!({"type":"null"}),
         |services, input| {

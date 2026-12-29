@@ -66,6 +66,14 @@ pub struct AnimatorSettings {
     /// bones.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub root_motion: bool,
+    /// The bone whose way that is, by its path or name. None: the topmost of
+    /// those that carry the body.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_bone: Option<String>,
+    /// Bones its meshes hang on, by their paths; hosts fill it when nothing
+    /// else tells which carry the body.
+    #[serde(skip)]
+    pub weighted: Vec<String>,
     /// The graph of states (`.acontroller`) that says which clips play. None:
     /// scripts do.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -139,6 +147,8 @@ impl Default for AnimatorSettings {
             layers: Vec::new(),
             avatar: None,
             root_motion: false,
+            root_bone: None,
+            weighted: Vec::new(),
             controller: None,
             graph: None,
         }
@@ -171,6 +181,12 @@ impl AnimatorSettings {
             return Err(Error(format!(
                 "the avatar {path} must be an .aavatar file under the project"
             )));
+        }
+        let bone = self.root_bone.as_ref();
+        if bone.is_some_and(|bone| bone.trim().is_empty() || bone.len() > 1024) {
+            return Err(Error(
+                "the root bone of an Animator needs the name of a bone; none: it is found".into(),
+            ));
         }
         let controller = self.controller.as_ref();
         let controller = controller.filter(|path| !path.ends_with(".acontroller") || !inside(path));
@@ -361,13 +377,16 @@ pub(crate) type Clips = [Arc<BoundClip>];
 pub(crate) struct Ways {
     /// By clip; None: it stays where it is.
     motions: Vec<Option<RootMotion>>,
+    carriers: Vec<usize>,
     scratch: Pose,
 }
 
 impl Ways {
-    fn new(rig: &Rig, clips: &Clips) -> Self {
+    fn new(rig: &Rig, clips: &Clips, carriers: Vec<usize>) -> Self {
+        let of = |clip: &Arc<BoundClip>| RootMotion::of(rig, clip, &carriers);
         Self {
-            motions: clips.iter().map(|clip| RootMotion::of(rig, clip)).collect(),
+            motions: clips.iter().map(of).collect(),
+            carriers,
             scratch: Pose::new(rig),
         }
     }
@@ -729,6 +748,15 @@ struct Animator {
 }
 
 impl Animator {
+    fn carriers(&self) -> Vec<usize> {
+        axiom_animation::root_motion::carriers(
+            &self.rig,
+            self.settings.root_bone.as_deref(),
+            self.avatar.as_deref(),
+            &self.settings.weighted,
+        )
+    }
+
     fn restart(&mut self) {
         self.speed = self.settings.speed;
         self.holds.clear();
@@ -1534,9 +1562,16 @@ impl SceneAnimators {
                 .map(|clip| Animator::bind_values(&animator.rig, clip))
                 .collect();
             animator.bind_loose();
+            if let Some(bone) = settings.root_bone.as_ref().filter(|_| settings.root_motion) {
+                if axiom_animation::root_motion::bone(&animator.rig, bone).is_none() {
+                    result.tell(format!(
+                        "the Animator has no root bone {bone}: the one that carries the body is taken"
+                    ));
+                }
+            }
             animator.ways = settings
                 .root_motion
-                .then(|| Ways::new(&animator.rig, &animator.clips));
+                .then(|| Ways::new(&animator.rig, &animator.clips, animator.carriers()));
             if let Some(graph) = &settings.graph {
                 let find = |name: &str| animator.find(name);
                 let machine = Machine::new(graph, &animator.rig, settings.looping, find);
@@ -2059,7 +2094,11 @@ impl SceneAnimators {
                 .collect();
             animator.bind_loose();
             if let Some(ways) = &mut animator.ways {
-                *ways = Ways::new(&animator.rig, &animator.clips);
+                *ways = Ways::new(
+                    &animator.rig,
+                    &animator.clips,
+                    std::mem::take(&mut ways.carriers),
+                );
             }
             animator.evaluate();
         }
@@ -2093,7 +2132,8 @@ impl SceneAnimators {
         let avatar = animator.avatar.as_deref();
         let clip = Arc::new(BoundClip::bind_avatar(clip, &animator.rig, avatar));
         if let Some(ways) = &mut animator.ways {
-            ways.motions.push(RootMotion::of(&animator.rig, &clip));
+            let motion = RootMotion::of(&animator.rig, &clip, &ways.carriers);
+            ways.motions.push(motion);
         }
         let values = Animator::bind_values(&animator.rig, &clip);
         animator.values.push(values);

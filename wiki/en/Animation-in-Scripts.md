@@ -66,7 +66,8 @@ Usually a script moves the object and the clip walks on the spot. When the clip 
 
 - With a Character Controller the character is stopped by walls. As usual it is a script that lets it fall: `ctx.simple_move = vec3(0, 0, 0)`.
 - A Rigidbody goes at the speed of the clip, gravity moves it up and down.
-- What counts is what the topmost bone does that goes anywhere, usually the hips. Heights and leaning stay in the pose. Swaying by less than 5 cm does not count.
+- What counts is the way of the hips or of a bone above them, the topmost that goes anywhere. Helper bones (IK goals, attachments) do not move the object. The avatar tells the hips; without one they are found by the bones the model hangs on. Another bone can be chosen under **Root bone**, like Root node in Unity.
+- Heights and leaning stay in the pose. A clip that comes back to its place moves the object only when it went farther than 30 cm: the sway of the hips in a step or a blow stays in the pose.
 - In transitions and mixes the ways are mixed like the poses. Layers do not move the object.
 
 It is off by default.

@@ -397,6 +397,23 @@ pub struct ModelSkin {
 }
 
 impl ModelSkin {
+    /// The joints some of the mesh really hangs on.
+    pub fn weighted(&self) -> Vec<String> {
+        let mut used = vec![false; self.joints.len()];
+        for own in &self.influences {
+            for (joint, weight) in own.joints.iter().zip(own.weights) {
+                if let Some(used) = used.get_mut(usize::from(*joint)) {
+                    *used |= weight > 0.01;
+                }
+            }
+        }
+        let joints = self.joints.iter().zip(used);
+        joints
+            .filter(|(_, used)| *used)
+            .map(|(path, _)| path.clone())
+            .collect()
+    }
+
     pub fn validate(&self) -> Result<()> {
         if self.version != 1 {
             return Err(Error("unsupported skin version".into()));

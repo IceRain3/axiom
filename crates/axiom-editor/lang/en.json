@@ -1564,5 +1564,7 @@
   "Как в освещении": "As in Lighting",
   "Нет (точные цвета)": "None (exact colours)",
   "Reinhard (мягкая)": "Reinhard (soft)",
-  "ACES (как в кино)": "ACES (like film)"
+  "ACES (как в кино)": "ACES (like film)",
+  "Корневая кость": "Root bone",
+  "Чей путь двигает объект. Авто — таз или кость над ним, которая несёт тело": "Whose way moves the object. Auto: the hips or a bone above them, one that carries the body"
 }

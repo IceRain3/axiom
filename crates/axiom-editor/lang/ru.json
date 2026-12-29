@@ -476,5 +476,6 @@
   "the picture {}: {}": "картинка {}: {}",
   "an object is at most {} km from the middle of the world along an axis, not at {}, {}, {}: use ctx.shift_world in a large world": "объект может быть не дальше {} км от середины мира по оси, а задано {}, {}, {}: в большом мире используйте ctx.shift_world",
   "the place, turn or size of an object is no number: a division by zero, or a size of 0 above it": "место, поворот или размер объекта — не число: деление на ноль или размер 0 у родителя",
-  "the function in brackets uses a variable that is being worked on: take the list out first, as in let list = ctx.state.list; list.sort(|a, b| …)": "функция в скобках обращается к переменной, с которой сейчас идёт работа: сначала достаньте список, например let list = ctx.state.list; list.sort(|a, b| …)"
+  "the function in brackets uses a variable that is being worked on: take the list out first, as in let list = ctx.state.list; list.sort(|a, b| …)": "функция в скобках обращается к переменной, с которой сейчас идёт работа: сначала достаньте список, например let list = ctx.state.list; list.sort(|a, b| …)",
+  "the Animator has no root bone {}: the one that carries the body is taken": "у аниматора нет корневой кости {}: взята та, что несёт тело"
 }

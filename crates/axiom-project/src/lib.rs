@@ -665,8 +665,8 @@ impl Project {
         // Kept until the game is made: what needs a file again has it.
         let clips = self.load_animation_clips(root)?;
         let avatars = self.load_avatars(root)?;
-        let animators = self.animators.with_graphs(root)?;
         let held = self.held_assets(root)?;
+        let animators = self.animators.ready(root, self, &held)?;
         let shapes = self.known_shapes(root, &held)?;
         let scene = self.checked_scene(false)?;
         if !valid {

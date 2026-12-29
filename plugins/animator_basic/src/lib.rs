@@ -8,6 +8,7 @@ use axiom_plugin_sdk::prelude::*;
 
 const PANEL: &str = "section";
 const ADD: &str = "— добавить клип —";
+const FOUND: &str = "Авто";
 const NONE: &str = "— нет —";
 
 #[derive(Default)]
@@ -190,15 +191,34 @@ fn section(context: &Value) -> Ui {
             )
             .with_hint("Шаги и повороты клипа двигают сам объект, а не только кости")],
         ),
-        Ui::property(
-            "При запуске",
-            [Ui::checkbox(
-                "",
-                settings["play_on_start"].as_bool().unwrap_or(true),
-                &action("play_on_start"),
-            )],
-        ),
     ]);
+    if settings["root_motion"] == true {
+        let bones = context["bones"].as_array().into_iter().flatten();
+        let bones: Vec<&str> = bones.filter_map(Value::as_str).collect();
+        let bone = settings["root_bone"].as_str();
+        let own = bone.filter(|own| !bones.contains(own));
+        let options = [FOUND].into_iter().chain(own).chain(bones);
+        rows.push(Ui::property(
+            "Корневая кость",
+            [Ui::select(
+                "",
+                bone.unwrap_or(FOUND),
+                options.map(str::to_owned),
+                &action("root_bone"),
+            )
+            .with_hint(
+                "Чей путь двигает объект. Авто — таз или кость над ним, которая несёт тело",
+            )],
+        ));
+    }
+    rows.extend([Ui::property(
+        "При запуске",
+        [Ui::checkbox(
+            "",
+            settings["play_on_start"].as_bool().unwrap_or(true),
+            &action("play_on_start"),
+        )],
+    )]);
     rows.extend(layers(settings, &clips, &action));
     rows.extend([Ui::hint(if playing {
         "Идёт игра: аниматоры играют сами."
@@ -380,6 +400,10 @@ fn apply(
             settings[field] = json!(value
                 .as_bool()
                 .ok_or_else(|| PluginError::invalid(format!("{field} expects a boolean")))?);
+        }
+        "root_bone" => {
+            let bone = value.as_str().filter(|bone| *bone != FOUND);
+            settings["root_bone"] = json!(bone);
         }
         "avatar" => {
             let path = value.as_str().filter(|path| *path != NONE);
@@ -624,6 +648,15 @@ mod tests {
         assert!(ui.contains("new_graph/4") && ui.contains("root_motion/4"));
         apply(&mut settings, "root_motion", None, &json!(true)).unwrap();
         assert_eq!(settings["root_motion"], true);
+        assert!(!ui.contains("root_bone/4"), "only with root motion");
+        context["settings"] = settings.clone();
+        context["bones"] = json!(["Rig", "Rig/root"]);
+        let ui = text(&section(&context));
+        assert!(ui.contains("root_bone/4") && ui.contains("Rig/root"));
+        apply(&mut settings, "root_bone", None, &json!("Rig/root")).unwrap();
+        assert_eq!(settings["root_bone"], "Rig/root");
+        apply(&mut settings, "root_bone", None, &json!(FOUND)).unwrap();
+        assert!(settings["root_bone"].is_null());
         apply(
             &mut settings,
             "controller",

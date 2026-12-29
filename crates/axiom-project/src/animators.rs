@@ -72,6 +72,62 @@ impl Animators {
         players.filter_map(|settings| settings.controller.as_deref())
     }
 
+    /// The Animators with the controllers they name, read, and with the bones
+    /// of their meshes where nothing else tells which carry the body.
+    pub(crate) fn ready(
+        &self,
+        root: &Path,
+        project: &Project,
+        held: &[Arc<axiom_assets::Asset>],
+    ) -> Result<BTreeMap<u32, AnimatorSettings>> {
+        let mut components = self.with_graphs(root)?;
+        let wants = |settings: &AnimatorSettings| {
+            // An avatar tells it, unless it has no hips.
+            let hips = |path: &String| {
+                load_avatar(root, path).is_ok_and(|avatar| avatar.parts.contains_key("hips"))
+            };
+            settings.root_motion
+                && settings.root_bone.is_none()
+                && !settings.avatar.as_ref().is_some_and(hips)
+        };
+        if !components.values().any(wants) {
+            return Ok(components);
+        }
+        let parents: BTreeMap<u32, Option<u32>> = {
+            let nodes = project.scene.nodes.iter();
+            nodes.map(|node| (node.id, node.parent)).collect()
+        };
+        let skins: BTreeMap<&str, &str> = {
+            let assets = project.visual.materials.keys().zip(held);
+            assets
+                .filter_map(|(path, asset)| Some((path.as_str(), asset.material.skin.as_deref()?)))
+                .collect()
+        };
+        let mut bones: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+        for node in &project.scene.nodes {
+            let Some(skin) = node.asset.as_deref().and_then(|asset| skins.get(asset)) else {
+                continue;
+            };
+            let above =
+                std::iter::successors(Some(node.id), |id| parents.get(id).copied().flatten());
+            let Some(animator) = above.take(256).find(|id| components.contains_key(id)) else {
+                continue;
+            };
+            let settings = components.get_mut(&animator).expect("found above");
+            if !wants(settings) {
+                continue;
+            }
+            if !bones.contains_key(skin) {
+                // What is wrong with it is told by those that draw it.
+                let read = axiom_assets::resolve_file(root, Path::new(skin))
+                    .and_then(|file| axiom_animation::model::ModelSkin::load(&file));
+                bones.insert(skin, read.map_or(Vec::new(), |skin| skin.weighted()));
+            }
+            settings.weighted.extend(bones[skin].iter().cloned());
+        }
+        Ok(components)
+    }
+
     /// The Animators with the controllers they name, read.
     pub(crate) fn with_graphs(&self, root: &Path) -> Result<BTreeMap<u32, AnimatorSettings>> {
         let mut components = self.components.clone();
