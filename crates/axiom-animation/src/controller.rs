@@ -66,6 +66,11 @@ pub enum Motion {
     Plane {
         by: [String; 2],
         points: Vec<Point<[f32; 2]>>,
+        /// By direction and distance from the middle, for steps to all
+        /// sides: halfway between forwards and sideways is a whole step
+        /// that way and not half a stand. Else by the places alone.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        directional: bool,
     },
 }
 
@@ -116,7 +121,14 @@ impl Motion {
                     (None, None) => {}
                 }
             }
-            Self::Plane { by, points } => {
+            Self::Plane {
+                by,
+                points,
+                directional: true,
+            } => {
+                by_direction(points, [value(&by[0]), value(&by[1])], shares);
+            }
+            Self::Plane { by, points, .. } => {
                 let at = [value(&by[0]), value(&by[1])];
                 // Each fades towards every other: 1 at itself, 0 at that.
                 shares.extend(points.iter().enumerate().map(|(own, point)| {
@@ -130,15 +142,57 @@ impl Motion {
                     });
                     share.fold(1.0f32, f32::min).max(0.0)
                 }));
-                let all: f32 = shares.iter().sum();
-                if all > 1e-6 {
-                    shares.iter_mut().for_each(|share| *share /= all);
-                } else if let Some(first) = shares.first_mut() {
-                    *first = 1.0;
-                }
+                make_one(shares);
             }
         }
     }
+}
+
+fn make_one(shares: &mut [f32]) {
+    let all: f32 = shares.iter().sum();
+    if all > 1e-6 {
+        shares.iter_mut().for_each(|share| *share /= all);
+    } else if let Some(first) = shares.first_mut() {
+        *first = 1.0;
+    }
+}
+
+/// Unity's Freeform Directional: each clip fades towards every other by how
+/// far from the middle and in which direction the place is between them.
+fn by_direction(points: &[Point<[f32; 2]>], at: [f32; 2], shares: &mut Vec<f32>) {
+    /// How much a direction counts next to a distance.
+    const TURN: f32 = 2.0;
+    let long = |[x, y]: [f32; 2]| x.hypot(y);
+    let far = long(at);
+    // In the middle there is no direction to go by.
+    let middle = points.iter().position(|point| long(point.at) < 1e-6);
+    if let (Some(middle), true) = (middle, far < 1e-6) {
+        shares.resize(points.len(), 0.0);
+        shares[middle] = 1.0;
+        return;
+    }
+    let angle = |from: [f32; 2], to: [f32; 2]| {
+        let cross = from[0] * to[1] - from[1] * to[0];
+        TURN * cross.atan2(from[0] * to[0] + from[1] * to[1])
+    };
+    shares.extend(points.iter().enumerate().map(|(own, point)| {
+        let size = long(point.at);
+        let others = points.iter().enumerate();
+        let others = others.filter(|(other, _)| *other != own);
+        let share = others.map(|(_, other)| {
+            let to = long(other.at);
+            let mean = ((size + to) * 0.5).max(1e-6);
+            // The middle is in every direction.
+            let turned = size > 1e-6 && to > 1e-6;
+            let turn = |place: [f32; 2]| if turned { angle(point.at, place) } else { 0.0 };
+            let way = [(to - size) / mean, turn(other.at)];
+            let from = [(far - size) / mean, turn(at)];
+            let long = way[0] * way[0] + way[1] * way[1];
+            1.0 - (from[0] * way[0] + from[1] * way[1]) / long.max(1e-12)
+        });
+        share.fold(1.0f32, f32::min).max(0.0)
+    }));
+    make_one(shares);
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -532,10 +586,51 @@ mod tests {
                 point([1.0, 0.0], "Right"),
                 point([-1.0, 0.0], "Left"),
             ],
+            directional: false,
         };
         assert_eq!(of(&plane, 0.0, 0.0), [1.0, 0.0, 0.0, 0.0]);
         assert_eq!(of(&plane, 0.0, 1.0), [0.0, 1.0, 0.0, 0.0]);
         let shares = of(&plane, 0.7, 0.7);
         assert!((shares[1] - shares[2]).abs() < 1e-5 && shares[3] == 0.0);
+        assert!(shares[0] > 0.2, "{shares:?}");
+        // Of old files it is not said.
+        let text = serde_json::to_string(&plane).unwrap();
+        assert!(!text.contains("directional"), "{text}");
+        assert_eq!(serde_json::from_str::<Motion>(&text).unwrap(), plane);
+
+        let Motion::Plane { by, mut points, .. } = plane else {
+            unreachable!()
+        };
+        points.push(point([0.0, -1.0], "Back"));
+        points.push(point([0.0, 2.0], "Run"));
+        let plane = Motion::Plane {
+            by,
+            points,
+            directional: true,
+        };
+        for (x, y, own) in [(0.0, 0.0, 0), (0.0, 1.0, 1), (1.0, 0.0, 2), (0.0, 2.0, 5)] {
+            let shares = of(&plane, x, y);
+            assert!((shares[own] - 1.0).abs() < 1e-5, "{x} {y}: {shares:?}");
+        }
+        // Aside and forwards at a whole step nobody stands.
+        let shares = of(&plane, 0.7, 0.7);
+        assert!(shares[0] < 0.02, "{shares:?}");
+        assert!((shares[1] - shares[2]).abs() < 1e-5 && shares[1] > 0.45);
+        // Half a step on the way of a clip is half a stand; far outside all
+        // is as at the edge.
+        let shares = of(&plane, 0.5, 0.0);
+        assert!((shares[0] - 0.5).abs() < 1e-5 && (shares[2] - 0.5).abs() < 1e-5);
+        assert!(of(&plane, 9.0, 0.0)[2] > 0.99);
+        // Without a middle too, and right in it.
+        let Motion::Plane { by, mut points, .. } = plane else {
+            unreachable!()
+        };
+        points.remove(0);
+        let plane = Motion::Plane {
+            by,
+            points,
+            directional: true,
+        };
+        assert!(of(&plane, 0.0, 0.0).iter().all(|share| share.is_finite()));
     }
 }

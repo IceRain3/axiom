@@ -28,6 +28,7 @@ const MOTIONS: [(&str, &str); 3] = [
     ("line", "Смесь по числу"),
     ("plane", "Смесь по двум числам"),
 ];
+const WAYS: [(&str, &str); 2] = [("false", "По месту"), ("true", "По направлению")];
 const LOOPS: [(Option<bool>, &str); 3] = [
     (None, "Как у клипа"),
     (Some(true), "Да"),
@@ -339,6 +340,14 @@ impl AnimatorGraph {
                 rows.push(Ui::row(line));
             }
             rows.push(Ui::button("Добавить клип в смесь", "state/add"));
+            if kind == "plane" {
+                let way = (motion["plane"]["directional"] == true).to_string();
+                rows.push(Ui::property(
+                    "Смешивать",
+                    [Ui::select("", label(&WAYS, &way), labels(&WAYS), "state/directional")
+                        .with_hint("По направлению — для шагов во все стороны: вперёд и вбок вместе — это полный шаг наискосок, а не наполовину стоянка")],
+                ));
+            }
         }
         let looping = LOOPS
             .iter()
@@ -738,7 +747,8 @@ impl AnimatorGraph {
                         let points = had.iter().enumerate();
                         let points =
                             points.map(|(at, clip)| json!({"at": [0.0, at as f64], "clip": clip}));
-                        json!({"plane": {"by": [first, second],
+                        // The first clip stands in the middle: steps go from there.
+                        json!({"plane": {"by": [first, second], "directional": true,
                             "points": points.collect::<Vec<_>>()}})
                     }
                 };
@@ -755,6 +765,9 @@ impl AnimatorGraph {
                 } else {
                     *item(&mut point["at"], rest.get(2).copied())? = value.clone();
                 }
+            }
+            "directional" => {
+                state["motion"]["plane"]["directional"] = json!(key_of(&WAYS, value)? == "true");
             }
             "point" => {
                 let point = item(&mut state["motion"][kind]["points"], rest.get(1).copied())?;

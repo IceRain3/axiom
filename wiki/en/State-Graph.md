@@ -37,6 +37,8 @@ Select a state, and its settings come below the graph.
 - **Clip**: one clip, by its name in the list of the Animator. So characters with clips of their own under the same names can share a controller.
 - **Mix by a number**: several clips on a line: 0 is `Idle`, 2 is `Walk`, 6 is `Run`. Between the points the clips are mixed.
 - **Mix by two numbers**: clips on a plane: forwards, back, left, right. For strafing.
+  - **Mix: By direction** (Freeform Directional in Unity) is for steps to all sides. Forwards and right together are a whole step across. New mixes begin so.
+  - **By place** (Freeform Cartesian) is for numbers that mean different things, like speed and turn. Mixes made before stay so: switch those for strafing yourself.
 - **Speed**: a factor, and a parameter to multiply it with.
 - **Loop**: As the clip, Yes or No.
 
