@@ -27,7 +27,7 @@ const MAX_LOG_LINES: usize = 128;
 const MAX_LOG_LINE: usize = 2048;
 const HOST_IMPORTS: [&str; 5] = ["call", "result", "log", "data_get", "data_set"];
 
-pub(crate) fn wasm_engine() -> WasmEngine {
+fn wasm_engine() -> WasmEngine {
     let mut config = Config::default();
     config.consume_fuel(true);
     WasmEngine::new(&config)
@@ -355,8 +355,32 @@ fn linker(engine: &WasmEngine) -> Result<Linker<HostState>> {
     Ok(linker)
 }
 
+/// A module that was translated, for all instances of it. Each has an engine
+/// of its own: an engine keeps what it ever translated until it is dropped.
+#[derive(Clone)]
+pub(crate) struct Compiled {
+    engine: WasmEngine,
+    module: Module,
+    bytes: std::sync::Arc<[u8]>,
+}
+
+impl Compiled {
+    /// `known` when it was made from the same bytes, else another one.
+    pub fn of(known: Option<&Self>, bytes: &[u8]) -> Result<Self> {
+        if let Some(known) = known.filter(|known| *known.bytes == *bytes) {
+            return Ok(known.clone());
+        }
+        let engine = wasm_engine();
+        Ok(Self {
+            module: compile(&engine, bytes)?,
+            engine,
+            bytes: bytes.into(),
+        })
+    }
+}
+
 /// Compile a module and reject any import outside the host ABI.
-pub(crate) fn compile(engine: &WasmEngine, bytes: &[u8]) -> Result<Module> {
+fn compile(engine: &WasmEngine, bytes: &[u8]) -> Result<Module> {
     let module =
         Module::new(engine, bytes).map_err(|error| Error(format!("invalid module: {error}")))?;
     for import in module.imports() {
@@ -390,6 +414,7 @@ pub(crate) struct Loaded {
     save_state: Option<TypedFunc<(), i64>>,
     load_state: Option<TypedFunc<(i32, i32), i64>>,
     fuel: u64,
+    compiled: Compiled,
     /// Changes whenever the plugin's own state may have (never repeats, not
     /// even after a reload), so results of its read commands can be kept.
     pub version: u64,
@@ -426,7 +451,8 @@ fn required<P: wasmi::WasmParams, R: wasmi::WasmResults>(
 }
 
 impl Loaded {
-    pub fn instantiate(engine: &WasmEngine, module: &Module, manifest: &Manifest) -> Result<Self> {
+    pub fn instantiate(compiled: Compiled, manifest: &Manifest) -> Result<Self> {
+        let Compiled { engine, module, .. } = &compiled;
         let limits = StoreLimitsBuilder::new()
             .memory_size(manifest.memory_bytes())
             .instances(1)
@@ -480,7 +506,13 @@ impl Loaded {
             store,
             fuel,
             version: next_version(),
+            compiled,
         })
+    }
+
+    /// What it is an instance of.
+    pub fn compiled(&self) -> &Compiled {
+        &self.compiled
     }
 
     /// The plugin's state may have changed.

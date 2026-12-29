@@ -3,9 +3,7 @@
 use crate::contract::Contract;
 use crate::manifest::{Manifest, MANIFEST_FILE};
 use crate::plugin::{command_signature, leak, validate_description, Slot, SlotRef, WasmPlugin};
-use crate::runtime::{
-    compile, wasm_engine, CallError, DataBlock, Loaded, MenuEntry, Panel, PluginData,
-};
+use crate::runtime::{CallError, Compiled, DataBlock, Loaded, MenuEntry, Panel, PluginData};
 use axiom_core::{Engine, Error, Plugin, PluginContext, Result, Services};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -14,7 +12,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use wasmi::Engine as WasmEngine;
 
 /// Host-owned plugin configuration inside the plugin directory.
 pub const CONFIG_FILE: &str = "axiom-plugins.json";
@@ -161,7 +158,6 @@ impl LoadReport {
 }
 
 struct Registry {
-    engine: WasmEngine,
     dir: PathBuf,
     contract_dirs: Vec<PathBuf>,
     require_approval: bool,
@@ -358,8 +354,12 @@ impl WasmHost {
                 )));
             }
         }
-        let (mut loaded, description, fingerprint) =
-            prepare(&self.0.engine, &slot.dir, &manifest, &self.0.contract_dirs)?;
+        let (mut loaded, description, fingerprint) = prepare(
+            Some(slot.loaded.compiled()),
+            &slot.dir,
+            &manifest,
+            &self.0.contract_dirs,
+        )?;
         let old = command_signature(&slot.description);
         let new = command_signature(&description);
         if old != new {
@@ -466,15 +466,14 @@ fn read_limited(path: &Path, limit: u64) -> Result<Vec<u8>> {
 
 /// Compile, instantiate, describe and structurally verify one plugin.
 fn prepare(
-    engine: &WasmEngine,
+    known: Option<&Compiled>,
     dir: &Path,
     manifest: &Manifest,
     contract_dirs: &[PathBuf],
 ) -> Result<(Loaded, crate::runtime::Description, u64)> {
     let manifest_bytes = read_limited(&dir.join(MANIFEST_FILE), 64 * 1024)?;
     let bytes = read_limited(&dir.join(&manifest.module), MAX_MODULE_BYTES)?;
-    let module = compile(engine, &bytes)?;
-    let mut loaded = Loaded::instantiate(engine, &module, manifest)?;
+    let mut loaded = Loaded::instantiate(Compiled::of(known, &bytes)?, manifest)?;
     let description =
         loaded
             .refuel()
@@ -538,7 +537,7 @@ fn install(
     tests: Option<&Factory>,
 ) -> Result<SlotRef> {
     let (loaded, description, fingerprint) = prepare(
-        &registry.engine,
+        None,
         &candidate.dir,
         &candidate.manifest,
         &registry.contract_dirs,
@@ -548,7 +547,6 @@ fn install(
         contract.run_tests(|| {
             let mut fresh = factory()?;
             let host = WasmHost(Arc::new(Registry {
-                engine: registry.engine.clone(),
                 dir: registry.dir.clone(),
                 contract_dirs: registry.contract_dirs.clone(),
                 require_approval: false,
@@ -589,7 +587,6 @@ fn install(
 /// reported as skipped and the engine keeps running without it.
 pub fn load(engine: &mut Engine, options: LoadOptions) -> Result<LoadReport> {
     let registry = Arc::new(Registry {
-        engine: wasm_engine(),
         dir: options.dir.clone(),
         contract_dirs: options.contract_dirs.clone(),
         require_approval: options.require_approval,
@@ -772,7 +769,6 @@ pub fn check(
 ) -> Result<Value> {
     let manifest = Manifest::load(&dir.join(MANIFEST_FILE))?;
     let registry = Registry {
-        engine: wasm_engine(),
         dir: dir.parent().map(Path::to_path_buf).unwrap_or_default(),
         contract_dirs,
         require_approval: false,
@@ -782,7 +778,6 @@ pub fn check(
     let factory: Factory = Box::new(factory);
     let mut engine = factory()?;
     let scratch = WasmHost(Arc::new(Registry {
-        engine: registry.engine.clone(),
         dir: registry.dir.clone(),
         contract_dirs: registry.contract_dirs.clone(),
         require_approval: false,

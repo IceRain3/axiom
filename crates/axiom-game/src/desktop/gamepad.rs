@@ -7,6 +7,46 @@ use gilrs::{Axis, Button, EventType, GamepadId, Gilrs};
 
 const MAX_EVENTS_PER_FRAME: usize = 256;
 
+/// The system's gamepads. Opening them starts threads that go on as long as
+/// the process does, so whoever is done leaves them to the next one.
+struct Pads(Option<Gilrs>);
+
+static SPARE: std::sync::Mutex<Option<Gilrs>> = std::sync::Mutex::new(None);
+
+impl Pads {
+    fn open() -> Result<Self> {
+        let spare = SPARE.lock().ok().and_then(|mut spare| spare.take());
+        let mut gilrs = match spare {
+            Some(gilrs) => gilrs,
+            None => Gilrs::new().map_err(|error| Error(error.to_string()))?,
+        };
+        // What was pressed before is nobody's any more.
+        while gilrs.next_event().is_some() {}
+        Ok(Self(Some(gilrs)))
+    }
+}
+
+impl Drop for Pads {
+    fn drop(&mut self) {
+        if let Ok(mut spare) = SPARE.lock() {
+            *spare = self.0.take();
+        }
+    }
+}
+
+impl std::ops::Deref for Pads {
+    type Target = Gilrs;
+    fn deref(&self) -> &Gilrs {
+        self.0.as_ref().expect("held until the end")
+    }
+}
+
+impl std::ops::DerefMut for Pads {
+    fn deref_mut(&mut self) -> &mut Gilrs {
+        self.0.as_mut().expect("held until the end")
+    }
+}
+
 /// A single selected controller, with signed axes and digital button slots.
 /// Slots must be distinct from keyboard and mouse slots.
 #[derive(Clone)]
@@ -71,7 +111,7 @@ fn normalize(value: f32, dead_zone: f32) -> f32 {
 }
 
 pub(super) struct GamepadInput {
-    gilrs: Gilrs,
+    gilrs: Pads,
     controls: GamepadControls,
     active: Option<GamepadId>,
 }
@@ -79,7 +119,7 @@ pub(super) struct GamepadInput {
 impl GamepadInput {
     pub(super) fn new(controls: GamepadControls, desktop: &DesktopControls) -> Result<Self> {
         controls.validate(desktop)?;
-        let gilrs = Gilrs::new().map_err(|error| Error(error.to_string()))?;
+        let gilrs = Pads::open()?;
         Ok(Self {
             gilrs,
             controls,
@@ -214,7 +254,7 @@ fn pad_control(name: &str) -> Option<PadControl> {
 /// order, mapped onto the project's gamepad controls (`PadSouth`, …).
 /// Player Inputs pair with one of them; scripts without one read them all.
 pub struct GamepadDevices {
-    gilrs: Gilrs,
+    gilrs: Pads,
     buttons: Vec<(Button, u16)>,
     axes: Vec<(Axis, u16)>,
     devices: [Option<GamepadId>; crate::players::MAX_DEVICES - 1],
@@ -238,7 +278,7 @@ impl GamepadDevices {
         if buttons.is_empty() && axes.is_empty() {
             return Ok(None);
         }
-        let gilrs = Gilrs::new().map_err(|error| Error(error.to_string()))?;
+        let gilrs = Pads::open()?;
         let mut pads = Self {
             gilrs,
             buttons,
@@ -358,6 +398,30 @@ mod tests {
             assert!(pad_control(name).is_some(), "{name}");
         }
         assert!(pad_control("Space").is_none());
+    }
+
+    /// Every start of a game takes the gamepads the one before had.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn games_one_after_another_open_the_gamepads_once() {
+        let threads = || {
+            let all = std::fs::read_dir("/proc/self/task").unwrap().flatten();
+            let names = all.filter_map(|own| std::fs::read_to_string(own.path().join("comm")).ok());
+            names.filter(|name| name.contains("gilrs")).count()
+        };
+        let slots = ["PadSouth".to_owned()];
+        if GamepadDevices::new(&slots).is_err() {
+            eprintln!("no gamepads here; skipped");
+            return;
+        }
+        let before = threads();
+        for _ in 0..10 {
+            assert!(GamepadDevices::new(&slots).unwrap().is_some());
+        }
+        assert_eq!(threads(), before);
+        assert!(GamepadDevices::new(&["Space".to_owned()])
+            .unwrap()
+            .is_none());
     }
 
     #[test]

@@ -45,6 +45,8 @@ struct Guest {
     spin: bool,
     import_env: bool,
     abi: u32,
+    /// Functions it has besides, all of them exported.
+    more: usize,
 }
 
 impl Default for Guest {
@@ -55,6 +57,7 @@ impl Default for Guest {
             spin: true,
             import_env: false,
             abi: 1,
+            more: 0,
         }
     }
 }
@@ -120,6 +123,12 @@ impl Guest {
                 len(name)
             )
         };
+        let more: String = (0..self.more)
+            .map(|at| {
+                let steps = "(local.set $x (i32.add (local.get $x) (i32.const 7)))".repeat(40);
+                format!("(func (export \"more{at}\") (result i32) (local $x i32) {steps} (local.get $x))\n")
+            })
+            .collect();
         let key = |name: &str| name.len() * 256 + name.as_bytes()[0] as usize;
         let env = if self.import_env {
             r#"(import "env" "abort" (func $abort))"#
@@ -177,7 +186,8 @@ impl Guest {
     (i64.const 0))
   (func (export "axiom_on_start") (result i64)
     (global.set $flag (i32.const 1))
-    (i64.const 0)))"#,
+    (i64.const 0))
+  {more})"#,
             abi = self.abi,
             desc = pack("DESC"),
             on = pack("ON"),
@@ -627,4 +637,62 @@ fn missing_directory_and_dependencies_are_reported() {
         .unwrap();
     assert_eq!(c.state, State::Skipped);
     assert!(c.reason.as_ref().unwrap().contains("nothing"));
+}
+
+/// What the process has in memory now, in bytes.
+#[cfg(target_os = "linux")]
+fn resident() -> usize {
+    let own = std::fs::read_to_string("/proc/self/statm").unwrap();
+    own.split_whitespace()
+        .nth(1)
+        .unwrap()
+        .parse::<usize>()
+        .unwrap()
+        * 4096
+}
+
+/// A project that is opened restarts every plugin: that must not keep what
+/// was there before, neither with the same module nor with another one.
+#[cfg(target_os = "linux")]
+#[test]
+fn restarts_and_reloads_leave_nothing_behind() {
+    let root = temp_dir("restarts");
+    let plugin = root.join("plugins/demo");
+    let modules = ["on", "ON"].map(|on| {
+        let guest = Guest {
+            on,
+            more: 1000,
+            ..Guest::default()
+        };
+        guest.write(&plugin, manifest("demo", json!({})));
+        std::fs::read(plugin.join("plugin.wasm")).unwrap()
+    });
+    let mut engine = base().unwrap();
+    assert_eq!(load(&mut engine, options(&root)).unwrap().active(), 1);
+    let mut grown = |rounds: usize, change: bool| {
+        for round in 0..8 + rounds {
+            if round == 8 {
+                engine.invoke("demo.flip", json!({})).unwrap();
+            }
+            if change {
+                std::fs::write(plugin.join("plugin.wasm"), &modules[round % 2]).unwrap();
+            }
+            let done = engine.invoke("wasm.restart", json!({"id": "demo"}));
+            assert_eq!(done.unwrap()["id"], "demo");
+        }
+        resident()
+    };
+    for change in [false, true] {
+        let before = grown(0, change);
+        let after = grown(24, change);
+        let more = after.saturating_sub(before) >> 20;
+        assert!(
+            more < 12,
+            "24 restarts keep {more} MiB, another module: {change}"
+        );
+    }
+    assert_eq!(
+        engine.observe("demo.state", json!({})).unwrap(),
+        json!("ON")
+    );
 }
