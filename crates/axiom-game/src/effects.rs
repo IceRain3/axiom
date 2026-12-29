@@ -975,6 +975,26 @@ pub enum VolumeShape {
     Sphere,
 }
 
+/// How a Volume shows light brighter than the screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToneMapping {
+    None,
+    Reinhard,
+    Aces,
+}
+
+#[cfg(feature = "render")]
+impl From<ToneMapping> for axiom_render::postprocess::ToneMapping {
+    fn from(own: ToneMapping) -> Self {
+        match own {
+            ToneMapping::None => Self::None,
+            ToneMapping::Reinhard => Self::Reinhard,
+            ToneMapping::Aces => Self::Aces,
+        }
+    }
+}
+
 /// Post-processing overrides near or everywhere (Unity's Volume with a
 /// profile of overrides). Unset overrides keep the scene's values.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -1000,6 +1020,10 @@ pub struct VolumeSettings {
     pub color_filter: Option<[f32; 3]>,
     /// Darkens the corners, 0..1.
     pub vignette: Option<f32>,
+    /// The curve of brightness: `none` (colours are shown as they are),
+    /// `reinhard` or `aces`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tone_mapping: Option<ToneMapping>,
 }
 
 impl Default for VolumeSettings {
@@ -1019,6 +1043,7 @@ impl Default for VolumeSettings {
             contrast: None,
             color_filter: None,
             vignette: Some(0.25),
+            tone_mapping: None,
         }
     }
 }
@@ -4716,6 +4741,9 @@ pub fn volume_post(
         if let Some(value) = volume.vignette {
             out.vignette = lerp(out.vignette, value, t);
         }
+        if let Some(value) = volume.tone_mapping {
+            out.blend_tone(value.into(), t);
+        }
     }
     out
 }
@@ -5211,6 +5239,15 @@ mod tests {
             let volumes = BTreeMap::from([(1, VolumeSettings::default())]);
             let post = volume_post(base, &volumes, |_| Some(Mat4::IDENTITY), Vec3::ZERO);
             assert!(post.enabled && (post.saturation - 1.2).abs() < 1e-5);
+            assert_eq!(post.tones(), [0.0, 1.0, 0.0], "as before");
+            let half = |tone_mapping| VolumeSettings {
+                weight: 0.5,
+                tone_mapping: Some(tone_mapping),
+                ..Default::default()
+            };
+            let volumes = BTreeMap::from([(1, half(ToneMapping::None))]);
+            let post = volume_post(base, &volumes, |_| Some(Mat4::IDENTITY), Vec3::ZERO);
+            assert_eq!(post.tones(), [0.5, 0.5, 0.0]);
         }
         let terrain = TerrainSettings {
             resolution: 9,

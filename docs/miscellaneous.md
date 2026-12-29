@@ -24,7 +24,7 @@ The legacy **Animation** player (`animators.legacy`): clips of an imported model
 - **Billboard Renderer**: an image turned to the camera (upright or facing), with colour, size, bottom pivot and alpha or additive blending. Unlit.
 - **Sprite Shape Renderer**: a 2D shape through points in the object's XY plane (optionally Catmull-Rom smoothed), filled with a colour or a tiled image and edged with a strip. It can show only inside or outside **Sprite Masks**.
 - **Sprite Mask**: a rectangle or ellipse in the object's XY plane; at most 8 per frame. Masks don't use a sprite's alpha and affect only Sprite Shape Renderers.
-- **Volume**: post-processing overrides (exposure, bloom threshold and strength, saturation, contrast, colour filter, vignette), global or inside a box or sphere with a blend distance. Volumes are blended by priority and weight on top of the lighting settings' post-processing, which they switch on.
+- **Volume**: post-processing overrides (exposure, bloom threshold and strength, saturation, contrast, colour filter, vignette, tone curve `tone_mapping`: `none`, `reinhard` or `aces`), global or inside a box or sphere with a blend distance. Volumes are blended by priority and weight on top of the lighting settings' post-processing, which they switch on.
 - **Grid**: cell size, gap, layout (rectangle, hexagon, isometric) and axis order; the Scene view draws the cells around a selected grid. It is a placement aid (Tilemap is a later category).
 
 ## Particle forces

@@ -627,7 +627,7 @@
  "Материал из файла не обновлён: {}": "The material was not updated from its file: {}",
  "Материал: {}": "Material: {}",
  "Материалы": "Materials",
- "Меняет постобработку: везде (Глобальный) или когда камера внутри формы (плавно за «Переход» метров до неё). Галочка включает параметр; выключенные остаются как в настройках освещения. Несколько зон смешиваются по Приоритету (больше — поверх) и Весу. Зона включает HDR-постобработку, даже если она выключена в освещении. Насыщенность 0 — серое, 2 — яркое; Фильтр умножает цвет.": "Changes post-processing: everywhere (Global) or when the camera is inside the shape (smoothly over the Transition meters before it). A checkbox turns a setting on; those that are off stay as in the lighting settings. Several volumes are mixed by Priority (a larger one wins) and Weight. A volume turns HDR post-processing on even if it is off in the lighting. Saturation 0 is gray, 2 is vivid; Filter multiplies the color.",
+ "Меняет постобработку: везде (Глобальный) или когда камера внутри формы (плавно за «Переход» метров до неё). Галочка включает параметр; выключенные остаются как в настройках освещения. Несколько зон смешиваются по Приоритету (больше — поверх) и Весу. Зона включает HDR-постобработку, даже если она выключена в освещении. Насыщенность 0 — серое, 2 — яркое; Фильтр умножает цвет. Тональная кривая решает, что делать со светом ярче экрана: Reinhard (обычная) мягко прижимает всё, и белый выходит серым; ACES контрастнее, как в кино; без кривой цвета материалов без освещения и спрайтов видны точно как заданы, а слишком яркое обрезается до белого.": "Changes post-processing: everywhere (Global) or when the camera is inside the shape (smoothly over the Transition meters before it). A checkbox turns a setting on; those that are off stay as in the lighting settings. Several volumes are mixed by Priority (a larger one wins) and Weight. A volume turns HDR post-processing on even if it is off in the lighting. Saturation 0 is gray, 2 is vivid; Filter multiplies the color. The tone curve decides what becomes of light brighter than the screen: Reinhard (the usual one) gently presses everything down, and white comes out grey; ACES has more contrast, like film; without a curve the colours of unlit materials and sprites are seen exactly as they are set, and what is too bright is cut off at white.",
  "Металличность": "Metallic",
  "Меш": "Mesh",
  "Меш не выбран: объект ничего не рисует.": "No mesh is chosen: the object draws nothing.",
@@ -1559,5 +1559,10 @@
   "{} — Свечение": "{} — Emission",
   "{} — Яркость лампы": "{} — Lamp brightness",
   "{} — Прозрачность интерфейса": "{} — Interface opacity",
-  "{} — Форма {}": "{} — Shape {}"
+  "{} — Форма {}": "{} — Shape {}",
+  "Тональная кривая": "Tone Curve",
+  "Как в освещении": "As in Lighting",
+  "Нет (точные цвета)": "None (exact colours)",
+  "Reinhard (мягкая)": "Reinhard (soft)",
+  "ACES (как в кино)": "ACES (like film)"
 }

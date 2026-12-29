@@ -213,7 +213,7 @@ Ground with relief from the object's corner: Size is its width (X), the height o
 
 ## Volume
 
-Changes post-processing: everywhere (Global) or when the camera is inside the shape (smoothly over the Transition meters before it). A checkbox turns a setting on; those that are off stay as in the lighting settings. Several volumes are mixed by Priority (a larger one wins) and Weight. A volume turns HDR post-processing on even if it is off in the lighting. Saturation 0 is gray, 2 is vivid; Filter multiplies the color.
+Changes post-processing: everywhere (Global) or when the camera is inside the shape (smoothly over the Transition meters before it). A checkbox turns a setting on; those that are off stay as in the lighting settings. Several volumes are mixed by Priority (a larger one wins) and Weight. A volume turns HDR post-processing on even if it is off in the lighting. Saturation 0 is gray, 2 is vivid; Filter multiplies the color. The tone curve decides what becomes of light brighter than the screen: Reinhard (the usual one) gently presses everything down, and white comes out grey; ACES has more contrast, like film; without a curve the colours of unlit materials and sprites are seen exactly as they are set, and what is too bright is cut off at white.
 
 | Field | What it is | At first |
 | --- | --- | --- |
@@ -233,6 +233,7 @@ Changes post-processing: everywhere (Global) or when the camera is inside the sh
 | Vignette | checkbox | on |
 | Vignette | number | 0.25 |
 | Filter | checkbox | off |
+| Tone Curve | choice: As in Lighting, None (exact colours), Reinhard (soft), ACES (like film) | As in Lighting |
 
 ## Wind Zone
 

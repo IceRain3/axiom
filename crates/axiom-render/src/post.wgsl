@@ -5,6 +5,8 @@ struct Settings {
     color: vec4<f32>,
     // contrast, vignette
     grade: vec4<f32>,
+    // how much there is of no curve, Reinhard's and that of ACES
+    tones: vec4<f32>,
 }
 @group(0) @binding(0) var source: texture_2d<f32>;
 @group(0) @binding(1) var glow: texture_2d<f32>;
@@ -67,6 +69,13 @@ fn fs_blur_y(in: ScreenVertex) -> @location(0) vec4<f32> {
     return vec4<f32>(blur(in.uv, vec2<f32>(0.0, 1.0)), 1.0);
 }
 
+/// The curve of ACES as Krzysztof Narkowicz fits it.
+fn aces(rgb: vec3<f32>) -> vec3<f32> {
+    // Half floats end where the squares of this do not.
+    let x = min(rgb, vec3<f32>(1000.0));
+    return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
 @fragment
 fn fs_composite(in: ScreenVertex) -> @location(0) vec4<f32> {
     var rgb = max(sample_source(in.uv), vec3<f32>(0.0));
@@ -75,7 +84,9 @@ fn fs_composite(in: ScreenVertex) -> @location(0) vec4<f32> {
     }
     rgb *= settings.params.x;
     rgb *= settings.color.rgb;
-    var mapped = rgb / (vec3<f32>(1.0) + rgb);
+    var mapped = min(rgb, vec3<f32>(1.0)) * settings.tones.x
+        + rgb / (vec3<f32>(1.0) + rgb) * settings.tones.y
+        + aces(rgb) * settings.tones.z;
     // Colour adjustments after tone mapping (display range).
     let luma = dot(mapped, vec3<f32>(0.2126, 0.7152, 0.0722));
     mapped = mix(vec3<f32>(luma), mapped, settings.color.w);

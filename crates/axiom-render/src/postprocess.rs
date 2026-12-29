@@ -2,6 +2,31 @@
 use axiom_core::{Error, Result};
 use serde::{Deserialize, Serialize};
 
+/// How light without an upper end becomes the colours of a screen.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToneMapping {
+    /// Colours are shown as they are, what is brighter than white is white.
+    None,
+    /// `x / (1 + x)`: nothing is ever quite white. Of all scenes before.
+    #[default]
+    Reinhard,
+    /// More contrast, like film; white stays near white.
+    Aces,
+}
+
+impl ToneMapping {
+    /// How much of each curve there is.
+    fn weights(self) -> [f32; 3] {
+        let all = [Self::None, Self::Reinhard, Self::Aces];
+        all.map(|own| f32::from(u8::from(own == self)))
+    }
+
+    fn is_usual(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PostSettings {
@@ -21,6 +46,11 @@ pub struct PostSettings {
     /// Darkened corners, 0..1.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub vignette: f32,
+    #[serde(default, skip_serializing_if = "ToneMapping::is_usual")]
+    pub tone_mapping: ToneMapping,
+    /// On the way from one curve to another: how much of each.
+    #[serde(skip)]
+    pub mixed: Option<[f32; 3]>,
 }
 
 fn one() -> f32 {
@@ -55,6 +85,8 @@ impl Default for PostSettings {
             contrast: 1.0,
             color_filter: [1.0; 3],
             vignette: 0.0,
+            tone_mapping: ToneMapping::default(),
+            mixed: None,
         }
     }
 }
@@ -72,6 +104,20 @@ impl PostSettings {
             return Err(Error("invalid post-processing settings".into()));
         }
         Ok(())
+    }
+
+    /// Go over to another curve by a part, 0 to 1.
+    pub fn blend_tone(&mut self, to: ToneMapping, part: f32) {
+        let mut now = self.tones();
+        for (now, to) in now.iter_mut().zip(to.weights()) {
+            *now += (to - *now) * part;
+        }
+        self.mixed = Some(now);
+    }
+
+    /// How much there is of no curve, Reinhard's and that of ACES.
+    pub fn tones(&self) -> [f32; 3] {
+        self.mixed.unwrap_or_else(|| self.tone_mapping.weights())
     }
 
     pub fn exposure(&self) -> f32 {
@@ -94,6 +140,22 @@ impl PostSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn curves_are_blended_and_old_files_have_the_old_one() {
+        let mut settings = PostSettings::default();
+        assert_eq!(settings.tones(), [0.0, 1.0, 0.0]);
+        let file = serde_json::to_string(&settings).unwrap();
+        assert!(!file.contains("tone"), "{file}");
+        assert_eq!(
+            serde_json::from_str::<PostSettings>(&file).unwrap(),
+            settings
+        );
+        settings.blend_tone(ToneMapping::None, 0.25);
+        assert_eq!(settings.tones(), [0.25, 0.75, 0.0]);
+        settings.blend_tone(ToneMapping::Aces, 1.0);
+        assert_eq!(settings.tones(), [0.0, 0.0, 1.0]);
+    }
 
     #[test]
     fn exposure_and_pass_counts() {

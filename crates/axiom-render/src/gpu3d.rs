@@ -3324,6 +3324,61 @@ mod tests {
         assert!(middle[0] > middle[1] * 2, "{middle:?}");
     }
 
+    /// White that no light touches: exactly white without a tone curve, and
+    /// grey with the usual one, as it always was.
+    #[test]
+    fn colours_are_exact_without_a_tone_curve() {
+        use crate::postprocess::ToneMapping;
+        let Ok(context) = pollster::block_on(GpuContext::headless()) else {
+            eprintln!("no GPU adapter; skipped");
+            return;
+        };
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let mut renderer = pollster::block_on(Renderer3d::offscreen(&context, format)).unwrap();
+        let camera = Camera3d {
+            // Near: what is far fades into the haze.
+            eye: [0.0, 0.0, 0.3],
+            target: [0.0; 3],
+            ..Default::default()
+        };
+        let show = |renderer: &mut Renderer3d, color: [f32; 3]| {
+            let wall = [Instance3d {
+                model: Mat4::from_scale(Vec3::new(4.0, 4.0, 0.1)).to_cols_array_2d(),
+                color: [color[0], color[1], color[2], crate::scene3d::UNLIT],
+                values: [0.0; 4],
+                glow: [0.0; 4],
+            }];
+            let mut target = None;
+            renderer
+                .render_to(&mut target, [32, 32], &[(0, &wall)], &camera)
+                .unwrap();
+            read_pixel(&context, target.as_ref().unwrap(), [16, 16])
+        };
+        for (tone_mapping, white, red) in [
+            (ToneMapping::None, 255, [255, 0, 0]),
+            (ToneMapping::Reinhard, 188, [188, 0, 0]),
+            (ToneMapping::Aces, 231, [231, 0, 0]),
+        ] {
+            renderer
+                .set_post_settings(PostSettings {
+                    enabled: true,
+                    bloom: false,
+                    tone_mapping,
+                    ..Default::default()
+                })
+                .unwrap();
+            let near = |got: [u8; 4], want: [i32; 3]| {
+                let mut pairs = got.iter().zip(want);
+                assert!(
+                    pairs.all(|(got, want)| (i32::from(*got) - want).abs() <= 3),
+                    "{tone_mapping:?}: {got:?} {want:?}"
+                );
+            };
+            near(show(&mut renderer, [1.0; 3]), [white; 3]);
+            near(show(&mut renderer, [1.0, 0.0, 0.0]), red);
+        }
+    }
+
     /// What a shader drops is not there, and one the card cannot compile
     /// leaves the material as it is without and is told by its file.
     #[test]

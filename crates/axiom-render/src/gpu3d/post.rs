@@ -100,7 +100,7 @@ impl PostProcess {
         });
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Axiom post settings"),
-            size: 48,
+            size: 64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -199,6 +199,7 @@ impl PostProcess {
                 plain_group,
             });
         }
+        let [none, reinhard, aces] = settings.tones();
         let params = [
             settings.exposure(),
             settings.threshold,
@@ -215,6 +216,10 @@ impl PostProcess {
             settings.contrast,
             settings.vignette,
             0.0,
+            0.0,
+            none,
+            reinhard,
+            aces,
             0.0,
         ];
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&params));

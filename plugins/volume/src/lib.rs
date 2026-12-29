@@ -39,8 +39,15 @@ const FIELDS: &[Field] = &[
     optional("vignette", "Виньетка", 0.05, 0.0, 1.0),
 ];
 
-const HINT: &str = "Меняет постобработку: везде (Глобальный) или когда камера внутри формы (плавно за «Переход» метров до неё). Галочка включает параметр; выключенные остаются как в настройках освещения. Несколько зон смешиваются по Приоритету (больше — поверх) и Весу. Зона включает HDR-постобработку, даже если она выключена в освещении. Насыщенность 0 — серое, 2 — яркое; Фильтр умножает цвет.";
+const HINT: &str = "Меняет постобработку: везде (Глобальный) или когда камера внутри формы (плавно за «Переход» метров до неё). Галочка включает параметр; выключенные остаются как в настройках освещения. Несколько зон смешиваются по Приоритету (больше — поверх) и Весу. Зона включает HDR-постобработку, даже если она выключена в освещении. Насыщенность 0 — серое, 2 — яркое; Фильтр умножает цвет. Тональная кривая решает, что делать со светом ярче экрана: Reinhard (обычная) мягко прижимает всё, и белый выходит серым; ACES контрастнее, как в кино; без кривой цвета материалов без освещения и спрайтов видны точно как заданы, а слишком яркое обрезается до белого.";
 const SHAPES: &[(&str, &str)] = &[("box", "Коробка"), ("sphere", "Сфера")];
+/// What becomes of light brighter than the screen.
+const TONES: &[(&str, &str)] = &[
+    ("", "Как в освещении"),
+    ("none", "Нет (точные цвета)"),
+    ("reinhard", "Reinhard (мягкая)"),
+    ("aces", "ACES (как в кино)"),
+];
 const NONE: &str = "— нет —";
 
 /// "Name (id)" of a scene object from the context.
@@ -175,7 +182,15 @@ fn bottom_rows(settings: &Value, id: u64, _context: &Value) -> Vec<Ui> {
     if on {
         widgets.push(Ui::color("", rgba, &format!("filter/{id}")));
     }
-    vec![Ui::property("Фильтр", widgets)]
+    let tone = settings["tone_mapping"].as_str();
+    let known = TONES.iter().find(|(key, _)| Some(*key) == tone);
+    let label = known.map_or(TONES[0].1, |(_, label)| label);
+    let labels: Vec<String> = TONES.iter().map(|(_, label)| (*label).to_owned()).collect();
+    let tone = Ui::select("", label, labels, &format!("tone_mapping/{id}"));
+    vec![
+        Ui::property("Фильтр", widgets),
+        Ui::property("Тональная кривая", [tone]),
+    ]
 }
 
 fn edit(settings: &mut Value, key: &str, value: &Value) -> PluginResult<()> {
@@ -192,6 +207,15 @@ fn edit_in(_context: &Value, settings: &mut Value, key: &str, value: &Value) -> 
                 json!([1.0, 0.9, 0.8])
             } else {
                 Value::Null
+            };
+            Ok(())
+        }
+        "tone_mapping" => {
+            let known = TONES.iter().find(|(_, label)| value == *label);
+            let (tone, _) = known.ok_or_else(|| PluginError::invalid("unknown curve"))?;
+            settings["tone_mapping"] = match *tone {
+                "" => Value::Null,
+                tone => json!(tone),
             };
             Ok(())
         }
@@ -392,6 +416,23 @@ mod tests {
         assert_eq!(settings["color_filter"], json!([0.5, 0.6, 0.7]));
         edit_in(&ctx, &mut settings, "contrast.on", &json!(true)).unwrap();
         assert_eq!(settings["contrast"], 0.0);
+        edit_in(
+            &ctx,
+            &mut settings,
+            "tone_mapping",
+            &json!("ACES (как в кино)"),
+        )
+        .unwrap();
+        assert_eq!(settings["tone_mapping"], "aces");
+        edit_in(
+            &ctx,
+            &mut settings,
+            "tone_mapping",
+            &json!("Как в освещении"),
+        )
+        .unwrap();
+        assert!(settings["tone_mapping"].is_null());
+        assert!(edit_in(&ctx, &mut settings, "tone_mapping", &json!("x")).is_err());
         let ui = text(&section(&ctx));
         assert!(ui.contains("filter_on/4") && !ui.contains("blend_distance/4"));
         let sent = run(&[("global/4", json!(false)), ("saturation/4", json!(5.0))]);

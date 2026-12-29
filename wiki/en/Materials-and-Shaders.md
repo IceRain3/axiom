@@ -2,6 +2,18 @@
 
 A material is an `.amat` file: colour, pictures, shine. An object gets it in the Inspector or from a script: `ctx.material = "Materials/Glass.amat"`.
 
+## Exact Colours
+
+With post-processing, colours go through a tone curve: it presses down what is bright, so a white **Unlit** material or a white sprite comes out grey on the screen, 188 of 255. It was always so, and old scenes look the same. As in Unity, the curve acts on everything in the world, and not on the interface.
+
+For colours exactly as they are set, add a **Volume** component to any object and choose **Tone Curve → None (exact colours)**. Turn off its saturation and vignette, which are on at first. Light brighter than the screen is then cut off at white.
+
+| Curve | White on the screen | How it looks |
+| --- | --- | --- |
+| None | 255 | colours as they are set |
+| Reinhard | 188 | soft, the usual one |
+| ACES | 231 | more contrast, like film |
+
 ## Transparency
 
 Choose **Surface › Transparent** in the material and set its **Opacity**. Transparent places of the picture (the alpha of a `.png`) let things through too. That is how glass, water, smoke and ghosts are made.
