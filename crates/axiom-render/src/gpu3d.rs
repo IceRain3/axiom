@@ -324,6 +324,8 @@ struct GpuPictures {
     /// How materials look at them.
     sampler: Option<wgpu::Sampler>,
     quality: u32,
+    /// Shaders look along surfaces although the sampler could: for tests.
+    by_hand: bool,
     /// Triangles that are here before their meshes, by the place of the asset.
     coming: Vec<(usize, Weak<Mutex<Option<GpuTriangles>>>)>,
 }
@@ -566,9 +568,18 @@ impl GpuPictures {
 
     fn sampler(&mut self, gpu: &GpuSurface) -> &wgpu::Sampler {
         let quality = self.quality;
-        self.sampler.get_or_insert_with(|| {
-            mips::sampler(&gpu.device, quality, gpu.context.has_anisotropy())
-        })
+        let able = gpu.context.has_anisotropy() && !self.by_hand;
+        self.sampler
+            .get_or_insert_with(|| mips::sampler(&gpu.device, quality, able))
+    }
+
+    /// How often shaders look at a picture seen at a flat angle; 1 when the
+    /// sampler does it.
+    fn looks_by_hand(&self, gpu: &GpuSurface) -> u16 {
+        match gpu.context.has_anisotropy() && !self.by_hand {
+            true => 1,
+            false => mips::looks(self.quality),
+        }
     }
 
     fn get(
@@ -1612,6 +1623,7 @@ impl Renderer3d {
         );
         let mut pictures = GpuPictures {
             quality: TEXTURE_QUALITY,
+            by_hand: false,
             ..Default::default()
         };
         let mesh = GpuMesh::new(&gpu, &mut pictures, &material_layout, asset)?;
@@ -2805,7 +2817,11 @@ impl Renderer3d {
             lamp_layers: cells.layers,
             game_values: self.game_values,
             front_projection: front_drawn.to_cols_array_2d(),
-            fog: self.fog.uniform(),
+            fog: {
+                let mut fog = self.fog.uniform();
+                fog[1][3] = f32::from(self.pictures.looks_by_hand(&self.gpu));
+                fog
+            },
             suns: self.sun_uniform(),
             ahead: {
                 let flat = f32::from(u8::from(camera.orthographic.is_some()));
@@ -5397,6 +5413,111 @@ mod tests {
 
     /// A fine pattern far away is an even grey, not a shimmer, and at a flat
     /// angle it stays a pattern for longer with the better qualities.
+    /// Black and white squares of one texel are an even grey far away: half
+    /// of the light, not one of the two.
+    #[test]
+    fn a_chessboard_far_away_is_grey() {
+        let Ok(context) = pollster::block_on(GpuContext::headless()) else {
+            eprintln!("no GPU adapter; skipped");
+            return;
+        };
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let mut renderer = pollster::block_on(Renderer3d::offscreen(&context, format)).unwrap();
+        for (width, height) in [(256, 256), (243, 81), (64, 2)] {
+            let name = format!("axiom-chess-{width}-{}.ppm", std::process::id());
+            let file = std::env::temp_dir().join(name);
+            let mut picture = format!("P6 {width} {height} 255 ").into_bytes();
+            for at in 0..width * height {
+                let light = (at % width + at / width) % 2 == 0;
+                picture.extend([if light { 255 } else { 0 }; 3]);
+            }
+            std::fs::write(&file, picture).unwrap();
+            let mut asset = axiom_assets::builtin::Primitive::Quad.asset().unwrap();
+            asset.texture = Picture::read(&file).unwrap();
+            for vertex in &mut asset.mesh.vertices {
+                vertex.uv = vertex.uv.map(|uv| uv * 30.0);
+            }
+            let mesh = renderer.upload_asset(&asset).unwrap();
+            std::fs::remove_file(&file).unwrap();
+            let card = Instance3d {
+                model: Mat4::from_scale(Vec3::splat(8.0)).to_cols_array_2d(),
+                color: [1.0, 1.0, 1.0, crate::scene3d::UNLIT],
+                values: [0.0; 4],
+                glow: [0.0; 4],
+            };
+            let camera = Camera3d {
+                eye: [0.0, 0.0, 4.0],
+                target: [0.0; 3],
+                ..Default::default()
+            };
+            let mut target = None;
+            renderer
+                .render_to(&mut target, [32, 32], &[(mesh, &[card])], &camera)
+                .unwrap();
+            for [r, g, b, _] in read_pixels(&context, target.as_ref().unwrap()) {
+                for part in [r, g, b] {
+                    assert!((118..=138).contains(&part), "{width}: {part}");
+                }
+            }
+        }
+    }
+
+    /// The material "Unlit" and shaders of games that ask for it are in the
+    /// fog like everything else.
+    #[test]
+    fn unlit_materials_are_in_the_fog() {
+        let Ok(context) = pollster::block_on(GpuContext::headless()) else {
+            eprintln!("no GPU adapter; skipped");
+            return;
+        };
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let mut renderer = pollster::block_on(Renderer3d::offscreen(&context, format)).unwrap();
+        let unlit = axiom_assets::surfaces::SurfaceMaterial {
+            shader: axiom_assets::surfaces::SurfaceShader::Unlit,
+            ..Default::default()
+        };
+        let unlit = crate::shader::surface_shader(std::path::Path::new("."), &unlit);
+        let own = CustomShader::new(
+            "fn custom_shade(in: VertexOut, hdr: bool) -> vec4<f32> {
+                return vec4<f32>(in_fog(in.world, in.color.rgb), 1.0);
+            }",
+        );
+        let cube = axiom_assets::builtin::Primitive::Cube.asset().unwrap();
+        let card = Instance3d {
+            model: Mat4::from_translation(Vec3::new(0.0, 0.0, -10.5)).to_cols_array_2d(),
+            color: [1.0; 4],
+            values: [0.0; 4],
+            glow: [0.0; 4],
+        };
+        let camera = Camera3d {
+            eye: [0.0; 3],
+            target: [0.0, 0.0, -1.0],
+            ..Default::default()
+        };
+        let mut fog = Fog {
+            kind: axiom_core::fog::FogKind::Linear,
+            color: [1.0, 0.0, 0.0],
+            start: 0.0,
+            end: 20.0,
+            ..Default::default()
+        };
+        for shader in [unlit.unwrap().unwrap(), own.unwrap()] {
+            let mesh = renderer.upload_asset(&cube).unwrap();
+            pollster::block_on(renderer.set_surface_shader(mesh, &shader)).unwrap();
+            for (enabled, wanted) in [(false, 255), (true, 128)] {
+                fog.enabled = enabled;
+                renderer.set_fog(fog).unwrap();
+                let mut target = None;
+                renderer
+                    .render_to(&mut target, [32, 32], &[(mesh, &[card])], &camera)
+                    .unwrap();
+                let [r, g, b, _] = read_pixel(&context, target.as_ref().unwrap(), [16, 16]);
+                assert_eq!(r, 255);
+                assert!(g.abs_diff(wanted) < 3 && b == g, "{enabled} {g} {b}");
+            }
+        }
+    }
+
     #[test]
     fn a_fine_pattern_far_away_does_not_shimmer() {
         let Ok(context) = pollster::block_on(GpuContext::headless()) else {
@@ -5432,7 +5553,10 @@ mod tests {
         };
         // How far neighbours along a row are apart, near the horizon and
         // half way down.
-        let mut rough = |quality| {
+        let mut rough = |(quality, by_hand): (u32, bool)| {
+            // Another quality first: the same one changes nothing.
+            renderer.set_texture_quality(if quality == 0 { 1 } else { 0 });
+            renderer.pictures.by_hand = by_hand;
             renderer.set_texture_quality(quality);
             let mut target = None;
             renderer
@@ -5447,14 +5571,24 @@ mod tests {
                 apart.sum::<u32>() / 127
             })
         };
-        let seen = [0, 1, 2, 3].map(&mut rough);
+        let seen = [0, 1, 2, 3].map(|quality| rough((quality, false)));
         assert!(seen[0][0] > 20, "{seen:?}");
         assert!(
             seen[1..].iter().all(|now| now[0] * 4 < seen[0][0]),
             "{seen:?}"
         );
         assert!(seen[2][1] > seen[1][1] + 3, "{seen:?}");
-        assert_eq!(rough(0), seen[0]);
+        // The shader does it as well as samplers do.
+        let own = [0, 1, 2, 3].map(|quality| rough((quality, true)));
+        assert_eq!(own[..2], seen[..2]);
+        for (own, seen) in own.iter().zip(&seen).skip(2) {
+            assert!(own[0] * 4 < seen[0].max(20) * 4 + 16, "{own:?} {seen:?}");
+            assert!(
+                own[1].abs_diff(seen[1]) <= seen[1] / 4 + 2,
+                "{own:?} {seen:?}"
+            );
+        }
+        assert_eq!(rough((0, false)), seen[0]);
         // A film needs one size only: what is written is all there is.
         asset.texture = Texture::white().into();
         let film = renderer.upload_asset(&asset).unwrap();

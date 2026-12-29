@@ -326,7 +326,7 @@ pub fn surface_shader(root: &Path, material: &SurfaceMaterial) -> Result<Option<
     match material.shader {
         SurfaceShader::Standard | SurfaceShader::Legacy => Ok(None),
         SurfaceShader::Unlit => CustomShader::new(
-            "fn custom_shade(in: VertexOut, hdr: bool) -> vec4<f32> { return vec4<f32>(textureSample(base_color, base_sampler, in.uv).rgb * in.color.rgb, surface_alpha(in)); }"
+            "fn custom_shade(in: VertexOut, hdr: bool) -> vec4<f32> { return vec4<f32>(in_fog(in.world, picture(base_color, in.uv).rgb * in.color.rgb), surface_alpha(in)); }"
         ).map(Some),
         SurfaceShader::Custom => {
             let path = material.custom_shader.as_deref().ok_or_else(|| Error("missing custom shader".into()))?;

@@ -65,6 +65,8 @@ fn custom_shade(in: VertexOut, hdr: bool) -> vec4<f32> {
 | `game_value(0)` … `game_value(15)` | numbers of the game, the same for all shaders |
 | `game_vector(0)` … `game_vector(3)` | the same numbers by four: handy for a colour |
 | `surface_alpha(in)` | the opacity from the picture and the colour of the material |
+| `in_fog(in.world, colour)` | the colour in the fog of the scene up to this place; `shade` has it already |
+| `picture(base_color, in.uv)` | the picture of the material, sharp at flat angles too, as `ctx.texture_quality` says |
 | `camera.eye.xyz` | where the camera is |
 
 A script gives the numbers of an object, each object has its own:
@@ -148,7 +150,7 @@ The **Lighting** window, the section **Fog**. Far things go over into its colour
 - **Exponential squared**: clear nearby, then thick at once.
 - **Linear**: begins and is whole at distances you set.
 
-It works on meshes and particles, also on unlit ones. The sky, sprites and lines have none: choose a colour like the horizon. From a script:
+It works on meshes and particles, and on the material “Unlit”. A shader of your own that does not call `shade` adds the fog itself: `in_fog(in.world, colour)`. The sky, sprites and lines have none: choose a colour like the horizon. From a script:
 
 ```rust
 fn update(ctx) {
