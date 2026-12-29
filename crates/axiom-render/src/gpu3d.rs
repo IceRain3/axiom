@@ -847,6 +847,8 @@ pub struct RenderStats {
     pub visible: usize,
     pub draw_calls: usize,
     pub uploaded_bytes: usize,
+    /// Writes to the card the instances took.
+    pub instance_writes: usize,
     pub shadow_draw_calls: usize,
     pub shadow_uploaded_bytes: usize,
     pub post_draw_calls: usize,
@@ -2650,9 +2652,10 @@ impl Renderer3d {
                 PLAIN
             }
         });
-        // With all of them seen and alike, the batches are uploaded as they
-        // are.
-        let pack = self.kinds.iter().any(|kind| *kind != PLAIN);
+        // One batch that is seen whole is uploaded as it is. Several are put
+        // together: a write for each costs more than copying all of them.
+        let filled = batches.iter().filter(|(_, own)| !own.is_empty()).count();
+        let pack = filled > 1 || self.kinds.iter().any(|kind| *kind != PLAIN);
         let mut begin = 0;
         for &(id, instances) in batches {
             let kinds = &self.kinds[begin..begin + instances.len()];
@@ -2813,25 +2816,17 @@ impl Renderer3d {
         if bytes > self.instances.size() {
             self.instances = instance_buffer(&self.gpu.device, count.next_power_of_two());
         }
-        if pack {
-            if !self.visible.is_empty() {
-                self.gpu.queue.write_buffer(
-                    &self.instances,
-                    0,
-                    bytemuck::cast_slice(&self.visible),
-                );
-            }
-        } else {
-            // With culling off the caller already owns contiguous batches.
-            // Avoid copying all instances into the temporary packing vector.
-            let mut offset = 0u64;
-            for &(_, instances) in batches {
-                if !instances.is_empty() {
-                    let bytes = bytemuck::cast_slice(instances);
-                    self.gpu.queue.write_buffer(&self.instances, offset, bytes);
-                    offset += bytes.len() as u64;
-                }
-            }
+        let instances: &[Instance3d] = match pack {
+            true => &self.visible,
+            false => (batches.iter().map(|(_, own)| *own))
+                .find(|own| !own.is_empty())
+                .unwrap_or_default(),
+        };
+        let mut instance_writes = 0;
+        if !instances.is_empty() {
+            let bytes = bytemuck::cast_slice(instances);
+            self.gpu.queue.write_buffer(&self.instances, 0, bytes);
+            instance_writes += 1;
         }
         let measure = self.timer.as_ref().is_some_and(GpuTimer::ready);
         if self.post_settings.enabled {
@@ -3065,6 +3060,7 @@ impl Renderer3d {
             visible: visible_count,
             draw_calls: self.draws.len(),
             uploaded_bytes: visible_count * std::mem::size_of::<Instance3d>(),
+            instance_writes,
             shadow_draw_calls,
             shadow_uploaded_bytes,
             post_draw_calls,
@@ -5026,6 +5022,65 @@ mod tests {
         renderer.set_environment(studio).unwrap();
         let seen = draw(&mut renderer);
         assert!(seen[1] < green[1] && seen[2] > green[2], "{seen:?}");
+    }
+
+    /// However many batches there are and whatever is seen of them, their
+    /// instances go to the card at once, and all are drawn in their places.
+    #[test]
+    fn many_batches_are_one_write() {
+        let Ok(context) = pollster::block_on(GpuContext::headless()) else {
+            eprintln!("no GPU adapter; skipped");
+            return;
+        };
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let mut renderer = pollster::block_on(Renderer3d::offscreen(&context, format)).unwrap();
+        renderer.set_background([0.0; 3]).unwrap();
+        let asset = axiom_assets::builtin::Primitive::Cube.asset().unwrap();
+        let handles: Vec<u32> = (0..64)
+            .map(|_| renderer.upload_asset(&asset).unwrap())
+            .collect();
+        let camera = Camera3d {
+            eye: [0.0; 3],
+            target: [0.0, 0.0, -1.0],
+            orthographic: Some(4.0),
+            ..Default::default()
+        };
+        // A cube for each batch, on a grid of eight by eight.
+        let cube = |at: usize, z: f32| Instance3d {
+            model: Mat4::from_scale_rotation_translation(
+                Vec3::splat(0.8),
+                glam::Quat::IDENTITY,
+                Vec3::new((at % 8) as f32 - 3.5, (at / 8) as f32 - 3.5, z),
+            )
+            .to_cols_array_2d(),
+            color: [1.0, 1.0, 1.0, crate::scene3d::UNLIT],
+            values: [0.0; 4],
+            glow: [0.0; 4],
+        };
+        let cubes: Vec<[Instance3d; 1]> = (0..64).map(|at| [cube(at, -5.0)]).collect();
+        let behind = [cube(0, 5.0)];
+        let mut target = None;
+        let mut draw = |renderer: &mut Renderer3d, batches: &[(u32, &[Instance3d])]| {
+            renderer
+                .render_to(&mut target, [64, 64], batches, &camera)
+                .unwrap();
+            let seen = read_pixels(&context, target.as_ref().unwrap());
+            let lit = (0..64).filter(|at| seen[(at / 8 * 8 + 4) * 64 + at % 8 * 8 + 4][0] > 200);
+            (lit.count(), renderer.stats().instance_writes)
+        };
+        let mut batches: Vec<(u32, &[Instance3d])> = (handles.iter().zip(&cubes))
+            .map(|(handle, cube)| (*handle, cube.as_slice()))
+            .collect();
+        assert_eq!(draw(&mut renderer, &batches), (64, 1));
+        batches.push((0, &behind));
+        assert_eq!(
+            draw(&mut renderer, &batches),
+            (64, 1),
+            "one is out of sight"
+        );
+        batches.push((0, &[]));
+        assert_eq!(draw(&mut renderer, &batches[63..64]), (1, 1));
+        assert_eq!(draw(&mut renderer, &batches[65..]), (0, 0));
     }
 
     #[test]
