@@ -754,10 +754,14 @@ impl Instance {
                 if let Some(id) = ids.get(&id) {
                     *value = Dynamic::from(*id);
                 }
-            } else if let Some(mut list) = value.write_lock::<rhai::Array>() {
-                list.iter_mut().for_each(|value| own(value, ids));
-            } else if let Some(mut map) = value.write_lock::<Map>() {
-                map.values_mut().for_each(|value| own(value, ids));
+            } else if value.is_array() {
+                let list = value.write_lock::<rhai::Array>();
+                list.into_iter()
+                    .for_each(|mut list| list.iter_mut().for_each(|value| own(value, ids)));
+            } else if value.is_map() {
+                let map = value.write_lock::<Map>();
+                map.into_iter()
+                    .for_each(|mut map| map.values_mut().for_each(|value| own(value, ids)));
             }
         }
         for value in self.fields.values_mut() {
@@ -1853,12 +1857,16 @@ fn endless(
     ))
 }
 
+/// What Rhai calls a data race.
+const BUSY: &str = "the function in brackets uses a variable that is being worked on: take the list out first, as in let list = ctx.state.list; list.sort(|a, b| …)";
+
 /// An error's text with its place in the script.
 fn error_text(error: &rhai::EvalAltResult) -> String {
     let text = match error {
         rhai::EvalAltResult::ErrorRuntime(value, _) => value.to_string(),
         error => error.to_string(),
     };
+    let text = text.replace("Data race detected", BUSY);
     let position = error.position();
     if position.is_none() || text.contains("(line ") {
         text

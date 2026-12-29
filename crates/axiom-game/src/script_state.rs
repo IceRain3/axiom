@@ -90,6 +90,8 @@ pub(crate) fn register(engine: &mut Engine, cell: &Cell) {
 
 /// [`CALLS`] of a place.
 fn calls(engine: &mut Engine, cell: &Cell) {
+    // See [`unbound`].
+    engine.register_fn("_o", |value: Dynamic| value);
     fn len(value: &Dynamic) -> INT {
         let items = value.read_lock::<Array>().map(|items| items.len());
         let len = items.or_else(|| value.read_lock::<Map>().map(|map| map.len()));
@@ -110,10 +112,10 @@ fn calls(engine: &mut Engine, cell: &Cell) {
     let shared = cell.clone();
     engine.register_fn("clear", move |place: &mut Place| {
         lock(&shared).change(place, |value| {
-            if let Some(mut items) = value.write_lock::<Array>() {
-                items.clear();
-            } else if let Some(mut map) = value.write_lock::<Map>() {
-                map.clear();
+            if value.is_array() {
+                *value = Array::new().into();
+            } else if value.is_map() {
+                *value = Map::new().into();
             }
             Ok(())
         })
@@ -463,14 +465,10 @@ impl Host {
 /// place, with the steps that follow; everything else, texts and comments
 /// above all, stays.
 pub(crate) fn direct(source: &str) -> String {
-    let mut reader = Reader {
-        text: source.as_bytes(),
-        at: 0,
-        found: Vec::new(),
-        seeking: false,
-    };
+    let source = &unbound(source);
+    let mut reader = Reader::new(source);
     reader.code(None);
-    let mut direct = source.to_owned();
+    let mut direct = source.to_string();
     for (at, map, steps) in reader.found {
         let (from, to) = PLACES[map];
         direct.replace_range(at..at + from.len(), &format!("{to}{steps}"));
@@ -478,13 +476,125 @@ pub(crate) fn direct(source: &str) -> String {
     direct
 }
 
+/// List functions that change the list they are called on.
+const CHANGES: [&str; 8] = [
+    "sort", "sort_by", "retain", "drain", "splice", "dedup", "for_each", "extract",
+];
+
+/// The source with `ctx.state.list.filter(|x| … ctx …)` taking the list out
+/// first, as `_o(ctx.state.list).filter(…)`: a variable that is worked on
+/// cannot be seen by the function that is called meanwhile. `_o` gives back
+/// what it is given.
+pub(crate) fn unbound(source: &str) -> std::borrow::Cow<'_, str> {
+    if !source.contains('|') {
+        return source.into();
+    }
+    let mut reader = Reader::new(source);
+    reader.seeking = true;
+    reader.code(None);
+    let code = reader.code;
+    let blank = |byte: &u8| byte.is_ascii_whitespace();
+    // The bracket that closes the one at `at`, or opens the one there.
+    let closes = |at: usize| {
+        let mut open = 0;
+        (at..code.len()).find(|at| {
+            open += match code[*at] {
+                b'(' | b'[' | b'{' => 1,
+                b')' | b']' | b'}' => -1,
+                _ => 0,
+            };
+            open == 0
+        })
+    };
+    let opens = |at: usize| {
+        let mut open = 0;
+        (0..=at).rev().find(|at| {
+            open += match code[*at] {
+                b')' | b']' | b'}' => 1,
+                b'(' | b'[' | b'{' => -1,
+                _ => 0,
+            };
+            open == 0
+        })
+    };
+    let before = |at: usize| (0..at).rev().find(|at| !blank(&code[*at]));
+    let begins = |end: usize| {
+        let part = code[..=end].iter().rev().take_while(|byte| word(**byte));
+        end + 1 - part.count()
+    };
+    // Where the chain that ends at `end` begins, if that is a name.
+    let root = |mut end: usize| loop {
+        while matches!(code[end], b')' | b']') {
+            end = before(opens(end)?)?;
+        }
+        if !word(code[end]) {
+            return None;
+        }
+        let from = begins(end);
+        match before(from).filter(|at| code[*at] == b'.') {
+            Some(dot) => end = before(dot).map(|at| at - usize::from(code[at] == b'?'))?,
+            None => return Some(from),
+        }
+    };
+    let mut marks: Vec<(usize, &str)> = Vec::new();
+    for open in (0..code.len()).filter(|at| code[*at] == b'(') {
+        let call = || {
+            let end = before(open).filter(|at| word(code[*at]))?;
+            let name = begins(end);
+            let dot = before(name).filter(|at| code[*at] == b'.')?;
+            let changes = CHANGES
+                .iter()
+                .any(|own| own.as_bytes() == &code[name..=end]);
+            let inside = &code[open + 1..closes(open)?];
+            // A function begins an argument.
+            let mut last = b',';
+            let function = inside.iter().filter(|byte| !blank(byte)).any(|byte| {
+                let begins = *byte == b'|' && last == b',';
+                last = *byte;
+                begins
+            });
+            let of = before(dot)?;
+            let from = root(of)?;
+            let long = code[from..].iter().take_while(|byte| word(**byte)).count();
+            let name = &code[from..from + long];
+            // The variable itself is no part of anything.
+            let whole = from + long > of;
+            let seen = inside.split(|byte| !word(*byte)).any(|own| own == name);
+            (function && seen && !whole && !changes).then_some((from, dot))
+        };
+        if let Some((from, dot)) = call() {
+            marks.extend([(from, "_o("), (dot, ")")]);
+        }
+    }
+    marks.sort_by_key(|(at, _)| *at);
+    let mut out = source.to_owned();
+    for (at, mark) in marks.into_iter().rev() {
+        out.insert_str(at, mark);
+    }
+    out.into()
+}
+
 struct Reader<'a> {
+    /// The text without its comments and quoted parts: blanks are there.
+    code: Vec<u8>,
     text: &'a [u8],
     at: usize,
     /// Where a map is named, which one, and the steps after it.
     found: Vec<(usize, usize, usize)>,
     /// Only looks for an end.
     seeking: bool,
+}
+
+impl<'a> Reader<'a> {
+    fn new(source: &'a str) -> Self {
+        Self {
+            code: vec![b' '; source.len()],
+            text: source.as_bytes(),
+            at: 0,
+            found: Vec::new(),
+            seeking: false,
+        }
+    }
 }
 
 impl Reader<'_> {
@@ -496,6 +606,9 @@ impl Reader<'_> {
     fn code(&mut self, end: Option<u8>) {
         let mut open = 0;
         while let Some(&byte) = self.text.get(self.at) {
+            let from = self.at;
+            let quotes =
+                matches!(byte, b'"' | b'\'' | b'`' | b'#') || self.is("//") || self.is("/*");
             match byte {
                 b'/' if self.is("//") => {
                     while self.text.get(self.at).is_some_and(|byte| *byte != b'\n') {
@@ -523,6 +636,10 @@ impl Reader<'_> {
                     }
                 }
                 _ => self.at += 1,
+            }
+            if !quotes && !self.code.is_empty() {
+                let to = self.at.min(self.text.len());
+                self.code[from..to].copy_from_slice(&self.text[from..to]);
             }
         }
     }
@@ -672,6 +789,7 @@ impl Reader<'_> {
     /// After the bracket that ends what begins here.
     fn closing(&self, at: usize) -> Option<usize> {
         let mut inside = Reader {
+            code: Vec::new(),
             text: self.text,
             at,
             found: Vec::new(),

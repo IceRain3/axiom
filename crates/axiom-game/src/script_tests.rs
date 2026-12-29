@@ -2868,3 +2868,128 @@ fn a_scene_goes_on_while_the_next_one_loads() {
     assert_eq!(text(&game, 1, "now"), "Scenes/Level3");
     assert_ne!(text(&game, 1, "ticks"), "0");
 }
+
+/// Functions inside a script see the variables around them, `ctx` too, and
+/// what they kept goes on being plain values everywhere else.
+#[test]
+fn functions_inside_a_script_see_what_is_around_them() {
+    let source = r##"
+fn fields() { #{ bonus: 3 } }
+fn add(ctx, x) { x + ctx.state.base }
+fn start(ctx) {
+    let a = 5;
+    ctx.state.base = 100;
+    ctx.state.list = [1, 2, 3];
+    ctx.state.sums = [1, 2].map(|x| x + a);
+    ctx.state.with_ctx = [1, 2].map(|x| x + a + ctx.fields.bonus + ctx.state.base);
+    ctx.state.own = ctx.state.list.map(|x| x * a);
+    ctx.state.found = ctx.state.list.filter(|x| x > a - 4);
+    // Both see the same variable.
+    ctx.state.enemies = [ctx.id];
+    ctx.state.near = ctx.state.enemies.filter(|id| id.distance_to(ctx.id) < 10.0).len();
+    let deep = #{ of: #{ list: [1, 2, 3], least: 2 } };
+    ctx.state.deep = deep.of.list.filter(|x| x >= deep.of.least).map(|x| x + deep.of.least + ctx.state.base);
+    ctx.state.text = `${ctx.state.list.map(|x| x + ctx.state.base)}`; // ctx.state.list.map(|x| ctx)
+    ctx.state.order = [3, 1, 2];
+    try { ctx.state.order.sort(|x, y| (x - y) * ctx.scale.x.to_int()); } catch (error) { ctx.state.busy = "" + error; }
+    let order = ctx.state.order;
+    order.sort(|x, y| (x - y) * ctx.scale.x.to_int());
+    ctx.state.order = order;
+    let count = 0;
+    let more = || { count += 1; };
+    more.call(); more.call();
+    ctx.state.count = count;
+    // What was kept is a value: in the state, on an object, in a list.
+    ctx.state.kept = a;
+    a = 6;
+    ctx.y = a;
+    ctx.velocity = ();
+    let place = vec3(1, 2, 3);
+    let far = [4.0].map(|d| place + vec3(d, 0, 0));
+    place.x = 9.0;
+    ctx.position = place;
+    ctx.state.far = far[0].x;
+    ctx.state.map = #{ a: a, list: [a, place.x] };
+    ctx.globals.a = a;
+    ctx.save("a", a);
+    for i in 0..3 { ctx.state["n" + i] = [10].map(|x| x + i)[0]; }
+    ctx.state.nested = [1, 2].map(|x| [10, 20].map(|y| x * y + a).reduce(|s, v| s + v, 0));
+}
+fn update(ctx) {
+    ctx.state.kept += 1;
+    ctx.state.sorted = [3, 1, 2];
+    let sign = -1;
+    ctx.state.sorted.sort(|x, y| sign * (x - y));
+    ctx.state.at = ctx.x;
+}"##;
+    let source = source.replace("    ctx.velocity = ();\n", "");
+    let mut game = game(
+        &[(1, "One", None, [0.0; 3])],
+        Vec::new(),
+        &[script(1, "One", &source)],
+    );
+    for round in 0..2 {
+        steps(&mut game, 2);
+        let got = |name: &str| text(&game, 1, name);
+        assert_eq!(got("sums"), "[6, 7]", "{round}");
+        assert_eq!(got("with_ctx"), "[109, 110]");
+        assert_eq!(got("own"), "[5, 10, 15]");
+        assert_eq!(got("found"), "[2, 3]");
+        assert_eq!((got("count"), got("kept")), ("2".into(), "7".into()));
+        assert_eq!((got("far"), got("at")), ("5.0".into(), "9.0".into()));
+        assert_eq!(got("sorted"), "[3, 2, 1]");
+        assert_eq!(
+            (got("near"), got("deep")),
+            ("1".into(), "[104, 105]".into())
+        );
+        assert_eq!(
+            (got("text"), got("order")),
+            ("[101, 102, 103]".into(), "[1, 2, 3]".into())
+        );
+        assert_eq!((got("n0"), got("n2")), ("10".into(), "12".into()));
+        assert_eq!(got("nested"), "[42, 72]");
+        assert!(got("map").contains("\"a\": 6"), "{}", got("map"));
+        game.reset().unwrap();
+    }
+}
+
+/// Where the function in brackets sees the variable whose list it goes over,
+/// the list is taken out first; everything else stays as it is written.
+#[test]
+fn lists_are_taken_out_of_variables_functions_see() {
+    use crate::script_state::unbound;
+    for (from, to) in [
+        ("a.b.map(|x| x + a.c)", "_o(a.b).map(|x| x + a.c)"),
+        (
+            "a.f(1)[2].filter(|x| g(a))",
+            "_o(a.f(1)[2]).filter(|x| g(a))",
+        ),
+        (
+            "let c = a.b.filter(|x| a.d).map(|x| a.e);",
+            "let c = _o(_o(a.b).filter(|x| a.d)).map(|x| a.e);",
+        ),
+        (
+            "`ы ${a.b.any(|x| x == a.c)}`",
+            "`ы ${_o(a.b).any(|x| x == a.c)}`",
+        ),
+        (
+            "a.b.reduce(|s, x| s + a.c, 0)",
+            "_o(a.b).reduce(|s, x| s + a.c, 0)",
+        ),
+        // The list would not be changed, or nothing is seen.
+        ("a.b.sort(|x, y| a.c)", "a.b.sort(|x, y| a.c)"),
+        ("a.map(|x| a.len())", "a.map(|x| a.len())"),
+        ("a.b.map(|x| x + ab)", "a.b.map(|x| x + ab)"),
+        ("a.b.push(a.c || a.d)", "a.b.push(a.c || a.d)"),
+        ("// a.b.map(|x| a)", "// a.b.map(|x| a)"),
+        (
+            "\"a.b.map(|x| a)\" + a.b.map(|x| \"a\")",
+            "\"a.b.map(|x| a)\" + a.b.map(|x| \"a\")",
+        ),
+        ("a.b.map(|x| a.c", "a.b.map(|x| a.c"),
+        (").b.map(|x| b)", ").b.map(|x| b)"),
+        (".map(|x| map)", ".map(|x| map)"),
+    ] {
+        assert_eq!(unbound(from), to);
+    }
+}

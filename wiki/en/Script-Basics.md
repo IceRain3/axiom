@@ -40,6 +40,22 @@ fn start(ctx) {
 
 A whole number divided by a whole number is whole: `5 / 2` is `2`. For a fraction write `5.0 / 2.0`.
 
+### A function inside a script
+
+A short function is written on the spot: `|x| x * 2`. It sees the variables around it, and `ctx`:
+
+```rust
+let bonus = 5;
+let doubled = [1, 2, 3].map(|x| x * 2 + bonus);       // [7, 9, 11]
+let near = ctx.state.enemies.filter(|id| id.distance_to(ctx.id) < 10.0);
+
+let hits = 0;
+let hit = || { hits += 1; };
+hit.call(); hit.call();                                // hits is 2 now
+```
+
+An ordinary function `fn damage(ctx, x)` sees only what it is given. Functions cannot be kept in `ctx.state`.
+
 ## What is called when
 
 Every function is optional. One tick of the game is 1/60 of a second, and in it, in order:
