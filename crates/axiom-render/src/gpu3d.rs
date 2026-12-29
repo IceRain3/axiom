@@ -2666,23 +2666,15 @@ impl Renderer3d {
         }
         // Far ones first; those as far as each other in the order given.
         self.see_through.sort_by(|a, b| b.0.total_cmp(&a.0));
-        let opaque_draws = self.draws.len();
-        for &(_, id, instance) in &self.see_through {
-            let (at, mirror) = (visible_count as u32, mirrored(&instance));
-            self.visible.push(instance);
-            visible_count += 1;
-            // Neighbours in the order that are alike are one draw, unless
-            // each has a back to draw before its front.
-            let both = self
-                .meshes
-                .get(id)
-                .is_some_and(|m| m.settings.sides == Sides::Both);
-            let after = self.draws.len() > opaque_draws && !both;
-            match self.draws.last_mut().filter(|_| after) {
-                Some(last) if last.0 == id && last.3 == mirror => last.2 = at + 1,
-                _ => self.draws.push((id, at, at + 1, mirror)),
-            }
-        }
+        // Behind the others in the buffer of the instances, in their order.
+        let glass_from = visible_count as u32;
+        let glass: Vec<(u32, bool)> = (self.see_through.iter())
+            .map(|(_, id, instance)| (*id, mirrored(instance)))
+            .collect();
+        let through = self.see_through.iter();
+        self.visible
+            .extend(through.map(|(_, _, instance)| *instance));
+        visible_count += glass.len();
         let cull_ms = start.elapsed().as_secs_f64() * 1000.0;
         let encode_start = Instant::now();
         let [eye_x, eye_y, eye_z] = camera.eye;
@@ -2831,8 +2823,7 @@ impl Renderer3d {
         let mut post_draw_calls = 0;
         let mut extension_passes = 0;
         let mut effect_draw_calls = 0;
-        let keep_depth =
-            self.effect_gpu.active(&self.effect_frame) || self.draws.len() > opaque_draws;
+        let keep_depth = self.effect_gpu.active(&self.effect_frame) || !glass.is_empty();
         let mut overlay = overlay;
         if !self.lamp_maps.views.is_empty() {
             let maps = &self.lamp_maps;
@@ -2904,7 +2895,7 @@ impl Renderer3d {
                         pass.set_scissor_rect(x, y, width, height);
                         pass.set_bind_group(0, &self.camera_group, &[]);
                         pass.set_vertex_buffer(1, self.instances.slice(..));
-                        for &(id, first, end, mirror) in &self.draws[..opaque_draws] {
+                        for &(id, first, end, mirror) in &self.draws {
                             let mesh = self.meshes.get(id).expect("validated mesh handle");
                             let kind = Kind::opaque(mirror, mesh.settings.sides);
                             pass.set_pipeline(wardrobe.pipeline(id, mesh, kind, post.is_some()));
@@ -2933,53 +2924,39 @@ impl Renderer3d {
                         view_projection,
                         self.fog.uniform(),
                         &self.effect_frame,
-                        |encoder| {
-                            let draws = &self.draws[opaque_draws..];
-                            if draws.is_empty() {
-                                return;
-                            }
-                            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                                label: Some("Axiom transparent meshes"),
-                                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                                    view: &drawn,
-                                    resolve_target: None,
-                                    ops: wgpu::Operations {
-                                        load: wgpu::LoadOp::Load,
-                                        store: wgpu::StoreOp::Store,
-                                    },
-                                })],
-                                depth_stencil_attachment: Some(
-                                    wgpu::RenderPassDepthStencilAttachment {
-                                        view: &tested,
-                                        depth_ops: Some(wgpu::Operations {
-                                            load: wgpu::LoadOp::Load,
-                                            store: wgpu::StoreOp::Store,
-                                        }),
-                                        stencil_ops: None,
-                                    },
-                                ),
-                                timestamp_writes: None,
-                                occlusion_query_set: None,
-                            });
-                            let [x, y, width, height] = viewport.map(|side| side as f32);
-                            pass.set_viewport(x, y, width, height, 0.0, 1.0);
-                            let [x, y, width, height] = viewport;
-                            pass.set_scissor_rect(x, y, width, height);
-                            pass.set_bind_group(0, &self.camera_group, &[]);
-                            pass.set_vertex_buffer(1, self.instances.slice(..));
-                            let hdr = post.is_some();
-                            for &(id, first, end, mirror) in draws {
-                                let mesh = self.meshes.get(id).expect("validated mesh handle");
-                                if mesh.settings.sides == Sides::Both {
-                                    // What is behind the front is seen through it.
-                                    let kind = Kind::through(!mirror);
+                        effects::Glass {
+                            far: self.see_through.iter().map(|own| own.0).collect(),
+                            draw: &|pass, some| {
+                                pass.set_bind_group(0, &self.camera_group, &[]);
+                                pass.set_vertex_buffer(1, self.instances.slice(..));
+                                let hdr = post.is_some();
+                                let mut first = glass_from + some.start as u32;
+                                let mut count = 0;
+                                // Neighbours that are alike are one draw, unless
+                                // each has a back to draw before its front.
+                                let alike = |a: &(u32, bool), b: &(u32, bool)| {
+                                    let sides = self.meshes.get(a.0).map(|m| m.settings.sides);
+                                    a == b && sides != Some(Sides::Both)
+                                };
+                                for group in glass[some].chunk_by(alike) {
+                                    let (id, mirror) = group[0];
+                                    let own = first..first + group.len() as u32;
+                                    first = own.end;
+                                    let mesh = self.meshes.get(id).expect("validated mesh handle");
+                                    if mesh.settings.sides == Sides::Both {
+                                        // What is behind the front is seen through it.
+                                        let kind = Kind::through(!mirror);
+                                        pass.set_pipeline(wardrobe.pipeline(id, mesh, kind, hdr));
+                                        mesh.draw(pass, own.clone());
+                                        count += 1;
+                                    }
+                                    let kind = Kind::through(mirror);
                                     pass.set_pipeline(wardrobe.pipeline(id, mesh, kind, hdr));
-                                    mesh.draw(&mut pass, first..end);
+                                    mesh.draw(pass, own);
+                                    count += 1;
                                 }
-                                let kind = Kind::through(mirror);
-                                pass.set_pipeline(wardrobe.pipeline(id, mesh, kind, hdr));
-                                mesh.draw(&mut pass, first..end);
-                            }
+                                count
+                            },
                         },
                     )?;
                     if samples > 1 {
@@ -4652,6 +4629,89 @@ mod tests {
         renderer.set_local_lights(&many).unwrap();
         draw(&mut renderer, &[]);
         assert_eq!(renderer.lamps_without_shadows(), 4);
+    }
+
+    /// Particles, sprites and lines behind a pane of glass are seen through
+    /// it, those before it are not.
+    #[test]
+    fn effects_are_seen_through_the_glass_before_them() {
+        use crate::effects::{EffectBlend, EffectVertex, ParticleCover, ParticleQuad, SpriteBatch};
+        let Ok(context) = pollster::block_on(GpuContext::headless()) else {
+            eprintln!("no GPU adapter; skipped");
+            return;
+        };
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let mut renderer = pollster::block_on(Renderer3d::offscreen(&context, format)).unwrap();
+        let camera = Camera3d {
+            eye: [0.0; 3],
+            target: [0.0, 0.0, -1.0],
+            ..Default::default()
+        };
+        // Half of a red.
+        let pane = Instance3d {
+            model: Mat4::from_scale_rotation_translation(
+                Vec3::new(20.0, 20.0, 0.01),
+                glam::Quat::IDENTITY,
+                Vec3::new(0.0, 0.0, -4.0),
+            )
+            .to_cols_array_2d(),
+            color: [
+                1.0,
+                0.0,
+                0.0,
+                crate::scene3d::faded(crate::scene3d::UNLIT, 0.5),
+            ],
+            values: [0.0; 4],
+            glow: [0.0; 4],
+        };
+        let mut target = None;
+        let mut draw = |kind: usize, far: f32, samples: u32| {
+            renderer.set_samples(samples);
+            let frame = renderer.effects_mut();
+            frame.clear();
+            let at = Vec3::new(0.0, 0.0, -far);
+            let half = [Vec3::X * far, Vec3::Y * far];
+            let white = [1.0; 4];
+            match kind {
+                0 => {
+                    let cover = ParticleCover::Square;
+                    let quad = ParticleQuad::new(at, half, white, cover, EffectBlend::Alpha);
+                    frame.particles.push(quad);
+                    frame.particle_runs.push((None, 1));
+                }
+                1 => {
+                    let corner = |x: f32, y: f32| EffectVertex {
+                        position: (at + half[0] * x + half[1] * y).to_array(),
+                        shape: crate::effects::sprite::NO_MASK,
+                        color: white,
+                        uv: [0.5; 2],
+                    };
+                    frame.sprites.push(SpriteBatch {
+                        vertices: vec![corner(-2.0, -1.0), corner(2.0, -1.0), corner(0.0, 2.0)],
+                        ..Default::default()
+                    });
+                }
+                _ => {
+                    let points = [at - half[0], at + half[0]].map(|at| (at, far, white));
+                    let shape = crate::effects::shape::SOLID;
+                    frame.ribbon(EffectBlend::Alpha, Vec3::ZERO, points.into_iter(), shape);
+                }
+            }
+            renderer
+                .render_to(&mut target, [16, 16], &[(0, &[pane])], &camera)
+                .unwrap();
+            read_pixel(&context, target.as_ref().unwrap(), [8, 8])
+        };
+        for samples in [1, 4] {
+            for kind in 0..3 {
+                let (behind, before) = (draw(kind, 8.0, samples), draw(kind, 2.0, samples));
+                assert!(
+                    behind[0] > 240 && behind[1].abs_diff(128) < 6,
+                    "{kind}: {behind:?}"
+                );
+                assert!(before[1] > 240, "{kind}: {before:?}");
+            }
+        }
     }
 
     #[test]

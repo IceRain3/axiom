@@ -4,9 +4,9 @@
 use super::building::{BufferLayout, Building, Module, Recipe};
 use super::DEPTH_FORMAT;
 use crate::effects::{
-    shape, EffectBlend, EffectFrame, EffectVertex, FlareDraw, ParticleQuad, ProjectorBlend,
-    ProjectorShape, SpriteBatch, VfxShape, VisualEffectDraw, MAX_EFFECT_TEXTURES, MAX_FLARES,
-    MAX_PROJECTORS, MAX_VISUAL_EFFECTS,
+    layers, shape, EffectBlend, EffectFrame, EffectVertex, FlareDraw, Layer, ParticleQuad,
+    ProjectorBlend, ProjectorShape, SpriteBatch, VfxShape, VisualEffectDraw, MAX_EFFECT_TEXTURES,
+    MAX_FLARES, MAX_PROJECTORS, MAX_VISUAL_EFFECTS,
 };
 use crate::scene3d::Camera3d;
 use axiom_assets::Texture;
@@ -219,6 +219,16 @@ impl Pipelines {
             later.begin();
         }
     }
+}
+
+/// Draws some of the transparent meshes, by their numbers.
+type DrawGlass<'a> = dyn Fn(&mut wgpu::RenderPass<'_>, std::ops::Range<usize>) -> usize + 'a;
+
+/// Transparent meshes among the effects.
+pub(super) struct Glass<'a> {
+    /// How far each is, squared; far ones first.
+    pub far: Vec<f32>,
+    pub draw: &'a DrawGlass<'a>,
 }
 
 /// Where effects are drawn.
@@ -939,12 +949,9 @@ impl EffectRenderer {
         view_projection: Mat4,
         fog: [[f32; 4]; 2],
         frame: &EffectFrame,
-        // Draws the transparent meshes: over the sky and what lies on the
-        // ground, under sprites and particles.
-        see_through: impl FnOnce(&mut wgpu::CommandEncoder),
+        glass: Glass<'_>,
     ) -> Result<usize> {
-        if !self.active(frame) {
-            see_through(encoder);
+        if !self.active(frame) && glass.far.is_empty() {
             return Ok(0);
         }
         let EffectTarget {
@@ -1194,18 +1201,15 @@ impl EffectRenderer {
                 draws += 1;
             }
         }
-        see_through(encoder);
-        let transparent = !frame.alpha.is_empty()
-            || !frame.additive.is_empty()
-            || !sprite_vertices.is_empty()
-            || !frame.particles.is_empty()
-            || frame
-                .visual_effects
-                .iter()
-                .any(|id| self.effects.contains_key(id));
-        if transparent {
+        let effects = frame.visual_effects.iter();
+        let effects = effects.filter_map(|id| {
+            let [x, y, z, _] = self.effects.get(id)?.last.emitter[3];
+            Some((*id, Vec3::new(x, y, z)))
+        });
+        let steps = layers(frame, eye, glass.far.iter().copied(), effects);
+        if !steps.is_empty() {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Axiom transparent effects"),
+                label: Some("Axiom transparent things"),
                 color_attachments: &[Some(color(wgpu::LoadOp::Load))],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: tested,
@@ -1219,73 +1223,99 @@ impl EffectRenderer {
                 occlusion_query_set: None,
             });
             viewport_of(&mut pass);
-            pass.set_bind_group(0, &self.camera_group, &[]);
-            // Alpha-blended first, then sprites, light added on top.
-            for (slot, list, pipeline) in [
-                (0, &frame.alpha, &pipelines.alpha),
-                (1, &frame.additive, &pipelines.additive),
-            ] {
-                if slot == 1 && !sprite_vertices.is_empty() {
-                    let (buffer, _) = self.vertices[2].as_ref().expect("sprite vertices");
-                    pass.set_vertex_buffer(0, buffer.slice(..));
-                    pass.set_bind_group(2, &self.mask_group, &[]);
-                    let mut start = 0u32;
-                    // Neighbours with the same picture are one draw.
-                    let same = |a: &SpriteBatch, b: &SpriteBatch| {
-                        a.texture == b.texture && a.blend == b.blend
-                    };
-                    for group in frame.sprites.chunk_by(same) {
-                        let batch = &group[0];
-                        let count: u32 = group.iter().map(|one| one.vertices.len() as u32).sum();
-                        if count == 0 {
+            // Where the vertices of each sprite batch and the particles of
+            // each run begin.
+            let starts = |counts: &mut dyn Iterator<Item = usize>| {
+                let mut all = vec![0u32];
+                let mut sum = 0;
+                for count in counts {
+                    sum += count as u32;
+                    all.push(sum);
+                }
+                all
+            };
+            let sprites = starts(&mut frame.sprites.iter().map(|batch| batch.vertices.len()));
+            let runs = starts(&mut frame.particle_runs.iter().map(|run| run.1 as usize));
+            for step in steps {
+                if !matches!(step, Layer::Glass(..)) {
+                    pass.set_bind_group(0, &self.camera_group, &[]);
+                }
+                match step {
+                    Layer::Glass(from, to) => draws += (glass.draw)(&mut pass, from..to),
+                    Layer::Triangles(blend, from, to) => {
+                        let (slot, pipeline) = match blend {
+                            EffectBlend::Alpha => (0, &pipelines.alpha),
+                            EffectBlend::Additive => (1, &pipelines.additive),
+                        };
+                        let (buffer, _) = self.vertices[slot].as_ref().expect("effect vertices");
+                        pass.set_pipeline(pipeline);
+                        pass.set_vertex_buffer(0, buffer.slice(..));
+                        pass.draw(from as u32..to as u32, 0..1);
+                        draws += 1;
+                    }
+                    Layer::Sprites(from, to) => {
+                        let Some((buffer, _)) = self.vertices[2].as_ref() else {
                             continue;
+                        };
+                        pass.set_vertex_buffer(0, buffer.slice(..));
+                        pass.set_bind_group(2, &self.mask_group, &[]);
+                        // Neighbours with the same picture are one draw.
+                        let same = |a: &SpriteBatch, b: &SpriteBatch| {
+                            a.texture == b.texture && a.blend == b.blend
+                        };
+                        let mut at = from;
+                        for group in frame.sprites[from..to].chunk_by(same) {
+                            let vertices = sprites[at]..sprites[at + group.len()];
+                            at += group.len();
+                            if vertices.is_empty() {
+                                continue;
+                            }
+                            let batch = &group[0];
+                            pass.set_pipeline(match batch.blend {
+                                EffectBlend::Alpha => &pipelines.sprite_alpha,
+                                EffectBlend::Additive => &pipelines.sprite_additive,
+                            });
+                            let texture = batch
+                                .texture
+                                .and_then(|handle| self.textures.get(&handle))
+                                .map_or(&self.white, |texture| &texture.group);
+                            pass.set_bind_group(1, texture, &[]);
+                            pass.draw(vertices, 0..1);
+                            draws += 1;
                         }
-                        pass.set_pipeline(match batch.blend {
-                            EffectBlend::Alpha => &pipelines.sprite_alpha,
-                            EffectBlend::Additive => &pipelines.sprite_additive,
+                    }
+                    Layer::Particles(from, to) => {
+                        let (from, to) = (from as u32, to as u32);
+                        let (buffer, _) = self.particles.as_ref().expect("particles");
+                        pass.set_pipeline(&pipelines.particles);
+                        pass.set_vertex_buffer(0, buffer.slice(..));
+                        // The runs that have some of them.
+                        let first = runs.partition_point(|start| *start <= from) - 1;
+                        for (at, &(texture, _)) in
+                            frame.particle_runs.iter().enumerate().skip(first)
+                        {
+                            let own = runs[at].max(from)..runs[at + 1].min(to);
+                            if runs[at] >= to {
+                                break;
+                            }
+                            pass.set_bind_group(1, self.texture_bind(texture), &[]);
+                            pass.draw(0..6, own);
+                            draws += 1;
+                        }
+                    }
+                    Layer::VisualEffect(id) => {
+                        let Some(effect) = self.effects.get(&id) else {
+                            continue;
+                        };
+                        pass.set_pipeline(match effect.blend {
+                            EffectBlend::Alpha => &pipelines.vfx_alpha,
+                            EffectBlend::Additive => &pipelines.vfx_additive,
                         });
-                        let texture = batch
-                            .texture
-                            .and_then(|handle| self.textures.get(&handle))
-                            .map_or(&self.white, |texture| &texture.group);
-                        pass.set_bind_group(1, texture, &[]);
-                        pass.draw(start..start + count, 0..1);
-                        start += count;
+                        pass.set_bind_group(1, &effect.draw_group, &[]);
+                        pass.draw(0..effect.capacity * 6, 0..1);
                         draws += 1;
                     }
                 }
-                if list.is_empty() {
-                    continue;
-                }
-                let (buffer, _) = self.vertices[slot].as_ref().expect("effect vertices");
-                pass.set_pipeline(pipeline);
-                pass.set_vertex_buffer(0, buffer.slice(..));
-                pass.draw(0..list.len() as u32, 0..1);
-                draws += 1;
-            }
-            if !frame.particles.is_empty() {
-                let (buffer, _) = self.particles.as_ref().expect("particles");
-                pass.set_pipeline(&pipelines.particles);
-                pass.set_vertex_buffer(0, buffer.slice(..));
-                let mut start = 0;
-                for &(texture, count) in &frame.particle_runs {
-                    pass.set_bind_group(1, self.texture_bind(texture), &[]);
-                    pass.draw(0..6, start..start + count);
-                    start += count;
-                    draws += 1;
-                }
-            }
-            for id in &frame.visual_effects {
-                let Some(effect) = self.effects.get(id) else {
-                    continue;
-                };
-                pass.set_pipeline(match effect.blend {
-                    EffectBlend::Alpha => &pipelines.vfx_alpha,
-                    EffectBlend::Additive => &pipelines.vfx_additive,
-                });
-                pass.set_bind_group(1, &effect.draw_group, &[]);
-                pass.draw(0..effect.capacity * 6, 0..1);
-                draws += 1;
             }
         }
         if flare_vertices > 0 {

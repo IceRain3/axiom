@@ -4287,7 +4287,10 @@ impl SceneEffects {
             .map(|(order, kind, id)| (self.sorting_key(id, order, kind, &mut nearness), kind, id))
             .collect();
         items.sort();
-        for (_, kind, id) in items {
+        for (key, kind, id) in items {
+            // What it is a part of says before what it comes.
+            let order = key.first().map_or(0, |first| first.0);
+            let from = frame.sprites.len();
             match kind {
                 Flat::Group => {}
                 Flat::Billboard => {
@@ -4332,6 +4335,7 @@ impl SceneEffects {
                         texture: image(&billboard.texture),
                         blend: blend(billboard.blend),
                         vertices: vec![a, b, c, a, c, d],
+                        ..Default::default()
                     });
                 }
                 Flat::Shape => {
@@ -4361,6 +4365,7 @@ impl SceneEffects {
                                     uv: [point.x / shape.tiling, -point.y / shape.tiling],
                                 })
                                 .collect(),
+                            ..Default::default()
                         });
                     }
                     if shape.edge_width > 0.0 && !edge.is_empty() && budget >= edge.len() {
@@ -4377,6 +4382,7 @@ impl SceneEffects {
                                     uv: [0.5, 0.5],
                                 })
                                 .collect(),
+                            ..Default::default()
                         });
                     }
                 }
@@ -4442,9 +4448,17 @@ impl SceneEffects {
                             texture: image(&tile.image),
                             blend: EffectBlend::Alpha,
                             vertices,
+                            ..Default::default()
                         });
                     }
                 }
+            }
+            // A group is one thing, and where it is.
+            let whose = key.first().map_or(id, |first| first.3);
+            let whose = place(whose).or_else(|| place(id));
+            let at = whose.map(|matrix| matrix.w_axis.truncate().to_array());
+            for batch in &mut frame.sprites[from..] {
+                (batch.order, batch.place, batch.after) = (order, at, true);
             }
         }
     }
@@ -4512,6 +4526,7 @@ impl SceneEffects {
             texture,
             blend: EffectBlend::Alpha,
             vertices: vec![a, b, c, a, c, d],
+            ..Default::default()
         })
     }
 
@@ -4528,9 +4543,10 @@ impl SceneEffects {
     ) {
         use axiom_render::effects::{sprite, EffectBlend, EffectVertex, SpriteBatch};
         for (&id, video) in &self.components.video_players {
-            let depth = match video.render_mode {
-                VideoRenderMode::CameraFarPlane => 0.99995,
-                VideoRenderMode::CameraNearPlane => 0.0005,
+            // Behind or before everything that lets something through.
+            let (depth, order) = match video.render_mode {
+                VideoRenderMode::CameraFarPlane => (0.99995, i32::MIN),
+                VideoRenderMode::CameraNearPlane => (0.0005, i32::MAX),
                 _ => continue,
             };
             let Some((handle, [width, height])) = texture(id) else {
@@ -4562,8 +4578,10 @@ impl SceneEffects {
             ];
             frame.sprites.push(SpriteBatch {
                 texture: Some(handle),
+                order,
                 blend: EffectBlend::Alpha,
                 vertices: vec![a, b, c, a, c, d],
+                ..Default::default()
             });
         }
     }
@@ -5335,6 +5353,7 @@ mod tests {
                         texture: None,
                         blend: axiom_render::effects::EffectBlend::Alpha,
                         vertices: vec![vertex; 6],
+                        ..Default::default()
                     })
                 },
             );

@@ -197,6 +197,7 @@ impl TextMeshPainter {
             texture: self.fonts.known(&laid.settings.font),
             blend: EffectBlend::Alpha,
             vertices: laid.vertices.clone(),
+            ..Default::default()
         })
     }
 

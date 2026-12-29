@@ -62,6 +62,9 @@ struct Painter {
     /// What the state of its control puts on a graphic.
     tints: BTreeMap<u32, [f32; 4]>,
     triangles: Vec<Triangle>,
+    /// Where the triangles of each canvas in the world begin, where it is and
+    /// its order.
+    worlds: Vec<(usize, [f32; 3], i32)>,
     full: bool,
 }
 
@@ -425,7 +428,12 @@ impl CanvasPainter {
             Some(font @ LAST_ATLAS..=ATLAS) => fonts.handle((ATLAS - font) as usize),
             other => other,
         };
-        for triangle in painter.triangles {
+        let mut worlds = painter.worlds.iter().peekable();
+        let (mut place, mut order) = (None, 0);
+        for (at, triangle) in painter.triangles.iter().enumerate() {
+            while let Some((_, own, sort)) = worlds.next_if(|own| own.0 <= at) {
+                (place, order) = (Some(*own), *sort);
+            }
             let texture = resolve(triangle.texture);
             match triangle.clip {
                 // Screen-space: screen vertices, batched by texture and clip.
@@ -460,11 +468,16 @@ impl CanvasPainter {
                         uv: triangle.uv[i],
                     });
                     match sprites.last_mut() {
-                        Some(last) if last.texture == texture => last.vertices.extend(vertices),
+                        Some(last) if last.texture == texture && last.place == place => {
+                            last.vertices.extend(vertices)
+                        }
                         _ => sprites.push(SpriteBatch {
+                            place,
+                            order,
                             texture,
                             blend: EffectBlend::Alpha,
                             vertices: vertices.collect(),
+                            ..Default::default()
                         }),
                     }
                 }
@@ -493,6 +506,12 @@ impl CanvasPainter {
             } else {
                 Mat4::IDENTITY
             };
+            if world {
+                let place = matrix.w_axis.truncate().to_array();
+                let begin = painter.triangles.len();
+                let order = canvas.settings.sort_order;
+                painter.worlds.push((begin, place, order));
+            }
             let root_size = root.map_or([0.0; 2], |rect| rect.size);
             // Canvas units to drawing space.
             let place = |point: [f32; 2]| -> Vec3 {

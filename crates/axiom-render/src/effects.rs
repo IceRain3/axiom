@@ -271,6 +271,25 @@ pub struct SpriteBatch {
     pub texture: Option<u32>,
     pub blend: EffectBlend,
     pub vertices: Vec<EffectVertex>,
+    /// Before what has a higher one, whatever is nearer. Transparent meshes,
+    /// lines and particles have 0.
+    pub order: i32,
+    /// Where it is, to be drawn after what is farther and before what is
+    /// nearer; None: the middle of its triangles.
+    pub place: Option<[f32; 3]>,
+    /// Never before the batch ahead of it when both have one order: hosts
+    /// know better what lies on what, as with pictures on one plane.
+    pub after: bool,
+}
+
+/// Triangles of one thing in the lists of an [`EffectFrame`]: where they
+/// begin and end, and the middle of the thing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EffectMark {
+    pub blend: EffectBlend,
+    pub from: usize,
+    pub to: usize,
+    pub place: [f32; 3],
 }
 
 /// Mask interactions of sprite vertices (their `shape`).
@@ -360,13 +379,16 @@ pub struct EffectFrame {
     pub alpha: Vec<EffectVertex>,
     /// Triangles added to the scene.
     pub additive: Vec<EffectVertex>,
+    /// The things those triangles are of, to draw them by distance; what no
+    /// mark has is drawn last.
+    pub marks: Vec<EffectMark>,
     pub flares: Vec<FlareDraw>,
     pub projectors: Vec<ProjectorDraw>,
     /// Ids of Visual Effects (stepped with `step_visual_effects`) to draw.
     pub visual_effects: Vec<u32>,
-    /// Textured sprites, drawn after the alpha triangles.
+    /// Textured sprites in the order to draw them among themselves.
     pub sprites: Vec<SpriteBatch>,
-    /// Particles, far ones first, drawn over the sprites.
+    /// Particles, far ones first.
     pub particles: Vec<ParticleQuad>,
     /// Effect texture and number of the next particles that use it.
     pub particle_runs: Vec<(Option<u32>, u32)>,
@@ -383,6 +405,7 @@ impl EffectFrame {
     pub fn clear(&mut self) {
         self.alpha.clear();
         self.additive.clear();
+        self.marks.clear();
         self.flares.clear();
         self.projectors.clear();
         self.visual_effects.clear();
@@ -551,7 +574,14 @@ impl EffectFrame {
             corner(1.0, 1.0, [1.0, 0.0]),
             corner(-1.0, 1.0, [0.0, 0.0]),
         ];
+        let from = list.len();
         list.extend_from_slice(&[a, b, c, a, c, d]);
+        self.marks.push(EffectMark {
+            blend,
+            from,
+            to: from + 6,
+            place: center.to_array(),
+        });
         true
     }
 
@@ -569,8 +599,32 @@ impl EffectFrame {
         if count < 2 {
             return true;
         }
-        let list = self.triangles(blend);
         let positions: Vec<Vec3> = points.clone().map(|(point, _, _)| point).collect();
+        let place = positions.iter().sum::<Vec3>() / count as f32;
+        let from = self.triangles(blend).len();
+        let whole = self.ribbon_triangles(blend, eye, points, &positions, shape);
+        let to = self.triangles(blend).len();
+        if to > from {
+            self.marks.push(EffectMark {
+                blend,
+                from,
+                to,
+                place: place.to_array(),
+            });
+        }
+        whole
+    }
+
+    fn ribbon_triangles(
+        &mut self,
+        blend: EffectBlend,
+        eye: Vec3,
+        points: impl ExactSizeIterator<Item = (Vec3, f32, [f32; 4])>,
+        positions: &[Vec3],
+        shape: f32,
+    ) -> bool {
+        let count = positions.len();
+        let list = self.triangles(blend);
         let mut previous: Option<(EffectVertex, EffectVertex)> = None;
         for (index, (point, width, color)) in points.enumerate() {
             let before = positions[index.saturating_sub(1)];
@@ -630,6 +684,114 @@ pub fn projector_matrix(
         None => Mat4::orthographic_rh(-size * aspect, size * aspect, -size, size, near, far),
     };
     projection * view
+}
+
+/// One thing of a frame that lets through what is behind it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Layer {
+    /// Transparent meshes, by their numbers.
+    Glass(usize, usize),
+    /// Vertices of the lists of triangles.
+    Triangles(EffectBlend, usize, usize),
+    /// Sprite batches.
+    Sprites(usize, usize),
+    Particles(usize, usize),
+    VisualEffect(u32),
+}
+
+impl Layer {
+    /// Itself and what comes right after it as one; None: they are apart.
+    fn join(self, next: Self) -> Option<Self> {
+        Some(match (self, next) {
+            (Self::Glass(from, a), Self::Glass(b, to)) if a == b => Self::Glass(from, to),
+            (Self::Sprites(from, a), Self::Sprites(b, to)) if a == b => Self::Sprites(from, to),
+            (Self::Triangles(blend, from, a), Self::Triangles(other, b, to))
+                if blend == other && a == b =>
+            {
+                Self::Triangles(blend, from, to)
+            }
+            _ => return None,
+        })
+    }
+}
+
+/// Everything transparent of a frame in the order to draw it: by `order`,
+/// then far things first. `glass`: how far (squared) the transparent meshes
+/// are, far ones first; `effects`: where the Visual Effects are.
+pub(crate) fn layers(
+    frame: &EffectFrame,
+    eye: Vec3,
+    glass: impl Iterator<Item = f32>,
+    effects: impl Iterator<Item = (u32, Vec3)>,
+) -> Vec<Layer> {
+    let far = |place: Vec3| place.distance_squared(eye);
+    let middle = |vertices: &[EffectVertex]| {
+        let sum: Vec3 = vertices.iter().map(|own| Vec3::from(own.position)).sum();
+        sum / vertices.len().max(1) as f32
+    };
+    // (order, how far, what)
+    let mut all: Vec<(i32, f32, Layer)> = Vec::new();
+    let (mut alpha, mut additive) = (0, 0);
+    for mark in &frame.marks {
+        let done = match mark.blend {
+            EffectBlend::Alpha => &mut alpha,
+            EffectBlend::Additive => &mut additive,
+        };
+        *done = mark.to.max(*done);
+        let layer = Layer::Triangles(mark.blend, mark.from, mark.to);
+        all.push((0, far(mark.place.into()), layer));
+    }
+    all.extend(
+        glass
+            .enumerate()
+            .map(|(at, far)| (0, far, Layer::Glass(at, at + 1))),
+    );
+    let mut last = (i32::MIN, f32::INFINITY);
+    for (at, batch) in frame.sprites.iter().enumerate() {
+        let place = batch
+            .place
+            .map_or_else(|| middle(&batch.vertices), Vec3::from);
+        let mut away = far(place);
+        if batch.after && batch.order == last.0 {
+            away = away.min(last.1);
+        }
+        last = (batch.order, away);
+        all.push((batch.order, away, Layer::Sprites(at, at + 1)));
+    }
+    all.extend(effects.map(|(id, place)| (0, far(place), Layer::VisualEffect(id))));
+    // Those that are alike stay in this order.
+    all.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.total_cmp(&a.1)));
+    for (blend, done, list) in [
+        (EffectBlend::Alpha, alpha, &frame.alpha),
+        (EffectBlend::Additive, additive, &frame.additive),
+    ] {
+        if done < list.len() {
+            all.push((i32::MAX, 0.0, Layer::Triangles(blend, done, list.len())));
+        }
+    }
+    // Particles are in order already: they are put between the others.
+    let mut steps: Vec<Layer> = Vec::with_capacity(all.len() + 1);
+    let mut particles = 0;
+    let count = frame.particles.len();
+    for (order, away, layer) in all {
+        let from = particles;
+        while particles < count
+            && (order > 0 || order == 0 && far(frame.particles[particles].center.into()) > away)
+        {
+            particles += 1;
+        }
+        if particles > from {
+            steps.push(Layer::Particles(from, particles));
+        }
+        match steps.last().and_then(|last| last.join(layer)) {
+            Some(both) => *steps.last_mut().expect("there is one") = both,
+            None => steps.push(layer),
+        }
+    }
+    if particles < count {
+        steps.push(Layer::Particles(particles, count));
+    }
+    steps
 }
 
 #[cfg(test)]
@@ -729,5 +891,61 @@ mod tests {
         let ortho = projector_matrix(world, None, 2.0, 1.0, 0.1, 10.0);
         let edge = ortho.project_point3(Vec3::new(2.0, 0.0, 0.0));
         assert!((edge.x - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn transparent_things_are_drawn_from_far_to_near() {
+        let sprite = |far: f32, order: i32| SpriteBatch {
+            order,
+            place: Some([0.0, 0.0, -far]),
+            ..Default::default()
+        };
+        let quad = |far: f32| {
+            let half = [Vec3::X, Vec3::Y];
+            let at = Vec3::new(0.0, 0.0, -far);
+            ParticleQuad::new(at, half, [1.0; 4], ParticleCover::Soft, EffectBlend::Alpha)
+        };
+        let mut frame = EffectFrame {
+            sprites: vec![
+                sprite(1.0, -1),
+                sprite(8.0, 0),
+                sprite(2.0, 0),
+                sprite(50.0, 3),
+            ],
+            particles: [9.0, 6.0, 4.0, 1.0].map(quad).to_vec(),
+            ..Default::default()
+        };
+        let line = [3.0, 7.0].map(|z| (Vec3::new(0.0, 0.0, -z), 1.0, [1.0; 4]));
+        frame.ribbon(
+            EffectBlend::Additive,
+            Vec3::ZERO,
+            line.into_iter(),
+            shape::SOLID,
+        );
+        frame.alpha.push(EffectVertex::default());
+        let glass = [100.0, 81.0, 9.0];
+        let effects = [(7, Vec3::new(0.0, 0.0, -20.0))];
+        let steps = layers(&frame, Vec3::ZERO, glass.into_iter(), effects.into_iter());
+        use EffectBlend::{Additive, Alpha};
+        assert_eq!(
+            steps,
+            [
+                // Its order comes first, however near it is.
+                Layer::Sprites(0, 1),
+                Layer::VisualEffect(7),
+                // At ten and nine metres; what is as far as it comes after.
+                Layer::Glass(0, 2),
+                Layer::Particles(0, 1),
+                Layer::Sprites(1, 2),
+                Layer::Particles(1, 2),
+                Layer::Triangles(Additive, 0, 6),
+                Layer::Particles(2, 3),
+                Layer::Glass(2, 3),
+                Layer::Sprites(2, 3),
+                Layer::Particles(3, 4),
+                Layer::Sprites(3, 4),
+                Layer::Triangles(Alpha, 0, 1),
+            ]
+        );
     }
 }
