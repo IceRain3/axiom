@@ -11,7 +11,7 @@ use axiom_core::{Error, Result};
 use axiom_render::gpu3d::{Renderer3d, Vertex};
 use axiom_render::shader::{surface_shader, CustomShader};
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 /// An uploaded mesh whose material is used, and its tint.
@@ -28,8 +28,18 @@ enum Material {
     /// Uploaded; its shader is being compiled.
     Compiling(Look),
     Ready(Look),
+    /// Its file changed: the look before is used until the new one is there.
+    Renewing(Look, Box<Material>),
     /// It was told about; the object's own look is used.
     Broken,
+}
+
+/// When the file of a material was written, and its size.
+type Written = Option<(std::time::SystemTime, u64)>;
+
+fn written(root: &Path, name: &str) -> Written {
+    let found = std::fs::metadata(root.join(name)).ok()?;
+    Some((found.modified().ok()?, found.len()))
 }
 
 enum Model {
@@ -74,6 +84,8 @@ struct Drawn {
 pub struct MeshPainter {
     meshes: HashMap<u64, Drawn>,
     materials: HashMap<String, Material>,
+    /// The files of materials as they were read ([`Self::follow_files`]).
+    files: HashMap<String, Written>,
     /// Assets scripts gave to objects.
     models: HashMap<String, Model>,
     /// Uploaded meshes in the material of another, by both handles.
@@ -117,6 +129,50 @@ fn load(root: &Path, library: &MaterialLibrary, name: &str) -> Result<Loaded> {
         settings: material.settings(),
         shader: surface_shader(root, &material)?,
     })
+}
+
+impl Material {
+    /// What the renderer has of it.
+    fn handles(&self) -> Vec<u32> {
+        match self {
+            Self::Ready(look) | Self::Compiling(look) => vec![look.0],
+            Self::Renewing(look, next) => {
+                let mut handles = next.handles();
+                handles.push(look.0);
+                handles
+            }
+            Self::Loading(_) | Self::Broken => Vec::new(),
+        }
+    }
+}
+
+fn start(root: &Path, library: &Arc<MaterialLibrary>, name: &str) -> Material {
+    let (root, library, name) = (root.to_owned(), library.clone(), name.to_owned());
+    Material::Loading(Job::start(move || load(&root, &library, &name)))
+}
+
+/// Bring a material on its way further; returns what went wrong.
+fn advance(renderer: &mut Renderer3d, material: &mut Material) -> Option<Error> {
+    match material {
+        Material::Loading(job) => {
+            let loaded = job.take()?;
+            match loaded.and_then(|loaded| MeshPainter::ready(renderer, &loaded)) {
+                Ok(look) => *material = Material::Compiling(look),
+                Err(error) => {
+                    *material = Material::Broken;
+                    return Some(error);
+                }
+            }
+        }
+        Material::Compiling(_) => {}
+        _ => return None,
+    }
+    if let Material::Compiling(look) = material {
+        if renderer.shader_ready(look.0) {
+            *material = Material::Ready(*look);
+        }
+    }
+    None
 }
 
 fn convert(into: &mut Vec<Vertex>, from: &[MeshVertex]) {
@@ -458,6 +514,28 @@ impl MeshPainter {
         ready
     }
 
+    /// Read materials again whose files changed since: an editor where they
+    /// are worked on while the game runs. The old look stays until then.
+    pub fn follow_files(&mut self, root: &Path, library: &Arc<MaterialLibrary>) {
+        for (name, known) in &mut self.files {
+            let now = written(root, name);
+            if now.is_none() || now == *known {
+                continue;
+            }
+            *known = now;
+            let Some(material) = self.materials.get_mut(name) else {
+                continue;
+            };
+            let next = Box::new(start(root, library, name));
+            *material = match std::mem::replace(material, Material::Broken) {
+                Material::Ready(look) => Material::Renewing(look, next),
+                // One that is half ready is not shown yet.
+                Material::Renewing(look, _) => Material::Renewing(look, next),
+                Material::Loading(_) | Material::Compiling(_) | Material::Broken => *next,
+            };
+        }
+    }
+
     /// The look of a material by name, None while there is none.
     fn material(
         &mut self,
@@ -466,43 +544,61 @@ impl MeshPainter {
         library: &Arc<MaterialLibrary>,
         name: &str,
     ) -> Option<Look> {
-        let job = match self.materials.get(name) {
+        let material = match self.materials.get_mut(name) {
             Some(Material::Ready(look)) => return Some(*look),
             Some(Material::Broken) => return None,
-            Some(Material::Compiling(look)) => {
-                let look = *look;
-                if !renderer.shader_ready(look.0) {
-                    return None;
-                }
-                self.materials
-                    .insert(name.to_owned(), Material::Ready(look));
-                return Some(look);
-            }
-            Some(Material::Loading(job)) => job,
+            Some(material) => material,
             None => {
-                let (path, library, wanted): (PathBuf, _, _) =
-                    (root.to_owned(), library.clone(), name.to_owned());
-                let job = Job::start(move || load(&path, &library, &wanted));
-                self.materials
-                    .insert(name.to_owned(), Material::Loading(job));
+                if is_material_file(name) {
+                    self.files.insert(name.to_owned(), written(root, name));
+                }
+                let material = start(root, library, name);
+                self.materials.insert(name.to_owned(), material);
                 return None;
             }
         };
-        let ready = match job.take()? {
-            Ok(loaded) => Self::ready(renderer, &loaded),
-            Err(error) => Err(error),
+        let old = match material {
+            Material::Renewing(look, _) => Some(*look),
+            _ => None,
         };
-        let (material, look) = match ready {
-            Ok(look) if !renderer.shader_ready(look.0) => (Material::Compiling(look), None),
-            Ok(look) => (Material::Ready(look), Some(look)),
-            Err(error) => {
-                self.errors
-                    .push(format!("the material {name} of a mesh: {error}"));
-                (Material::Broken, None)
+        let next = match &mut *material {
+            Material::Renewing(_, next) => &mut **next,
+            own => own,
+        };
+        if let Some(error) = advance(renderer, next) {
+            self.errors
+                .push(format!("the material {name} of a mesh: {error}"));
+        }
+        let (Some(old), true) = (old, matches!(next, Material::Ready(_) | Material::Broken)) else {
+            return match next {
+                Material::Ready(look) => Some(*look),
+                _ => old,
+            };
+        };
+        let next = std::mem::replace(next, Material::Broken);
+        let Material::Ready(look) = next else {
+            // What was there before a mistake in the file goes on.
+            *material = Material::Ready(old);
+            return Some(old);
+        };
+        *material = Material::Ready(look);
+        if let Err(error) = self.drop_look(renderer, old.0) {
+            self.errors.push(error.0);
+        }
+        Some(look)
+    }
+
+    /// Take a look out that nothing is to be drawn with any more.
+    fn drop_look(&mut self, renderer: &mut Renderer3d, look: u32) -> Result<()> {
+        self.forgotten += 1;
+        for drawn in self.meshes.values_mut() {
+            let old = drawn.parts.extract_if(|(_, own), _| *own == look);
+            for (_, handle) in old {
+                renderer.remove_mesh_part(handle)?;
             }
-        };
-        self.materials.insert(name.to_owned(), material);
-        look
+        }
+        self.forget(renderer, look)?;
+        renderer.unload_asset(look)
     }
 
     fn ready(renderer: &mut Renderer3d, loaded: &Loaded) -> Result<Look> {
@@ -564,8 +660,9 @@ impl MeshPainter {
                 renderer.unload_asset(handle)?;
             }
         }
+        self.files.clear();
         for (_, material) in self.materials.drain() {
-            if let Material::Ready((handle, _)) = material {
+            for handle in material.handles() {
                 renderer.unload_asset(handle)?;
             }
         }
@@ -576,7 +673,7 @@ impl MeshPainter {
     pub fn loading(&self) -> bool {
         self.materials
             .values()
-            .any(|material| matches!(material, Material::Loading(_) | Material::Compiling(_)))
+            .any(|material| !matches!(material, Material::Ready(_) | Material::Broken))
             || self
                 .models
                 .values()
@@ -751,6 +848,96 @@ mod tests {
                 assert!(pixels[middle] < 160, "both are seen");
             }
         }
+    }
+
+    /// The file of a material a script gave is written while it is worn: the
+    /// object changes, without a moment of another look.
+    #[test]
+    fn a_changed_material_file_is_seen_at_once() {
+        let Ok(context) = pollster::block_on(GpuContext::headless()) else {
+            eprintln!("no GPU adapter; skipped");
+            return;
+        };
+        let root = std::env::temp_dir().join(format!("axiom-renew-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let paint = |tint: [f32; 4], more: usize| {
+            let file = MaterialFile::new(axiom_assets::surfaces::SurfaceMaterial {
+                shader: axiom_assets::surfaces::SurfaceShader::Unlit,
+                tint,
+                ..Default::default()
+            });
+            let mut text = serde_json::to_vec(&file).unwrap();
+            // Another size: the time of the file may be the same.
+            text.extend(vec![b' '; more]);
+            std::fs::write(root.join("A.amat"), text).unwrap();
+        };
+        paint([1.0, 0.0, 0.0, 1.0], 0);
+        let mut renderer = offscreen(&context);
+        renderer.set_background([0.0, 0.0, 1.0]).unwrap();
+        let mut painter = MeshPainter::default();
+        let library = Arc::default();
+        let mesh = MeshRef::new(&Memory::default(), two("A.amat")).unwrap();
+        let camera = Camera3d {
+            eye: [0.0, 0.0, 4.0],
+            target: [0.0; 3],
+            ..Default::default()
+        };
+        let mut target = None;
+        let mut see = |painter: &mut MeshPainter, renderer: &mut Renderer3d| {
+            let looks = painter
+                .draw(renderer, &root, &library, &mesh, (0, [1.0; 4]))
+                .unwrap()
+                .to_vec();
+            let list: Vec<(u32, [Instance3d; 1])> = looks
+                .iter()
+                .map(|(handle, tint)| {
+                    let one = Instance3d {
+                        model: glam::Mat4::IDENTITY.to_cols_array_2d(),
+                        color: [tint[0], tint[1], tint[2], 1.0],
+                        values: [0.0; 4],
+                        glow: [0.0; 4],
+                    };
+                    (*handle, [one])
+                })
+                .collect();
+            let mut list: Vec<_> = list.iter().map(|(at, one)| (*at, &one[..])).collect();
+            list.sort_by_key(|(at, _)| *at);
+            renderer
+                .render_to(&mut target, [64, 64], &list, &camera)
+                .unwrap();
+            halves(&context, target.as_ref().unwrap())[1]
+        };
+        let mut until = |painter: &mut MeshPainter, wanted: [u8; 3], before: Option<[u8; 3]>| {
+            let begun = Instant::now();
+            loop {
+                let seen = see(painter, &mut renderer);
+                if seen == wanted {
+                    break;
+                }
+                if let Some(before) = before {
+                    assert_eq!(seen, before, "the old look stays until then");
+                }
+                assert!(begun.elapsed() < Duration::from_secs(20), "{seen:?}");
+            }
+            painter.finish(&mut renderer).unwrap()
+        };
+        until(&mut painter, [255, 0, 0], None);
+        paint([0.0, 1.0, 0.0, 1.0], 1);
+        painter.follow_files(&root, &library);
+        assert!(until(&mut painter, [0, 255, 0], Some([255, 0, 0])).is_empty());
+        // A mistake in the file is told; what was there goes on.
+        std::fs::write(root.join("A.amat"), "{").unwrap();
+        painter.follow_files(&root, &library);
+        let begun = Instant::now();
+        let mut told = Vec::new();
+        while told.is_empty() && begun.elapsed() < Duration::from_secs(20) {
+            told = until(&mut painter, [0, 255, 0], None);
+        }
+        assert!(told[0].contains("A.amat"), "{told:?}");
+        paint([1.0, 1.0, 0.0, 1.0], 2);
+        painter.follow_files(&root, &library);
+        until(&mut painter, [255, 255, 0], Some([0, 255, 0]));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
