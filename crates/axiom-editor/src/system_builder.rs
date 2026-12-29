@@ -227,7 +227,12 @@ pub(crate) fn stage(project: &Project, root: &Path, directory: &Path) -> Result<
         .chain(scenes.iter().map(|(name, scene)| (name.as_str(), scene)))
     {
         let checked = (|| {
-            let playable = scene.for_play(&root)?.project;
+            let playable = scene.for_play(&root)?;
+            // The game would go on without them, but nobody wants to ship it.
+            if !playable.broken.is_empty() {
+                return Err(Error(playable.broken.join("; ")));
+            }
+            let playable = playable.project;
             let mut runtime = playable.start_project_game(&root, &input)?;
             runtime.shutdown()?;
             dependencies(&playable, &root, &whole)

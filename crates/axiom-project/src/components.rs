@@ -444,13 +444,16 @@ impl Project {
         if let Some(height) = wanted.height {
             spec.half_extents[1] = (height * 0.5).max(spec.half_extents[0]);
         }
-        if spec
-            .half_extents
-            .iter()
-            .any(|half| !(0.001..=10_000.0).contains(half))
-        {
-            return Err(Error("the size of a collider is out of range".into()));
-        }
+        axiom_game::limits::within(
+            "a collider",
+            &[
+                ("size", &wanted.size.unwrap_or([1.0; 3]), 0.002, 20_000.0),
+                ("radius", &[wanted.radius.unwrap_or(1.0)], 0.001, 10_000.0),
+                ("height", &[wanted.height.unwrap_or(1.0)], 0.002, 20_000.0),
+                // Of the object, when none was given.
+                ("half the size", &spec.half_extents, 0.001, 10_000.0),
+            ],
+        )?;
         let extra = &mut spec.collider;
         extra.center = wanted.center.unwrap_or(extra.center);
         extra.direction = wanted.direction.unwrap_or(extra.direction);

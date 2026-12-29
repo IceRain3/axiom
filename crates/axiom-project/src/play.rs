@@ -12,11 +12,92 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+pub(crate) use checked::let_go;
+
+/// Whether all files of a prefab can be read, before a game depends on it.
+mod checked {
+    use crate::clipboard::PasteTarget;
+    use crate::{Prefab, Project};
+    use axiom_assets::Asset;
+    use axiom_core::{Error, Result};
+    use axiom_scene::{Document, Scene};
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+    use std::time::SystemTime;
+
+    /// A file and when it was written.
+    type Stamps = Vec<(PathBuf, Option<SystemTime>)>;
+
+    #[derive(Default)]
+    struct Checked {
+        /// Prefabs that were in order, while their files are as they were.
+        fine: BTreeMap<PathBuf, Stamps>,
+        /// Their models until the game that comes next has them: they are
+        /// not read twice.
+        held: Vec<Arc<Asset>>,
+    }
+
+    static CHECKED: Mutex<Checked> = Mutex::new(Checked {
+        fine: BTreeMap::new(),
+        held: Vec::new(),
+    });
+
+    fn checked() -> MutexGuard<'static, Checked> {
+        CHECKED.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn stamps(files: impl Iterator<Item = PathBuf>) -> Stamps {
+        let written = |file: &PathBuf| std::fs::metadata(file).ok()?.modified().ok();
+        files.map(|file| (file.clone(), written(&file))).collect()
+    }
+
+    /// The game has what it needs.
+    pub(crate) fn let_go() {
+        checked().held.clear();
+    }
+
+    pub(super) fn prefab(root: &Path, path: &str, prefab: &Prefab) -> Result<()> {
+        let file = root.join(path);
+        let known = checked().fine.get(&file).cloned();
+        if known.is_some_and(|known| stamps(known.iter().map(|(file, _)| file.clone())) == known) {
+            return Ok(());
+        }
+        let nodes = Vec::new();
+        let scene = Scene::new(Document { version: 1, nodes })?;
+        let mut one = Project::from_scene(root, &scene, None, None)?;
+        one.paste_objects(&prefab.clip, PasteTarget::Under(None))?;
+        one.settle_extras();
+        let held = one.held_assets(root)?;
+        one.checked_assets(root)?;
+        for asset in &held {
+            for own in asset.material.skin.iter().chain(&asset.material.shapes) {
+                axiom_assets::resolve_file(root, Path::new(own))
+                    .map_err(|error| Error(format!("{own}: {}", error.0)))?;
+            }
+        }
+        let models = one.visual.materials.keys().map(String::as_str);
+        let pictures = one.surfaces.materials.values();
+        let pictures = pictures.flat_map(|material| material.dependencies());
+        let clips = one.animators.clip_paths();
+        let named = models.chain(pictures).chain(clips).chain(one.audio.clips());
+        let files = named.map(|own| root.join(own)).chain([file.clone()]);
+        let files = stamps(files);
+        let mut checked = checked();
+        checked.fine.insert(file, files);
+        checked.held.extend(held);
+        Ok(())
+    }
+}
+
 /// A project ready to play and what the console should say about it.
 #[derive(Debug, Clone)]
 pub struct Playable {
     pub project: Project,
     pub warnings: Vec<String>,
+    /// Those of the warnings that are of prefabs with files that are missing
+    /// or broken: they are left out. Nobody should ship that.
+    pub broken: Vec<String>,
 }
 
 /// Ids of prefab instances start here.
@@ -120,11 +201,12 @@ impl Project {
     }
 
     fn with_prefabs(&self, root: &Path) -> Result<Playable> {
-        let mut warnings = Vec::new();
+        let (mut warnings, mut broken) = (Vec::new(), Vec::new());
         if self.scripts.is_empty() {
             return Ok(Playable {
                 project: self.clone(),
                 warnings,
+                broken,
             });
         }
         let mut needs = Needs {
@@ -142,28 +224,36 @@ impl Project {
                     continue;
                 }
                 // One that cannot be made is told of, the game goes on.
-                let read = Prefab::load(root, &path).and_then(|prefab| {
-                    let objects = prefab.clip.objects.iter();
-                    let inner = needs.of(objects.flat_map(|object| &object.scripts))?;
-                    Ok((prefab, inner))
-                });
+                let prefab = match Prefab::load(root, &path) {
+                    Ok(prefab) => prefab,
+                    Err(error) => {
+                        warnings.push(format!("{path}: {error}"));
+                        continue;
+                    }
+                };
+                let objects = prefab.clip.objects.iter();
+                let read = needs
+                    .of(objects.flat_map(|object| &object.scripts))
+                    .and_then(|inner| checked::prefab(root, &path, &prefab).map(|()| inner));
                 match read {
-                    Ok((prefab, inner)) => {
+                    Ok(inner) => {
                         for (path, count) in inner {
                             let slot: &mut usize = next.entry(path).or_default();
                             *slot = (*slot).max(count);
                         }
                         wanted.insert(path, (prefab, count));
                     }
-                    Err(error) => warnings.push(format!("{path}: {error}")),
+                    Err(error) => broken.push(format!("{path}: {error}")),
                 }
             }
             found = next;
         }
+        warnings.extend(broken.iter().cloned());
         if wanted.is_empty() {
             return Ok(Playable {
                 project: self.clone(),
                 warnings,
+                broken,
             });
         }
         let mut counts: BTreeMap<&str, usize> = wanted
@@ -201,7 +291,11 @@ impl Project {
                             ));
                         }
                     }
-                    return Ok(Playable { project, warnings });
+                    return Ok(Playable {
+                        project,
+                        warnings,
+                        broken,
+                    });
                 }
                 Err(error) => {
                     if counts.values().all(|count| *count == 1) {

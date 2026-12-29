@@ -71,6 +71,8 @@ fn start(ctx) {
 
 `fn prefabs() { #{ "Prefabs/Bullet": 300 } }` prepares them before the start. For a build of the game the name has to stand in a script in full somewhere: the file gets into the build by it.
 
+When a file of a prefab is missing or broken — a model, a clip, a material, a picture, a sound or a script — the game begins without it: the Console names the prefab and the file, and `instantiate` gives an error. The editor does not build such a game.
+
 ### A reference to a destroyed object
 
 The id of a destroyed object never becomes that of a new one. Using it gives the error `object … is not in the game: it was destroyed`. `ctx.exists(id)` tells beforehand.

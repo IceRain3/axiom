@@ -500,6 +500,10 @@ impl Project {
                 store
                     .load(root, Path::new(path))
                     .and_then(|id| store.get(id))
+                    .map_err(|error| match error.0.contains(path.as_str()) {
+                        true => error,
+                        false => Error(format!("{path}: {}", error.0)),
+                    })
             })
             .collect()
     }
@@ -607,6 +611,7 @@ impl Project {
     ) -> Result<GameRuntime> {
         let parts = supply::Parts::new(root, self);
         parts.hold_first()?;
+        play::let_go();
         let supplier: std::sync::Arc<dyn axiom_game::growth::Supplier> = Arc::new(parts);
         self.configured(root, |scene, rules, setup_scene| {
             GameRuntime::with_plugins(

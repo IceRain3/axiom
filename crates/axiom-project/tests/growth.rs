@@ -459,7 +459,7 @@ fn wrong_components_say_what_is_wrong() {
         ),
         (
             r#"ctx.add_component("Box Collider", #{ size: vec3(0, 1, 1) })"#,
-            "out of range",
+            "size of a collider is from 0.002 to 20000, not 0",
         ),
         (r#"ctx.remove_component("Light")"#, "has no such component"),
         (r#"ctx.add_component("None.rhai")"#, "None.rhai"),
@@ -985,7 +985,10 @@ fn simple_bodies_take_the_short_way_and_are_whole() {
     near(&heights[1], 2.0, 0.05);
     near(&heights[2], 0.25, 0.03);
     near(&heights[3], 3.0, 1e-5);
-    assert!(seen["small"].as_str().unwrap().contains("out of range"));
+    assert!(seen["small"]
+        .as_str()
+        .unwrap()
+        .contains("is from 0.001 to 10000"));
     assert!(seen["raduis"].as_str().unwrap().contains("unknown field"));
     let game = game.game();
     // Hosts hear of the bodies, and get all of an object at once.
@@ -1179,4 +1182,127 @@ fn start(ctx) {
     run(&mut game, 3);
     let logs = game.game().drain_script_logs();
     assert!(logs.iter().any(|log| named(&log.text)), "{logs:?}");
+}
+
+/// A prefab with a missing or broken file of any kind is told of by name; the
+/// game begins without it, and it works again once the file is there.
+#[test]
+fn a_prefab_with_missing_files_does_not_end_the_game() {
+    let bench = Bench::new("no-files");
+    let bad = |name: &str, change: &dyn Fn(&mut Project)| {
+        let mut project = bench.project(vec![node(1, "Thing", None, [0.0; 3])]);
+        change(&mut project);
+        let clip = project.export_objects(&[1]).unwrap();
+        let prefab = Prefab { version: 1, clip };
+        prefab
+            .save(&bench.root, &format!("Prefabs/{name}.aprefab"))
+            .unwrap();
+    };
+    let wear = |path: &'static str| {
+        move |project: &mut Project| {
+            project.empty_nodes.clear();
+            project.scene.nodes[0].asset = Some(path.into());
+            project
+                .visual
+                .materials
+                .insert(path.into(), Default::default());
+        }
+    };
+    bad("Model", &wear("Models/none.json"));
+    std::fs::write(bench.root.join("Torn.json"), "{\"mesh\": ").unwrap();
+    bad("Torn", &wear("Torn.json"));
+    bad("Clip", &|project| {
+        let settings = json!({"clips": ["Models/none.aanim"]});
+        let settings = serde_json::from_value(settings).unwrap();
+        project.animators.components.insert(1, settings);
+    });
+    bad("Look", &|project| {
+        wear("__axiom_builtin__/cube.json")(project);
+        let material = axiom_assets::surfaces::SurfaceMaterial {
+            albedo: Some("Images/none.png".into()),
+            ..Default::default()
+        };
+        project.surfaces.materials.insert("Paint".into(), material);
+        project.surfaces.assignments.insert(1, "Paint".into());
+    });
+    bad("Sound", &|project| {
+        let sound = json!({"clip": "Audio/none.wav", "volume": 1.0, "pitch": 1.0, "loop": false,
+            "play_on_start": false, "spatial": false, "range": 5.0});
+        let sound = serde_json::from_value(sound).unwrap();
+        project.audio.components.insert(1, sound);
+    });
+    bench.script(
+        "Main.rhai",
+        r#"fn start(ctx) {
+            for name in ["Prefabs/Model", "Prefabs/Torn", "Prefabs/Clip", "Prefabs/Look", "Prefabs/Sound", "Prefabs/Shot"] {
+                let made = "no";
+                try { if ctx.instantiate(name) != -1 { made = "yes"; } } catch (error) { made = "" + error; }
+                ctx.save(name, made);
+            }
+        }"#,
+    );
+    let project = bench
+        .project(vec![node(1, "Main", None, [0.0; 3])])
+        .stage_script(1, Some("Main.rhai".into()))
+        .unwrap();
+    let input = ProjectSettings::default().compile_input().unwrap();
+    let playable = project.for_play(&bench.root).unwrap();
+    let files = [
+        ("Model", "Models/none.json"),
+        ("Torn", "Torn.json"),
+        ("Clip", "Models/none.aanim"),
+        ("Look", "Images/none.png"),
+        ("Sound", "Audio/none.wav"),
+    ];
+    for (name, file) in files {
+        let mut told = playable.broken.iter();
+        let named =
+            |told: &String| told.contains(&format!("{name}.aprefab")) && told.contains(file);
+        assert!(told.any(named), "{name}: {:?}", playable.broken);
+    }
+    assert_eq!(playable.broken.len(), 5, "{:?}", playable.broken);
+    let game = playable.project.start_project_game(&bench.root, &input);
+    let mut game = game.unwrap();
+    run(&mut game, 3);
+    let mut seen = BTreeMap::new();
+    look(&game, &mut seen);
+    assert_eq!(seen["Prefabs/Shot"], json!("yes"));
+    for (name, file) in files {
+        let made = seen[&format!("Prefabs/{name}")].as_str().unwrap();
+        assert!(made.contains(file), "{name}: {made}");
+    }
+}
+
+#[test]
+fn the_size_of_a_collider_is_told_with_its_limits() {
+    let bench = Bench::new("sizes");
+    let mut game = bench.play(
+        r#"fn start(ctx) {
+            let one = ctx.create_object("One");
+            let told = [];
+            try { one.add_component("Box Collider", #{ size: vec3(1, 0, 1) }); } catch (error) { told.push("" + error); }
+            try { one.add_component("Sphere Collider", #{ radius: 20000.0 }); } catch (error) { told.push("" + error); }
+            try { one.add_component("Capsule Collider", #{ height: -2.0 }); } catch (error) { told.push("" + error); }
+            ctx.save("told", told);
+        }"#,
+    );
+    run(&mut game, 1);
+    let mut seen = BTreeMap::new();
+    look(&game, &mut seen);
+    let told = |at: usize| seen["told"][at].as_str().unwrap().to_owned();
+    assert!(
+        told(0).contains("size of a collider is from 0.002 to 20000, not 0"),
+        "{}",
+        told(0)
+    );
+    assert!(
+        told(1).contains("radius of a collider is from 0.001 to 10000, not 20000"),
+        "{}",
+        told(1)
+    );
+    assert!(
+        told(2).contains("height of a collider") && told(2).contains("not -2"),
+        "{}",
+        told(2)
+    );
 }
