@@ -224,17 +224,32 @@ impl Random {
     }
 }
 
+/// A value as errors tell of it: a number as it is, else its kind.
+pub(crate) fn told(value: &Dynamic) -> String {
+    if let Ok(number) = value.as_float() {
+        return if number.is_nan() {
+            "NaN (a division by zero, or a root of a negative number)".into()
+        } else {
+            number.to_string()
+        };
+    }
+    if let Ok(number) = value.as_int() {
+        return number.to_string();
+    }
+    match value.clone().try_cast::<Vec3>() {
+        Some(vector) if !vector.is_finite() => {
+            format!("a vec3 with a number that is none: {vector}")
+        }
+        _ => value.type_name().to_owned(),
+    }
+}
+
 fn numbers<const N: usize>(name: &str, values: [&Dynamic; N]) -> Outcome<[f32; N]> {
     let mut out = [0.0; N];
     for (slot, value) in out.iter_mut().zip(values) {
         *slot = match number(value) {
             Some(value) => value,
-            None => {
-                return fail(format!(
-                    "{name}: numbers expected, not {}",
-                    value.type_name()
-                ))
-            }
+            None => return fail(format!("{name}: numbers expected, not {}", told(value))),
         };
     }
     Ok(out)
@@ -245,7 +260,7 @@ fn vectors<const N: usize>(name: &str, values: [&Dynamic; N]) -> Outcome<[Vec3; 
     for (slot, value) in out.iter_mut().zip(values) {
         *slot = match vector(value) {
             Some(value) => value,
-            None => return fail(format!("{name}: vec3 expected, not {}", value.type_name())),
+            None => return fail(format!("{name}: vec3 expected, not {}", told(value))),
         };
     }
     Ok(out)

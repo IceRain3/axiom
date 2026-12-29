@@ -467,5 +467,11 @@
   "instantiate: {} does not fit in, -1 is returned: the game has {} {} of at most {}, it brings {} more; destroy some first": "instantiate: {} не помещается, возвращено -1. В игре уже {} ({}) из {}, а он добавит ещё {}: сначала уничтожьте лишнее",
   "the game has {} {} of at most {}: destroy some first": "в игре уже {} ({}) из {}: сначала уничтожьте лишнее",
   "the game has {} {} of at most {}, the scene brings {} more": "в игре уже {} ({}) из {}, а сцена добавит ещё {}",
-  "{} lines of this script are not shown: it writes more than {} in one frame; print less often": "не показано строк этого скрипта: {}. За кадр он пишет больше {}: печатайте реже"
+  "{} lines of this script are not shown: it writes more than {} in one frame; print less often": "не показано строк этого скрипта: {}. За кадр он пишет больше {}: печатайте реже",
+  "{} of {} is from {} to {}, not {}": "{} ({}) — от {} до {}, а задано {}",
+  "{} of {} is {}, more than {}, {}": "{} ({}) равно {}, это больше, чем {}, {}",
+  "the axis of a joint has no length": "у оси сустава нет направления",
+  "the offset of a Scale Constraint is a size: it cannot be 0": "offset у Scale Constraint — это размер, он не может быть 0",
+  "the script {} cannot be read: {}": "скрипт {} не читается: {}",
+  "the picture {}: {}": "картинка {}: {}"
 }

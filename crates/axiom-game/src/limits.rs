@@ -174,3 +174,27 @@ impl Stage {
         Ok(())
     }
 }
+
+/// The settings of a component within their limits; the error names the
+/// first that is not, as scripts call it.
+pub fn within(component: &str, fields: &[(&str, &[f32], f32, f32)]) -> Result<()> {
+    for (field, values, low, high) in fields {
+        if let Some(value) = values.iter().find(|value| !(*low..=*high).contains(*value)) {
+            return Err(Error(format!(
+                "{field} of {component} is from {low} to {high}, not {value}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Two settings of which one is not above the other.
+pub fn ordered(component: &str, low: (&str, f32), high: (&str, f32)) -> Result<()> {
+    if low.1 > high.1 {
+        return Err(Error(format!(
+            "{} of {component} is {}, more than {}, {}",
+            low.0, low.1, high.0, high.1
+        )));
+    }
+    Ok(())
+}

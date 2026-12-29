@@ -948,11 +948,12 @@ impl Project {
 
     pub fn load(path: &Path) -> Result<Self> {
         let mut bytes = Vec::new();
+        let named = |error| Error(format!("{}: {error}", path.display()));
         std::fs::File::open(path)
-            .map_err(|error| Error(error.to_string()))?
+            .map_err(named)?
             .take(MAX_BYTES + 1)
             .read_to_end(&mut bytes)
-            .map_err(|error| Error(error.to_string()))?;
+            .map_err(named)?;
         Self::from_json(&bytes)
     }
 

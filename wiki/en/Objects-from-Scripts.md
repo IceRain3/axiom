@@ -101,7 +101,11 @@ fn start(ctx) {
 
 The name is that of the menu: `"Rigidbody"`, `"Box Collider"`, `"Audio Source"`, `"NavMesh Agent"`, `"Image"`. Spaces and capitals do not matter. A script goes by its path: `"Scripts/Door.rhai"`, and its fields are `ctx.fields`. Fields are named as in the scene file; `print(id.component_settings("Light"))` shows them. A collider without a size takes that of the object with its `scale`, so set the scale first. Colliders have `size` or `radius`, `height`, `center`, `friction`, `bounciness`, `trigger`, `layers`, `mask`. A Mesh Collider takes the model the object has now, or the file in the field `mesh`, which may be `"Cube"` as well. Without a mesh the console warns.
 
-A joint or a constant force adds a Rigidbody by itself. A new Rigidbody turns, with an angular damping of 0.05; for one that does not, `add_component("Rigidbody", #{ rotate: false })`. A Rigidbody on an object with a model gets a box of the size of the object; without a model and a collider it touches nothing and falls through the floor until it, or a child of it, has a collider. Not to be added from code: the listener and filters of sound, materials of the parts of a mesh. A component that is switched off does not get into a copy of the object.
+A joint or a constant force adds a Rigidbody by itself. A new Rigidbody turns, with an angular damping of 0.05; for one that does not, `add_component("Rigidbody", #{ rotate: false })`. A Rigidbody on an object with a model gets a box of the size of the object; without a model and a collider it touches nothing and falls through the floor until it, or a child of it, has a collider. Not to be added from code: Terrain Collider, Audio Reverb Zone, the listener and filters of sound, Animation, Mesh Filter, Mesh Renderer, materials of the parts of a mesh. Instead of a Mesh Filter set `id.model`, instead of an Animation take an Animator and `add_animation`.
+
+The field `loop` of an Audio Source is a word of the language of scripts, so write `looping`: `add_component("Audio Source", #{ looping: true })`. It is read as `component_settings("Audio Source")["loop"]`.
+
+When a number is out of its limits, the error names the field, the limits and the number. A component that is switched off does not get into a copy of the object.
 
 A restart of the scene brings everything back as it was at the start.
 

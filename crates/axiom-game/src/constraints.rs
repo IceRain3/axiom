@@ -131,21 +131,39 @@ impl Default for ConstraintSettings {
 impl ConstraintSettings {
     pub fn validate(&self, kind: ConstraintKind) -> Result<()> {
         let vector = |v: [f32; 3]| finite(&v) && Vec3::from_array(v).length() > 1e-4;
+        let own = format!("a {}", kind.title());
+        crate::limits::within(
+            &own,
+            &[
+                ("weight", &[self.weight], 0.0, 1.0),
+                ("offset", &self.offset, -1e9, 1e9),
+                ("roll", &[self.roll], -1e9, 1e9),
+            ],
+        )?;
+        for source in &self.sources {
+            crate::limits::within(
+                &format!("a source of {own}"),
+                &[
+                    ("weight", &[source.weight], 0.0, 1.0),
+                    ("translation_offset", &source.translation_offset, -1e9, 1e9),
+                    ("rotation_offset", &source.rotation_offset, -1e9, 1e9),
+                ],
+            )?;
+        }
+        if self.sources.len() > MAX_SOURCES {
+            return Err(Error(format!(
+                "{own} has at most {MAX_SOURCES} sources, not {}",
+                self.sources.len()
+            )));
+        }
+        if kind == ConstraintKind::Scale && self.offset.contains(&0.0) {
+            return Err(Error(
+                "the offset of a Scale Constraint is a size: it cannot be 0".into(),
+            ));
+        }
         check(
-            (0.0..=1.0).contains(&self.weight)
-                && self.sources.len() <= MAX_SOURCES
-                && self.sources.iter().all(|source| {
-                    (0.0..=1.0).contains(&source.weight)
-                        && finite(&source.translation_offset)
-                        && finite(&source.rotation_offset)
-                })
-                && finite(&self.offset)
-                && (kind != ConstraintKind::Scale || self.offset.iter().all(|v| *v != 0.0))
-                && vector(self.aim_vector)
-                && vector(self.up_vector)
-                && vector(self.world_up_vector)
-                && finite(&[self.roll]),
-            kind.title(),
+            vector(self.aim_vector) && vector(self.up_vector) && vector(self.world_up_vector),
+            &format!("{}: a direction has no length", kind.title()),
         )
     }
 

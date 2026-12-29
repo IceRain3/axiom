@@ -288,43 +288,63 @@ impl JointSettings {
     }
 
     pub fn validate(&self) -> Result<()> {
-        let force = |value: Option<f32>| value.is_none_or(|value| range(value, 0.0, 1e12));
-        if !finite3(&self.anchor, 1e4)
-            || !finite3(&self.axis, 1e4)
-            || !finite3(&self.secondary_axis, 1e4)
-            || !finite3(&self.connected_anchor, 1e5)
-            || !force(self.break_force)
-            || !force(self.break_torque)
-            || !range(self.min, -180.0, 180.0)
-            || !range(self.max, -180.0, 180.0)
-            || self.min > self.max
-            || !range(self.spring, 0.0, 1e9)
-            || !range(self.damper, 0.0, 1e9)
-            || !range(self.target_angle, -180.0, 180.0)
-            || !range(self.motor_speed, -1e5, 1e5)
-            || !range(self.motor_force, 0.0, 1e9)
-            || !range(self.min_distance, 0.0, 1e4)
-            || !range(self.max_distance, 0.0, 1e4)
-            || self.min_distance > self.max_distance
-            || !range(self.low_twist, -180.0, 180.0)
-            || !range(self.high_twist, -180.0, 180.0)
-            || self.low_twist > self.high_twist
-            || !range(self.swing1, 0.0, 180.0)
-            || !range(self.swing2, 0.0, 180.0)
-            || !range(self.limit_spring, 0.0, 1e9)
-            || !range(self.limit_damper, 0.0, 1e9)
-            || !range(self.linear_limit, 0.0, 1e4)
-            || !finite3(&self.target_position, 1e4)
-            || !finite3(&self.target_velocity, 1e4)
-            || !range(self.max_force, 0.0, 1e12)
-            || !range(self.angular_spring, 0.0, 1e9)
-            || !range(self.angular_damper, 0.0, 1e9)
-            || !range(self.angular_max_force, 0.0, 1e12)
-            || !finite3(&self.target_rotation, 3600.0)
-            || !finite3(&self.target_angular_velocity, 1e5)
-            || glam::Vec3::from_array(self.axis).length() < 1e-4
-        {
-            return Err(Error("invalid joint settings".into()));
+        crate::limits::within(
+            "a joint",
+            &[
+                ("anchor", &self.anchor, -1e4, 1e4),
+                ("axis", &self.axis, -1e4, 1e4),
+                ("secondary_axis", &self.secondary_axis, -1e4, 1e4),
+                ("connected_anchor", &self.connected_anchor, -1e5, 1e5),
+                ("min", &[self.min], -180.0, 180.0),
+                ("max", &[self.max], -180.0, 180.0),
+                ("spring", &[self.spring], 0.0, 1e9),
+                ("damper", &[self.damper], 0.0, 1e9),
+                ("target_angle", &[self.target_angle], -180.0, 180.0),
+                ("motor_speed", &[self.motor_speed], -1e5, 1e5),
+                ("motor_force", &[self.motor_force], 0.0, 1e9),
+                ("min_distance", &[self.min_distance], 0.0, 1e4),
+                ("max_distance", &[self.max_distance], 0.0, 1e4),
+                ("low_twist", &[self.low_twist], -180.0, 180.0),
+                ("high_twist", &[self.high_twist], -180.0, 180.0),
+                ("swing1", &[self.swing1], 0.0, 180.0),
+                ("swing2", &[self.swing2], 0.0, 180.0),
+                ("limit_spring", &[self.limit_spring], 0.0, 1e9),
+                ("limit_damper", &[self.limit_damper], 0.0, 1e9),
+                ("linear_limit", &[self.linear_limit], 0.0, 1e4),
+                ("target_position", &self.target_position, -1e4, 1e4),
+                ("target_velocity", &self.target_velocity, -1e4, 1e4),
+                ("max_force", &[self.max_force], 0.0, 1e12),
+                ("angular_spring", &[self.angular_spring], 0.0, 1e9),
+                ("angular_damper", &[self.angular_damper], 0.0, 1e9),
+                ("angular_max_force", &[self.angular_max_force], 0.0, 1e12),
+                ("target_rotation", &self.target_rotation, -3600.0, 3600.0),
+                (
+                    "target_angular_velocity",
+                    &self.target_angular_velocity,
+                    -1e5,
+                    1e5,
+                ),
+            ],
+        )?;
+        crate::limits::ordered("a joint", ("min", self.min), ("max", self.max))?;
+        crate::limits::ordered(
+            "a joint",
+            ("min_distance", self.min_distance),
+            ("max_distance", self.max_distance),
+        )?;
+        crate::limits::ordered(
+            "a joint",
+            ("low_twist", self.low_twist),
+            ("high_twist", self.high_twist),
+        )?;
+        for (field, value) in [
+            ("break_force", self.break_force),
+            ("break_torque", self.break_torque),
+        ] {
+            crate::limits::within("a joint", &[(field, &[value.unwrap_or(0.0)], 0.0, 1e12)])?;
+        }
+        if glam::Vec3::from_array(self.axis).length() < 1e-4 {
+            return Err(Error("the axis of a joint has no length".into()));
         }
         Ok(())
     }
@@ -396,23 +416,32 @@ impl Default for ArticulationSettings {
 
 impl ArticulationSettings {
     pub fn validate(&self) -> Result<()> {
-        if !range(self.mass, 0.01, 1e5)
-            || !range(self.linear_damping, 0.0, 100.0)
-            || !range(self.angular_damping, 0.0, 100.0)
-            || !finite3(&self.anchor, 1e4)
-            || !finite3(&self.axis, 1e4)
-            || glam::Vec3::from_array(self.axis).length() < 1e-4
-            || !range(self.low, -1e4, 1e4)
-            || !range(self.high, -1e4, 1e4)
-            || self.low > self.high
+        crate::limits::within(
+            "an Articulation Body",
+            &[
+                ("mass", &[self.mass], 0.01, 1e5),
+                ("linear_damping", &[self.linear_damping], 0.0, 100.0),
+                ("angular_damping", &[self.angular_damping], 0.0, 100.0),
+                ("anchor", &self.anchor, -1e4, 1e4),
+                ("axis", &self.axis, -1e4, 1e4),
+                ("low", &[self.low], -1e4, 1e4),
+                ("high", &[self.high], -1e4, 1e4),
+                ("swing", &[self.swing], 0.0, 180.0),
+                ("stiffness", &[self.stiffness], 0.0, 1e9),
+                ("damping", &[self.damping], 0.0, 1e9),
+                ("force_limit", &[self.force_limit], 0.0, 1e12),
+                ("target", &[self.target], -1e4, 1e4),
+                ("target_velocity", &[self.target_velocity], -1e5, 1e5),
+            ],
+        )?;
+        crate::limits::ordered(
+            "an Articulation Body",
+            ("low", self.low),
+            ("high", self.high),
+        )?;
+        if glam::Vec3::from_array(self.axis).length() < 1e-4
             || (self.joint_type != ArticulationType::Prismatic
                 && (self.low < -180.0 || self.high > 180.0))
-            || !range(self.swing, 0.0, 180.0)
-            || !range(self.stiffness, 0.0, 1e9)
-            || !range(self.damping, 0.0, 1e9)
-            || !range(self.force_limit, 0.0, 1e12)
-            || !range(self.target, -1e4, 1e4)
-            || !range(self.target_velocity, -1e5, 1e5)
         {
             return Err(Error("invalid articulation settings".into()));
         }
@@ -484,17 +513,19 @@ impl Default for CharacterControllerSettings {
 
 impl CharacterControllerSettings {
     pub fn validate(&self) -> Result<()> {
-        if !range(self.slope_limit, 0.0, 90.0)
-            || !range(self.step_offset, 0.0, 100.0)
-            || !range(self.skin_width, 0.0001, 10.0)
-            || !range(self.min_move_distance, 0.0, 10.0)
-            || !finite3(&self.center, 1e4)
-            || !range(self.radius, 0.01, 100.0)
-            || !range(self.height, 0.02, 500.0)
-            || !range(self.snap_distance, 0.0, 10.0)
-        {
-            return Err(Error("invalid character controller settings".into()));
-        }
+        crate::limits::within(
+            "a Character Controller",
+            &[
+                ("slope_limit", &[self.slope_limit], 0.0, 90.0),
+                ("step_offset", &[self.step_offset], 0.0, 100.0),
+                ("skin_width", &[self.skin_width], 0.0001, 10.0),
+                ("min_move_distance", &[self.min_move_distance], 0.0, 10.0),
+                ("center", &self.center, -1e4, 1e4),
+                ("radius", &[self.radius], 0.01, 100.0),
+                ("height", &[self.height], 0.02, 500.0),
+                ("snap_distance", &[self.snap_distance], 0.0, 10.0),
+            ],
+        )?;
         Ok(())
     }
 
@@ -611,18 +642,26 @@ impl Default for WheelSettings {
 
 impl WheelSettings {
     pub fn validate(&self) -> Result<()> {
-        if !range(self.mass, 0.01, 1e4)
-            || !range(self.radius, 0.01, 100.0)
-            || !range(self.damping_rate, 0.0, 1e4)
-            || !range(self.suspension_distance, 0.0, 100.0)
-            || !range(self.force_point, -100.0, 100.0)
-            || !finite3(&self.center, 1e4)
-            || !range(self.spring, 0.0, 1e9)
-            || !range(self.damper, 0.0, 1e9)
-            || !range(self.target_position, 0.0, 1.0)
-            || !self.forward.validate()
-            || !self.sideways.validate()
-        {
+        crate::limits::within(
+            "a Wheel Collider",
+            &[
+                ("mass", &[self.mass], 0.01, 1e4),
+                ("radius", &[self.radius], 0.01, 100.0),
+                ("damping_rate", &[self.damping_rate], 0.0, 1e4),
+                (
+                    "suspension_distance",
+                    &[self.suspension_distance],
+                    0.0,
+                    100.0,
+                ),
+                ("force_point", &[self.force_point], -100.0, 100.0),
+                ("center", &self.center, -1e4, 1e4),
+                ("spring", &[self.spring], 0.0, 1e9),
+                ("damper", &[self.damper], 0.0, 1e9),
+                ("target_position", &[self.target_position], 0.0, 1.0),
+            ],
+        )?;
+        if !self.forward.validate() || !self.sideways.validate() {
             return Err(Error("invalid wheel collider settings".into()));
         }
         Ok(())
@@ -689,16 +728,28 @@ impl Default for ClothSettings {
 
 impl ClothSettings {
     pub fn validate(&self) -> Result<()> {
-        if !range(self.stretching_stiffness, 0.0, 1.0)
-            || !range(self.bending_stiffness, 0.0, 1.0)
-            || !range(self.damping, 0.0, 1.0)
-            || !finite3(&self.external_acceleration, 1e4)
-            || !finite3(&self.random_acceleration, 1e4)
-            || !range(self.friction, 0.0, 1.0)
-            || !range(self.solver_frequency, 30.0, 600.0)
-        {
-            return Err(Error("invalid cloth settings".into()));
-        }
+        crate::limits::within(
+            "a Cloth",
+            &[
+                (
+                    "stretching_stiffness",
+                    &[self.stretching_stiffness],
+                    0.0,
+                    1.0,
+                ),
+                ("bending_stiffness", &[self.bending_stiffness], 0.0, 1.0),
+                ("damping", &[self.damping], 0.0, 1.0),
+                (
+                    "external_acceleration",
+                    &self.external_acceleration,
+                    -1e4,
+                    1e4,
+                ),
+                ("random_acceleration", &self.random_acceleration, -1e4, 1e4),
+                ("friction", &[self.friction], 0.0, 1.0),
+                ("solver_frequency", &[self.solver_frequency], 30.0, 600.0),
+            ],
+        )?;
         Ok(())
     }
 }

@@ -2710,7 +2710,7 @@ fn a_character_crouches_and_stands_up_where_it_can() {
         assert_eq!(text(&game, 1, "snap"), "[0.3, 0.5]");
         let why = text(&game, 1, "why");
         assert!(
-            why.contains("invalid character controller")
+            why.contains("height of a Character Controller is from 0.02 to 500, not -1")
                 && why.contains("vec3")
                 && why.contains("controller_snap"),
             "{why}"

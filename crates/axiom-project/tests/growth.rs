@@ -1104,3 +1104,79 @@ fn update(ctx) {
     assert_eq!(of("1020 particle systems of at most 1024"), 1, "{told:?}");
     assert_eq!(of("8 Sprite Mask of at most 8"), 1, "{told:?}");
 }
+
+/// What is out of its limits is told with the field, the limits and the
+/// number; what is missing with its file and whose it is.
+#[test]
+fn small_mistakes_are_told_so_that_they_can_be_found() {
+    let bench = Bench::new("mistakes");
+    let mut game = bench.play(
+        r#"
+fn start(ctx) {
+    let one = ctx.create_object("One");
+    let all = #{};
+    one.add_component("Scale Constraint", #{});
+    all.scale = one.component_settings("Scale Constraint").offset;
+    one.add_component("Audio Source", #{ looping: true, volume: 0.5 });
+    all.sound = one.component_settings("Audio Source")["loop"];
+    one.set_component("Audio Source", #{ looping: false });
+    all.off = one.component_settings("Audio Source")["loop"];
+    let ball = ctx.create_object("Ball");
+    let nothing = 0.0;
+    try { ball.add_component("Sphere Collider", #{ bounciness: 5.0 }); } catch (error) { all.bounce = "" + error; }
+    try { ball.add_component("Rigidbody", #{ mass: -5.0 }); } catch (error) { all.mass = "" + error; }
+    try { ball.add_component("Hinge Joint", #{ spring: -1.0 }); } catch (error) { all.limit = "" + error; }
+    try { ball.add_component("Hinge Joint", #{ min: 20.0, max: 10.0 }); } catch (error) { all.order = "" + error; }
+    try { ball.add_component("Position Constraint", #{ weight: 2.0 }); } catch (error) { all.weight = "" + error; }
+    try { vec3(1.0, nothing / nothing, 0.0); } catch (error) { all.nan = "" + error; }
+    try { vec3(1.0, "two", 0.0); } catch (error) { all.text = "" + error; }
+    ctx.save("all", all);
+}"#,
+    );
+    run(&mut game, 1);
+    let mut seen = BTreeMap::new();
+    look(&game, &mut seen);
+    let all = &seen["all"];
+    assert_eq!(all["scale"], json!([1.0, 1.0, 1.0]));
+    assert_eq!((&all["sound"], &all["off"]), (&json!(true), &json!(false)));
+    for (key, parts) in [
+        ("bounce", ["bounciness of", "from 0 to 1, not 5"]),
+        ("mass", ["mass of", "from 0.01 to 1000, not -5"]),
+        ("limit", ["spring of a joint", "not -1"]),
+        ("order", ["min of a joint is 20", "more than max, 10"]),
+        ("weight", ["weight of a Position Constraint", "not 2"]),
+        ("nan", ["vec3", "NaN"]),
+        ("text", ["numbers expected", "string"]),
+    ] {
+        let told = all[key].as_str().unwrap_or_else(|| panic!("{key}: {all}"));
+        assert!(
+            parts.iter().all(|part| told.contains(part)),
+            "{key}: {told}"
+        );
+    }
+
+    // A prefab whose script is gone.
+    std::fs::remove_file(bench.root.join("Shot.rhai")).unwrap();
+    bench.script(
+        "Main.rhai",
+        r#"fn start(ctx) { ctx.instantiate("Prefabs/Shot"); }"#,
+    );
+    let project = bench
+        .project(vec![node(1, "Main", None, [0.0; 3])])
+        .stage_script(1, Some("Main.rhai".into()))
+        .unwrap();
+    let input = ProjectSettings::default().compile_input().unwrap();
+    let playable = project.for_play(&bench.root).unwrap();
+    let named = |told: &str| told.contains("Prefabs/Shot.aprefab") && told.contains("Shot.rhai");
+    assert!(
+        named(&playable.warnings.join(" ")),
+        "{:?}",
+        playable.warnings
+    );
+    let game = playable.project.start_project_game(&bench.root, &input);
+    let mut game = game.unwrap();
+    game.set_script_errors_stop(false);
+    run(&mut game, 3);
+    let logs = game.game().drain_script_logs();
+    assert!(logs.iter().any(|log| named(&log.text)), "{logs:?}");
+}

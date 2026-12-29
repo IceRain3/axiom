@@ -141,13 +141,14 @@ impl Project {
                     *known = (*known).max(count);
                     continue;
                 }
-                match Prefab::load(root, &path) {
-                    Ok(prefab) => {
-                        let inner = needs.of(prefab
-                            .clip
-                            .objects
-                            .iter()
-                            .flat_map(|object| &object.scripts))?;
+                // One that cannot be made is told of, the game goes on.
+                let read = Prefab::load(root, &path).and_then(|prefab| {
+                    let objects = prefab.clip.objects.iter();
+                    let inner = needs.of(objects.flat_map(|object| &object.scripts))?;
+                    Ok((prefab, inner))
+                });
+                match read {
+                    Ok((prefab, inner)) => {
                         for (path, count) in inner {
                             let slot: &mut usize = next.entry(path).or_default();
                             *slot = (*slot).max(count);

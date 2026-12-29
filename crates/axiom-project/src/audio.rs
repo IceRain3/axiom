@@ -90,11 +90,15 @@ impl AudioSourceSettings {
         if let Some(clip) = &self.clip {
             check_audio_path(clip)?;
         }
-        if !(0.0..=1.0).contains(&self.volume)
-            || !(0.1..=3.0).contains(&self.pitch)
-            || !(0.1..=1000.0).contains(&self.range)
-            || !axiom_game::app::valid_group(&self.group)
-        {
+        axiom_game::limits::within(
+            "an Audio Source",
+            &[
+                ("volume", &[self.volume], 0.0, 1.0),
+                ("pitch", &[self.pitch], 0.1, 3.0),
+                ("range", &[self.range], 0.1, 1000.0),
+            ],
+        )?;
+        if !axiom_game::app::valid_group(&self.group) {
             return Err(Error("invalid audio source settings".into()));
         }
         Ok(())

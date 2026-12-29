@@ -173,7 +173,9 @@ pub fn resource_path(root: &Path, path: &str) -> Result<std::path::PathBuf> {
 }
 
 fn read_texture(root: &Path, path: &str) -> Result<Arc<Picture>> {
-    Picture::read(&resource_path(root, path)?)
+    resource_path(root, path)
+        .and_then(|file| Picture::read(&file))
+        .map_err(|error| Error(format!("the picture {path}: {}", error.0)))
 }
 
 pub struct SurfaceTextures {

@@ -229,6 +229,9 @@ impl Project {
             Name::AudioSource => json_of(Some(&crate::AudioSourceSettings::default())),
             Name::Particles => json_of(Some(&crate::ParticleSettings::default())),
             Name::Animator => json_of(Some(&crate::AnimatorSettings::default())),
+            Name::Constraint(kind) => json_of(Some(
+                &axiom_game::constraints::ConstraintSettings::new(*kind),
+            )),
             Name::Script(_) | Name::Collider(_) | Name::Rigidbody => None,
             // Every kind of joint starts with settings of its own.
             Name::Physics(kind) => Some(kind.defaults()),
@@ -240,6 +243,15 @@ impl Project {
             }
             _ => None,
         });
+        // `loop` is a word of the language of scripts.
+        let renamed =
+            changes.filter(|own| *name == Name::AudioSource && own.contains_key("looping"));
+        let renamed = renamed.cloned().map(|mut own| {
+            let looping = own.remove("looping").unwrap_or_default();
+            own.insert("loop".into(), looping);
+            own
+        });
+        let changes = renamed.as_ref().or(changes);
         let all = changes.map(|changes| merged(start, changes));
         match name {
             Name::Collider(shape) => return self.set_collider(id, *shape, all),

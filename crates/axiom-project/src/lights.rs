@@ -90,14 +90,16 @@ impl LightSettings {
             LightKind::Directional => 32.0,
             _ => 128.0,
         };
-        if self.color.iter().any(|v| !(0.0..=1.0).contains(v))
-            || !(0.0..=max).contains(&self.intensity)
-            || !(0.1..=1000.0).contains(&self.range)
-            || !(4.0..=178.0).contains(&self.spot_angle)
-            || !(5.0..=1000.0).contains(&self.shadow_distance)
-        {
-            return Err(Error("invalid light settings".into()));
-        }
+        axiom_game::limits::within(
+            "a Light",
+            &[
+                ("color", &self.color, 0.0, 1.0),
+                ("intensity", &[self.intensity], 0.0, max),
+                ("range", &[self.range], 0.1, 1000.0),
+                ("spot_angle", &[self.spot_angle], 4.0, 178.0),
+                ("shadow_distance", &[self.shadow_distance], 5.0, 1000.0),
+            ],
+        )?;
         Ok(())
     }
 

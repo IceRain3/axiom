@@ -147,7 +147,7 @@ pub(crate) struct Host {
     /// Clips that were asked for while files were read, and objects clips
     /// change that are not there: each is told of once.
     pub awaited_clips: std::collections::BTreeSet<(u32, String)>,
-    pub lost_values: std::collections::BTreeSet<(u32, String)>,
+    pub lost_values: std::collections::BTreeSet<(String, String)>,
     pub next_node: u32,
     /// Builds took some since the last one was over.
     pub took_ids: bool,
@@ -396,7 +396,12 @@ fn heading(matrix: Mat4) -> f32 {
 
 pub(crate) fn want<T>(key: &str, what: &str, value: &Dynamic, found: Option<T>) -> Outcome<T> {
     found.map_or_else(
-        || fail(format!("{key} must be {what}, not {}", value.type_name())),
+        || {
+            fail(format!(
+                "{key} must be {what}, not {}",
+                crate::script_math::told(value)
+            ))
+        },
         Ok,
     )
 }

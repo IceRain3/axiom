@@ -259,16 +259,21 @@ impl Host {
         Ok(())
     }
 
-    /// Whether the clip plays now. One that is being read plays when it is
-    /// there.
     /// Tell once of the objects clips change and that are not there.
     pub(crate) fn tell_lost_values(&mut self) {
         for (node, path) in std::mem::take(&mut self.stage.lost_values) {
-            if self.lost_values.len() >= 256 || !self.lost_values.insert((node, path.clone())) {
+            let Some(&index) = self.stage.index.get(&node) else {
+                continue;
+            };
+            // Prepared copies are nobody's business, and one of many
+            // instances speaks for all.
+            let name = self.stage.objects[index].name.clone();
+            if self.stage.in_stock(index)
+                || self.lost_values.len() >= 256
+                || !self.lost_values.insert((name.clone(), path.clone()))
+            {
                 continue;
             }
-            let index = self.stage.index.get(&node);
-            let name = index.map_or("", |at| self.stage.objects[*at].name.as_str());
             let text = format!(
                 "a clip of {name} changes {path}, but there is no such object under it, or it lacks what the clip changes"
             );
@@ -290,6 +295,8 @@ impl Host {
         }
     }
 
+    /// Whether the clip plays now. One that is being read plays when it is
+    /// there.
     pub(crate) fn play_with(&mut self, node: u32, play: Play) -> bool {
         self.clips
             .plays

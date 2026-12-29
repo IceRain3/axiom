@@ -6,7 +6,7 @@
 //! capacity and a seeded generator; it does not allocate after creation
 //! and no JSON is involved per frame.
 use crate::effects::Blend;
-use axiom_core::{Error, Result};
+use axiom_core::Result;
 use glam::{Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -93,21 +93,27 @@ impl Default for ParticleSettings {
 
 impl ParticleSettings {
     pub fn validate(&self) -> Result<()> {
-        let unit = |values: &[f32]| values.iter().all(|value| (0.0..=1.0).contains(value));
-        if !(0.0..=1000.0).contains(&self.rate)
-            || self.burst > MAX_PARTICLES
-            || !(0.05..=30.0).contains(&self.lifetime)
-            || !(0.0..=100.0).contains(&self.speed)
-            || !(0.0..=180.0).contains(&self.spread_degrees)
-            || !(-10.0..=10.0).contains(&self.gravity)
-            || self.size.iter().any(|size| !(0.0..=10.0).contains(size))
-            || !unit(&self.color_start)
-            || !unit(&self.color_end)
-            || !(0.0..=20.0).contains(&self.brightness)
-            || !(1..=MAX_PARTICLES).contains(&self.max_particles)
-        {
-            return Err(Error("invalid particle settings".into()));
-        }
+        crate::limits::within(
+            "a Particle System",
+            &[
+                ("rate", &[self.rate], 0.0, 1000.0),
+                ("lifetime", &[self.lifetime], 0.05, 30.0),
+                ("speed", &[self.speed], 0.0, 100.0),
+                ("spread_degrees", &[self.spread_degrees], 0.0, 180.0),
+                ("gravity", &[self.gravity], -10.0, 10.0),
+                ("size", &self.size, 0.0, 10.0),
+                ("color_start", &self.color_start, 0.0, 1.0),
+                ("color_end", &self.color_end, 0.0, 1.0),
+                ("brightness", &[self.brightness], 0.0, 20.0),
+                (
+                    "max_particles",
+                    &[self.max_particles as f32],
+                    1.0,
+                    MAX_PARTICLES as f32,
+                ),
+                ("burst", &[self.burst as f32], 0.0, MAX_PARTICLES as f32),
+            ],
+        )?;
         if !self.texture.is_empty() {
             crate::effects::axiom_assets_path(&self.texture)?;
         }

@@ -206,13 +206,17 @@ impl BodyPhysics {
     }
 
     pub fn validate(&self) -> Result<()> {
-        if !(0.01..=1000.0).contains(&self.mass)
-            || !(-10.0..=10.0).contains(&self.gravity_scale)
-            || !(0.0..=100.0).contains(&self.damping)
-            || !(0.0..=1.0).contains(&self.bounciness)
-            || self.locks > 63
-            || !(0.0..=100.0).contains(&self.angular_damping)
-        {
+        crate::limits::within(
+            "a Rigidbody or its collider",
+            &[
+                ("mass", &[self.mass], 0.01, 1000.0),
+                ("gravity_scale", &[self.gravity_scale], -10.0, 10.0),
+                ("damping", &[self.damping], 0.0, 100.0),
+                ("bounciness", &[self.bounciness], 0.0, 1.0),
+                ("angular_damping", &[self.angular_damping], 0.0, 100.0),
+            ],
+        )?;
+        if self.locks > 63 {
             return Err(Error("invalid rigidbody settings".into()));
         }
         if !(0.0..=axiom_physics::MAX_FRICTION).contains(&self.friction) {

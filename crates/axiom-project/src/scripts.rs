@@ -298,7 +298,7 @@ impl Project {
         let joined = root.join(relative);
         let canonical = joined
             .canonicalize()
-            .map_err(|error| Error(error.to_string()))?;
+            .map_err(|error| Error(format!("the script {path} cannot be read: {error}")))?;
         if canonical != joined || !canonical.starts_with(&root) || !canonical.is_file() {
             return Err(Error(
                 "script must be a regular file inside the asset root".into(),
@@ -358,6 +358,21 @@ impl Project {
         Ok(out)
     }
 
+    /// An object as errors tell of it: its prefab and its name.
+    fn whereabouts(&self, node: u32) -> String {
+        let nodes = self.nodes_by_id();
+        let name = nodes.get(&node).map_or("", |own| own.name.as_str());
+        let mut up = Some(node);
+        for _ in 0..=nodes.len() {
+            let Some(id) = up else { break };
+            if let Some(prefab) = self.prefabs.get(&id) {
+                return format!("{prefab}, object {name}");
+            }
+            up = nodes.get(&id).and_then(|own| own.parent);
+        }
+        format!("object {name}")
+    }
+
     pub fn load_script_sources(&self, root: &Path) -> Result<Vec<ScriptSource>> {
         self.validate_script_bindings()?;
         let mut sources = Vec::new();
@@ -376,7 +391,10 @@ impl Project {
                     })
                     .collect();
                 if !read.contains_key(component.path.as_str()) {
-                    let source = Self::read_script(root, &component.path)?;
+                    let source = Self::read_script(root, &component.path);
+                    let source = source.map_err(|error| {
+                        Error(format!("{}: {}", self.whereabouts(node), error.0))
+                    })?;
                     let libraries = Self::read_libraries(root, &component.path, &source)?;
                     read.insert(&component.path, (source, libraries));
                 }
