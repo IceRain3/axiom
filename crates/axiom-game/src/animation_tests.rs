@@ -470,6 +470,7 @@ fn update(ctx) {
     let upper = ctx.animation_layer("Upper");
     ctx.state.upper = upper.state;
     ctx.state.weight = upper.weight;
+    if ctx.frame == 40 { ctx.play_animation("Wave", 0.2); }
 }"#;
     let mut game = led(clips, graph, code);
     let mut run = |ticks: usize| {
@@ -482,6 +483,11 @@ fn update(ctx) {
     assert_eq!(run(10), ("Wave".to_owned(), 3.0));
     assert_eq!(run(10), ("Nothing".to_owned(), 1.0));
     assert_eq!(told(&game, "weight"), 1.0);
+    // A state of another layer: which, and how it is played there.
+    steps(&mut game, 5);
+    let logs = game.drain_script_logs();
+    let wanted = "play_animation: the state Wave is in the layer Upper: play_animation(\"Wave\", 0.2, #{ layer: \"Upper\" })";
+    assert!(logs.iter().any(|log| log.text == wanted), "{logs:?}");
 }
 
 #[test]

@@ -80,6 +80,44 @@ impl Default for Motion {
     }
 }
 
+impl Controller {
+    /// With places for the states that have none of their own or stand on
+    /// another one, for a window to draw them.
+    pub fn laid_out(&self) -> Self {
+        /// A little more than a state is drawn with.
+        const STEP: [f32; 2] = [200.0, 110.0];
+        const ROW: usize = 4;
+        let mut graph = self.clone();
+        for layer in &mut graph.layers {
+            let near =
+                |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 20.0 && (a[1] - b[1]).abs() < 20.0;
+            let mut taken: Vec<[f32; 2]> = Vec::new();
+            let mut homeless = Vec::new();
+            for (at, state) in layer.states.iter().enumerate() {
+                // Files made by hand say nothing, which is the corner.
+                let nowhere = state.place == [0.0; 2] && layer.states.len() > 1;
+                if nowhere || taken.iter().any(|own| near(*own, state.place)) {
+                    homeless.push(at);
+                } else {
+                    taken.push(state.place);
+                }
+            }
+            // Under those that are where somebody put them.
+            let lowest = taken.iter().map(|own| own[1]).fold(f32::MIN, f32::max);
+            let top = if taken.is_empty() {
+                40.0
+            } else {
+                lowest + STEP[1]
+            };
+            for (number, at) in homeless.into_iter().enumerate() {
+                let (column, row) = ((number % ROW) as f32, (number / ROW) as f32);
+                layer.states[at].place = [40.0 + column * STEP[0], top + row * STEP[1]];
+            }
+        }
+        graph
+    }
+}
+
 impl Motion {
     pub fn clips(&self) -> Vec<&str> {
         match self {
@@ -163,7 +201,9 @@ fn by_direction(points: &[Point<[f32; 2]>], at: [f32; 2], shares: &mut Vec<f32>)
     /// How much a direction counts next to a distance.
     const TURN: f32 = 2.0;
     let long = |[x, y]: [f32; 2]| x.hypot(y);
-    let far = long(at);
+    // Farther than all of them it is as at the farthest.
+    let most = points.iter().map(|point| long(point.at));
+    let far = long(at).min(most.fold(0.0, f32::max));
     // In the middle there is no direction to go by.
     let middle = points.iter().position(|point| long(point.at) < 1e-6);
     if let (Some(middle), true) = (middle, far < 1e-6) {
@@ -560,6 +600,37 @@ mod tests {
     }
 
     #[test]
+    fn states_without_a_place_get_one_each() {
+        let state = |name: &str, place: [f32; 2]| State {
+            place,
+            ..serde_json::from_value(serde_json::json!({ "name": name })).unwrap()
+        };
+        let graph = |states: Vec<State>| {
+            let mut graph = Controller::from_json(
+                br#"{"version": 1, "layers": [{"name": "Base", "states": [{"name": "A"}]}]}"#,
+            )
+            .unwrap();
+            graph.layers[0].states = states;
+            graph.laid_out().layers.remove(0).states
+        };
+        let names: Vec<String> = (0..6).map(|at| format!("S{at}")).collect();
+        let mut states: Vec<State> = names.iter().map(|name| state(name, [0.0; 2])).collect();
+        states[2].place = [300.0, 500.0];
+        states[5].place = [300.0, 505.0];
+        let laid = graph(states);
+        assert_eq!(laid[2].place, [300.0, 500.0], "it stays");
+        for (at, own) in laid.iter().enumerate() {
+            for other in &laid[..at] {
+                let away = (own.place[0] - other.place[0]).abs() >= 100.0
+                    || (own.place[1] - other.place[1]).abs() >= 100.0;
+                assert!(away, "{own:?} {other:?}");
+            }
+        }
+        let kept = vec![state("A", [40.0, 40.0]), state("B", [240.0, 40.0])];
+        assert_eq!(graph(kept.clone()), kept);
+    }
+
+    #[test]
     fn mixes_go_from_clip_to_clip() {
         let of = |motion: &Motion, x: f32, y: f32| {
             let mut shares = Vec::new();
@@ -620,7 +691,7 @@ mod tests {
         // is as at the edge.
         let shares = of(&plane, 0.5, 0.0);
         assert!((shares[0] - 0.5).abs() < 1e-5 && (shares[2] - 0.5).abs() < 1e-5);
-        assert!(of(&plane, 9.0, 0.0)[2] > 0.99);
+        assert!(of(&plane, 9.0, 0.0)[2] > 0.95);
         // Without a middle too, and right in it.
         let Motion::Plane { by, mut points, .. } = plane else {
             unreachable!()

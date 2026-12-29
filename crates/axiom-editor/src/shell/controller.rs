@@ -259,7 +259,7 @@ impl ProjectSession {
         context["path"] = json!(open.path);
         context["id"] = json!(open.root);
         context["name"] = json!(open.root.and_then(name));
-        context["controller"] = json!(*graph);
+        context["controller"] = json!(graph.laid_out());
         context["clips"] = json!(clips);
         context["changed"] = json!(self.unsaved_controllers().contains(&open.path));
         let running = self.controllers.running.as_ref();

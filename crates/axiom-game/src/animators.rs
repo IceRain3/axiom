@@ -1947,6 +1947,12 @@ impl SceneAnimators {
     }
 
     /// The parameters of the controller of `node`; None: it has none.
+    /// The layer of the controller that has this state, when the first one
+    /// has not.
+    pub fn layer_of_state(&self, node: u32, state: &str) -> Option<&str> {
+        self.machine(node)?.layer_of(state)
+    }
+
     pub fn parameters(&self, node: u32) -> Option<Vec<String>> {
         self.machine(node).map(Machine::parameters)
     }

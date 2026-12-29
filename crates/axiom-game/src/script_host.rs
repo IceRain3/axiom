@@ -1443,6 +1443,14 @@ impl Host {
         {
             return;
         }
+        let warning = crate::behaviors::LogKind::Warning;
+        if let Some(layer) = self.stage.animators.layer_of_state(node, clip) {
+            let text = format!(
+                "play_animation: the state {clip} is in the layer {layer}: play_animation(\"{clip}\", 0.2, #{{ layer: \"{layer}\" }})"
+            );
+            self.log.push_as(warning, None, &text);
+            return;
+        }
         let alike = crate::script_animation::alike(clip, names);
         let have = match alike.is_empty() {
             true => "it has none".to_owned(),
@@ -1453,8 +1461,7 @@ impl Host {
             Some(_) => format!("play_animation: the controller has no state {clip}; {have}"),
             None => format!("play_animation: the Animator has no clip {clip}; {have}"),
         };
-        let kind = crate::behaviors::LogKind::Warning;
-        self.log.push_as(kind, None, &text);
+        self.log.push_as(warning, None, &text);
     }
 
     /// `ctx.play_animation("Run", 0.2)`: over to a clip within some seconds.

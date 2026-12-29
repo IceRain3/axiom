@@ -498,6 +498,16 @@ impl Machine {
         all.map(|state| state.name.clone()).collect()
     }
 
+    /// The first layer but the lowest that has a state.
+    pub fn layer_of(&self, state: &str) -> Option<&str> {
+        let mut layers = self.graph.layers.iter();
+        if layers.next()?.state(state).is_some() {
+            return None;
+        }
+        let layer = layers.find(|layer| layer.state(state).is_some())?;
+        Some(&layer.name)
+    }
+
     pub fn set_weight(&mut self, layer: &str, weight: f32) {
         if let Some(at) = self.layer(Some(layer)).filter(|at| *at > 0) {
             self.runs[at].weight = weight;
