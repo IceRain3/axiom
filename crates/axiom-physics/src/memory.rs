@@ -49,6 +49,8 @@ struct Heap {
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Memory {
+    /// How long boxes have swayed about which place.
+    pub(crate) sways: axiom_runtime::IdMap<(u8, glam::Vec3)>,
     heaps: Vec<Heap>,
     /// Of the last step, by pair.
     held: Vec<Held>,

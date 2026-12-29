@@ -10,7 +10,9 @@ use crate::{
     ccd, convex, joint3d, Body3d, ColliderShape, ASLEEP, GRAVITY, MAX_ANGULAR_SPEED, MAX_POSITION,
     MAX_SPEED,
 };
+use axiom_runtime::IdMap;
 use glam::{Mat3, Quat, Vec2, Vec3};
+use std::collections::HashSet;
 
 const ITERATIONS: usize = 4;
 /// Joint passes per iteration: joints converge slower than contacts.
@@ -562,6 +564,62 @@ fn wake_touched(
     any
 }
 
+/// Boxes of stacks that do nothing for a while but sway about one place, on
+/// a base that stands: so high ones may, as the last errors of the passes are
+/// longest at their tops. What topples leaves its place.
+fn swaying_on_the_spot(
+    ids: &[u32],
+    bodies: &[Body3d],
+    dynamic: &[usize],
+    touched: &[(usize, usize)],
+    sways: &mut IdMap<(u8, Vec3)>,
+) -> HashSet<usize> {
+    let speed = |v: [f32; 3]| Vec3::from_array(v).length();
+    let turning = |at: usize| {
+        let angular = bodies[at].angular;
+        angular.map_or(0.0, |angular| speed(angular.velocity))
+    };
+    let slow = |at: usize| speed(bodies[at].velocity) < SLEEP_SPEED && turning(at) < SLEEP_SPEED;
+    let sway = |at: usize| {
+        bodies[at].shape == ColliderShape::Box
+            && speed(bodies[at].velocity) < SWAY_SPEED
+            && turning(at) < SLEEP_SPEED
+    };
+    if !dynamic.iter().any(|at| !slow(*at) && sway(*at)) && sways.is_empty() {
+        return HashSet::new();
+    }
+    let fixed = |at: usize| bodies[at].inverse_mass == 0.0;
+    let mut above = heaps_of(touched, bodies);
+    let mut other = vec![false; bodies.len()];
+    for &at in dynamic.iter().filter(|at| !sway(**at)) {
+        other[root(&mut above, at as u32) as usize] = true;
+    }
+    for &(a, b) in touched {
+        let base = if fixed(a) { b } else { a };
+        let moves = speed(bodies[base].velocity) >= REST_SPEED;
+        if (fixed(a) || fixed(b)) && !fixed(base) && moves {
+            other[root(&mut above, base as u32) as usize] = true;
+        }
+    }
+    let before = std::mem::take(sways);
+    let mut long = HashSet::new();
+    for &at in dynamic {
+        if other[root(&mut above, at as u32) as usize] {
+            continue;
+        }
+        let place = Vec3::from_array(bodies[at].position);
+        let known = before.get(&ids[at]).copied();
+        let known = known.filter(|(_, from)| from.distance(place) < SWAY_WAY);
+        let (ticks, from) = known.unwrap_or((0, place));
+        let ticks = (ticks + 1).min(SWAY_TICKS);
+        sways.insert(ids[at], (ticks, from));
+        if ticks == SWAY_TICKS {
+            long.insert(at);
+        }
+    }
+    long
+}
+
 /// Count how long bodies lie still, and put heaps to sleep where all do.
 fn fall_asleep(
     (ids, bodies): (&[u32], &mut [Body3d]),
@@ -619,6 +677,7 @@ fn fall_asleep(
         }
     }
     let slow = |speed: [f32; 3]| Vec3::from_array(speed).length() < SLEEP_SPEED;
+    let patient = swaying_on_the_spot(ids, bodies, dynamic, touched, &mut memory.sways);
     let mut any = false;
     for &at in dynamic {
         let body = &mut bodies[at];
@@ -629,7 +688,7 @@ fn fall_asleep(
         } else {
             slow(body.velocity) && body.angular.is_none_or(|angular| slow(angular.velocity))
         };
-        let still = still
+        let still = (still || patient.contains(&at))
             && supported[at]
             && !tied[at]
             && !runs.get(at).copied().unwrap_or(false)
@@ -681,7 +740,7 @@ fn fall_asleep(
         }
     }
     // The pushes of a heap sleep with it.
-    let places: axiom_runtime::IdMap<u32> = heap_of
+    let places: IdMap<u32> = heap_of
         .iter()
         .enumerate()
         .filter(|(_, heap)| **heap != AWAKE)
@@ -1594,10 +1653,16 @@ const JOINED_PASSES: usize = 40;
 /// passes leave wrong would sway a stack whose boxes lie aside of each other,
 /// and once it is right the heap sleeps and costs nothing.
 const CALM_SPEED: f32 = 0.8;
+/// Boxes on each other that are slower than this sway at most.
+const SWAY_SPEED: f32 = 0.4;
+/// How long and about how large a place they sway until they may sleep.
+const SWAY_TICKS: u8 = 90;
+const SWAY_WAY: f32 = 0.08;
 /// How many contacts such a heap has at most, its passes, and how many
 /// contacts times passes there are for all of them in a step.
 const CALM_CONTACTS: usize = 64;
 const CALM_PASSES: usize = 240;
+const MOST_CALM_PASSES: usize = 1000;
 const CALM_BUDGET: usize = 20_000;
 
 fn passes(contacts: u32) -> usize {
@@ -1694,15 +1759,18 @@ impl Heaps {
         for (touching, heap) in piles.iter().zip(&self.of) {
             let heap = *heap as usize;
             contacts[heap] += 1;
-            let slow = |at: usize| {
+            let speed = |at: usize| {
                 let body = &bodies[at];
                 let turning = body.angular.map_or([0.0; 3], |angular| angular.velocity);
-                Vec3::from_array(body.velocity).length_squared() < CALM_SPEED * CALM_SPEED
-                    && Vec3::from_array(turning).length_squared() < CALM_SPEED * CALM_SPEED
+                let turning = Vec3::from_array(turning).length_squared();
+                Vec3::from_array(body.velocity)
+                    .length_squared()
+                    .max(turning)
             };
-            self.calm[heap] &= slow(touching.first) && slow(touching.second);
+            let speed = speed(touching.first).max(speed(touching.second));
+            self.calm[heap] &= speed < CALM_SPEED * CALM_SPEED;
         }
-        let mut left = CALM_BUDGET;
+        let (mut left, mut given) = (CALM_BUDGET, 0);
         for (heap, calm) in self.calm.iter_mut().enumerate() {
             self.small[heap] = !self.joined[heap] && contacts[heap] <= CALM_CONTACTS;
             *calm &= self.small[heap];
@@ -1710,7 +1778,14 @@ impl Heaps {
             if *calm && wanted <= left {
                 left -= wanted;
                 self.most[heap] = CALM_PASSES;
+                given += contacts[heap];
             }
+        }
+        // The last ones share what is left: a high stack wants it.
+        let more = left / given.max(1);
+        let calm = self.most.iter_mut().zip(&self.calm);
+        for (most, _) in calm.filter(|(most, calm)| **calm && **most == CALM_PASSES) {
+            *most = (*most + more).min(MOST_CALM_PASSES);
         }
     }
 
