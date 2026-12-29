@@ -153,7 +153,7 @@ Input: `action` ("add" / "move" / "copy" / "delete"), `by` (number, optional), `
 
 ### animator
 
-*read* — Animator section context: {id, settings: {clips: [.aanim paths], clip (start index), play_on_start, looping, speed, layers: [{name, bones: [names or paths], weight 0..1, additive, looping, clip (start index or null)}]} or null, clips: [{path, name, duration, channels, retargeted (made for another humanoid skeleton and retargeted), mapped (bones it drives then), missing (channels without a bone), dropped (what a retargeted clip loses and why, or null)} or {path, error}], available: [.aanim files], avatars: [.aavatar files], controllers: [.acontroller files], preview: clip index or null, playing, selection}.
+*read* — Animator section context: {id, settings: {clips: [.aanim paths], clip (start index), play_on_start, looping, speed, layers: [{name, bones: [names or paths], weight 0..1, additive, looping, clip (start index or null)}]} or null, clips: [{path, name, duration, channels, retargeted (made for another humanoid skeleton and retargeted), mapped (bones it drives then), missing (channels without a bone), dropped (what a retargeted clip loses and why, or null)} or {path, error}], available: [.aanim files], avatars: [.aavatar files], controllers: [.acontroller files], bones: [paths of the objects under it; only with root_motion], preview: clip index or null, playing, selection}.
 
 Input: `id` (integer).
 
@@ -399,7 +399,7 @@ Input: `bone` (string / null, optional), `detect` (boolean, optional), `kind` ("
 
 ### edit_camera
 
-*change* — Edit a camera component {settings: {fov_degrees 1..179, front_fov_degrees (of what is drawn over the world; none: the same), clear skybox|solid_color, background [r,g,b] 0..1 (linear)}, main} of an object. With clear skybox the camera draws its object's Skybox component (or the default gradient sky).
+*change* — Edit a camera component {settings: {fov_degrees 1..179, front_fov_degrees (of what is drawn over the world; none: the same), near (0.1) and far (2000) metres between which it sees, orthographic (null; else metres from the middle to the upper edge of the picture, everything in its size), clear skybox|solid_color, background [r,g,b] 0..1 (linear)}, main} of an object. With clear skybox the camera draws its object's Skybox component (or the default gradient sky).
 
 Input: `id` (integer), `main` (boolean), `settings` (object).
 
@@ -569,7 +569,7 @@ Input: `id` (integer).
 
 ### lighting
 
-*read* — Scene lighting: the sun (directional: direction toward the light, linear color 0..1, intensity 0..32), environment, post-processing (exposure, bloom), shadows, local lights and normal mapping.
+*read* — Scene lighting: the sun (directional: direction toward the light, linear color 0..1, intensity 0..32), environment (light from all around and reflections; source: sky, what the main camera shows behind the scene, or studio, a room with three lamps), post-processing (exposure, bloom), fog (meshes and particles go over into its linear color with the distance: linear from start to end metres, exponential kinds by density 0..1), shadows, local lights, normal mapping and antialiasing (samples of each pixel at the edges).
 
 ### lighting_overview
 
@@ -1173,13 +1173,13 @@ Input: `all_bones` (boolean, optional), `also` (array, optional), `ik` (boolean,
 
 ### set_animator
 
-*change* — Replace an object's Animator settings: clips (list of .aanim paths under the project, at most 64), clip (index played on start), play_on_start, looping, speed (-10..10; negative plays backwards), avatar (an .aavatar file or null: how the skeleton stands in rest and which bone is which part of a body; see edit_avatar), controller (an .acontroller file or null: the graph of states that says which clips play; see animator_graph), root_motion (steps and turns of the clips move the object, through its Character Controller when it has one; false by default). Clips animate the object's children by name path (Armature/Hips/...). Validated and undoable.
+*change* — Replace an object's Animator settings: clips (list of .aanim paths under the project), clip (index played on start), play_on_start, looping, speed (-10..10; negative plays backwards), avatar (an .aavatar file or null: how the skeleton stands in rest and which bone is which part of a body; see edit_avatar), controller (an .acontroller file or null: the graph of states that says which clips play; see animator_graph), root_motion (steps and turns of the clips move the object, through its Character Controller when it has one; false by default), root_bone (the bone whose way that is, by path or name; null: the topmost that travels of the hips and what is above them). Clips animate the object's children by name path (Armature/Hips/...). Validated and undoable.
 
 Input: `id` (integer), `settings` (object).
 
 ### set_animator_graph
 
-*change* — Replace the open controller (undoable; a running game has it at once): {version: 1, parameters [{name, kind number|integer|flag|trigger, value (at the start; 1 and 0 for true and false)}], layers [{name, bones [names or paths; none: all], weight 0..1, additive, start (a state; empty: the first), states [{name, motion {clip: name} | {line: {by: parameter, points [{at, clip}]}} | {plane: {by: [x, y], points [{at: [x, y], clip}]}}, speed, speed_by (a parameter), looping (null: as the clip or the Animator is set), place [x, y]}], transitions [{from (null: any state), to, seconds, after (part of the state that has to play, 1 its end; null: do not wait), interrupt, when [{parameter, is greater|less|equal|differs|on|off, value}]}]}]}. The first layer has the whole body. Clips are named as the Animator has them, so characters can share a controller. Scripts set parameters with ctx.set_animation("speed", 2.0).
+*change* — Replace the open controller (undoable; a running game has it at once): {version: 1, parameters [{name, kind number|integer|flag|trigger, value (at the start; 1 and 0 for true and false)}], layers [{name, bones [names or paths; none: all], weight 0..1, additive, start (a state; empty: the first), states [{name, motion {clip: name} | {line: {by: parameter, points [{at, clip}]}} | {plane: {by: [x, y], points [{at: [x, y], clip}], directional (mixed by direction and distance from the middle, for steps to all sides; else by the places)}}, speed, speed_by (a parameter), looping (null: as the clip or the Animator is set), place [x, y]}], transitions [{from (null: any state), to, seconds, after (part of the state that has to play, 1 its end; null: do not wait), interrupt, when [{parameter, is greater|less|equal|differs|on|off, value}]}]}]}. The first layer has the whole body. Clips are named as the Animator has them, so characters can share a controller. Scripts set parameters with ctx.set_animation("speed", 2.0).
 
 Input: `controller` (object).
 
@@ -1235,7 +1235,7 @@ Input: `path` (string), `settings` (object).
 
 *change* — Replace the scene lighting settings (all fields, as returned by lighting); validated and undoable.
 
-Input: `directional` (object, optional), `environment` (object, optional), `local_lights` (boolean, optional), `normal_mapping` (boolean, optional), `post` (object, optional), `shadows` (boolean, optional).
+Input: `antialiasing` (0 / 2 / 4 / 8, optional), `directional` (object, optional), `environment` (object, optional), `fog` (object, optional), `local_lights` (boolean, optional), `normal_mapping` (boolean, optional), `post` (object, optional), `shadows` (boolean, optional).
 
 ### set_mesh
 

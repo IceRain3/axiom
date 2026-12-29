@@ -7,6 +7,7 @@ use axiom_plugin_sdk::prelude::*;
 
 const PANEL: &str = "lighting";
 const CONTEXT: &str = "project_session.lighting_overview";
+const AROUND: [(&str, &str); 2] = [("sky", "Небо сцены"), ("studio", "Студия")];
 const FOGS: [(&str, &str); 3] = [
     ("linear", "Линейный"),
     ("exponential", "Экспоненциальный"),
@@ -55,7 +56,7 @@ fn floats(value: &Value, len: usize) -> PluginResult<Vec<f64>> {
 fn defaults() -> Value {
     json!({
         "directional": {"direction": [0.6, 1.0, 0.4], "color": [0.9, 0.82, 0.72], "intensity": 3.0},
-        "environment": {"enabled": false, "intensity": 1.0, "rotation_degrees": 0.0},
+        "environment": {"enabled": true, "intensity": 1.0, "rotation_degrees": 0.0, "source": "sky"},
         "post": {"enabled": false, "bloom": true, "exposure_ev": 0.0, "threshold": 1.0, "strength": 0.55},
         "fog": {"enabled": false, "kind": "exponential", "color": [0.5, 0.5, 0.5], "density": 0.01, "start": 0.0, "end": 300.0},
         "shadows": true,
@@ -202,32 +203,46 @@ fn panel(overview: &Value) -> Ui {
     if !from_objects {
         children.push(default_sun(settings));
     }
+    let studio = settings["environment"]["source"] == "studio";
+    let mut around = vec![
+        toggle(
+            "Включены",
+            flag(settings, "/environment/enabled"),
+            "environment",
+        ),
+        Ui::property(
+            "Отражать",
+            [Ui::select(
+                "",
+                AROUND[usize::from(studio)].1,
+                AROUND.map(|(_, label)| label.to_owned()),
+                "environment_source",
+            )
+            .with_hint("Что видно в блестящих предметах и какой свет идёт со всех сторон. Небо сцены — небо или цвет фона основной камеры; студия — комната с тремя лампами, для показа предметов")],
+        ),
+        slider(
+            "Яркость",
+            number(settings, "/environment/intensity", 1.0),
+            0.0,
+            4.0,
+            "environment_intensity",
+        ),
+    ];
+    if studio {
+        around.push(slider(
+            "Поворот студии",
+            number(settings, "/environment/rotation_degrees", 0.0),
+            -180.0,
+            180.0,
+            "environment_rotation",
+        ));
+    }
     children.push(Ui::component(
         "environment",
         "Небо и отражения",
         "sky",
         [],
-        [
-            toggle(
-                "Включены",
-                flag(settings, "/environment/enabled"),
-                "environment",
-            ),
-            slider(
-                "Яркость",
-                number(settings, "/environment/intensity", 1.0),
-                0.0,
-                4.0,
-                "environment_intensity",
-            ),
-            slider(
-                "Поворот неба",
-                number(settings, "/environment/rotation_degrees", 0.0),
-                -180.0,
-                180.0,
-                "environment_rotation",
-            ),
-        ],
+        around,
     ));
     children.push(fog(settings));
     let mut post = vec![
@@ -330,6 +345,11 @@ fn apply(settings: &mut Value, action: &str, value: &Value) -> PluginResult<()> 
         "environment" => ("/environment/enabled", json!(as_flag()?)),
         "environment_intensity" => ("/environment/intensity", json!(as_number()?)),
         "environment_rotation" => ("/environment/rotation_degrees", json!(as_number()?)),
+        "environment_source" => {
+            let known = AROUND.iter().find(|(_, label)| value == label);
+            let known = known.ok_or_else(|| PluginError::invalid("unknown surroundings"))?;
+            ("/environment/source", json!(known.0))
+        }
         "post" => ("/post/enabled", json!(as_flag()?)),
         "exposure" => ("/post/exposure_ev", json!(as_number()?)),
         "bloom" => ("/post/bloom", json!(as_flag()?)),

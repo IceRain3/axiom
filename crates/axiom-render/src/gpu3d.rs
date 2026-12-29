@@ -27,7 +27,9 @@ use self::shadow::{LampShadows, ShadowMap};
 pub use self::skin::{HeldSkin, SharedBones, SkinBinding};
 use self::timing::GpuTimer;
 use crate::effects::{EffectFrame, VisualEffectDraw};
-use crate::environment::{EnvironmentSettings, RADIANCE_SCALE, SPECULAR_LEVELS};
+use crate::environment::{
+    EnvironmentSettings, EnvironmentSource, Surroundings, RADIANCE_SCALE, SPECULAR_LEVELS,
+};
 use crate::graph::{ExtensionSpec, ExtensionStage, FrameConfig, FramePass, FramePlan};
 use crate::lamp_shadows::LampMaps;
 use crate::lighting::{
@@ -1272,6 +1274,8 @@ pub struct Renderer3d {
     culling: bool,
     lighting: Lighting,
     environment: EnvironmentSettings,
+    /// What the camera shows behind the scene, for reflections.
+    around: Surroundings,
     fog: Fog,
     normal_mapping: bool,
     local_lights: Vec<LocalLight>,
@@ -1644,6 +1648,7 @@ impl Renderer3d {
             culling: true,
             lighting: Lighting::default(),
             environment: EnvironmentSettings::default(),
+            around: Surroundings::Color(DEFAULT_BACKGROUND),
             fog: Fog::default(),
             normal_mapping: true,
             local_lights: Vec::new(),
@@ -2021,6 +2026,12 @@ impl Renderer3d {
 
     pub fn normal_mapping(&self) -> bool {
         self.normal_mapping
+    }
+
+    /// What is behind the scene, for the light from all around and for
+    /// reflections (`EnvironmentSource::Sky`).
+    pub fn set_surroundings(&mut self, around: Surroundings) {
+        self.around = around;
     }
 
     pub fn environment(&self) -> EnvironmentSettings {
@@ -2716,11 +2727,15 @@ impl Renderer3d {
         let more = self
             .lamp_shadows
             .fit(device, &self.shadow_map, maps.views.len());
+        let relit = self
+            .environment_maps
+            .follow(device, queue, self.environment, &self.around);
         let first = &maps.first;
         if self
             .lamps
             .write(device, queue, &self.local_lights, first, &cells)
             || more
+            || relit
         {
             self.camera_group = camera_group(
                 device,
@@ -2732,7 +2747,11 @@ impl Renderer3d {
                 &self.lamps,
             );
         }
-        let (sin, cos) = self.environment.rotation_degrees.to_radians().sin_cos();
+        let turn = match self.environment.source {
+            EnvironmentSource::Sky => 0.0,
+            EnvironmentSource::Studio => self.environment.rotation_degrees,
+        };
+        let (sin, cos) = turn.to_radians().sin_cos();
         let uniform = CameraUniform {
             view_projection: deep.to_cols_array_2d(),
             eye: [eye_x, eye_y, eye_z, 1.0],
@@ -4940,6 +4959,73 @@ mod tests {
         for (near, far, half) in [(0.0, 9.0, None), (5.0, 4.0, None), (0.1, 9.0, Some(0.0))] {
             assert!(Camera3d::check_lens(near, far, half).is_err());
         }
+    }
+
+    /// Metal shows the sky of its scene, and the next one when it changes.
+    #[test]
+    fn metal_reflects_the_sky_of_its_scene() {
+        let Ok(context) = pollster::block_on(GpuContext::headless()) else {
+            eprintln!("no GPU adapter; skipped");
+            return;
+        };
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let mut renderer = pollster::block_on(Renderer3d::offscreen(&context, format)).unwrap();
+        let dark = Lighting {
+            intensity: 0.0,
+            ..Lighting::default()
+        };
+        renderer.set_lighting(dark).unwrap();
+        let mut asset = axiom_assets::builtin::Primitive::Cube.asset().unwrap();
+        asset.material.pbr = Some(axiom_assets::PbrMaterial {
+            metallic: 1.0,
+            roughness: 0.2,
+            emissive: [0.0; 3],
+        });
+        let metal = renderer.upload_asset(&asset).unwrap();
+        let camera = Camera3d {
+            eye: [0.0, 0.0, 3.0],
+            target: [0.0; 3],
+            ..Default::default()
+        };
+        let card = Instance3d {
+            model: Mat4::from_scale(Vec3::new(3.0, 3.0, 0.1)).to_cols_array_2d(),
+            color: [1.0; 4],
+            values: [0.0; 4],
+            glow: [0.0; 4],
+        };
+        let mut target = None;
+        let mut draw = |renderer: &mut Renderer3d| {
+            renderer
+                .render_to(&mut target, [32, 32], &[(metal, &[card])], &camera)
+                .unwrap();
+            read_pixels(&context, target.as_ref().unwrap())[16 * 32 + 16]
+        };
+        let off = draw(&mut renderer);
+        let settings = EnvironmentSettings {
+            enabled: true,
+            ..Default::default()
+        };
+        renderer.set_environment(settings).unwrap();
+        renderer.set_surroundings(Surroundings::Color([0.8, 0.1, 0.1]));
+        let red = draw(&mut renderer);
+        assert!(red[0] > off[0].max(red[1]) + 60, "{off:?} {red:?}");
+        renderer.set_surroundings(Surroundings::Color([0.1, 0.8, 0.1]));
+        let start = std::time::Instant::now();
+        let green = loop {
+            let seen = draw(&mut renderer);
+            if seen[1] > seen[0] || start.elapsed().as_secs() > 20 {
+                break seen;
+            }
+        };
+        assert!(green[1] > green[0] + 60, "{green:?}");
+        // The studio is as it was: a lamp and a pale wall.
+        let studio = EnvironmentSettings {
+            source: EnvironmentSource::Studio,
+            ..settings
+        };
+        renderer.set_environment(studio).unwrap();
+        let seen = draw(&mut renderer);
+        assert!(seen[1] < green[1] && seen[2] > green[2], "{seen:?}");
     }
 
     #[test]

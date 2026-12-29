@@ -3573,7 +3573,7 @@ impl SceneEffects {
     pub fn sky(
         &self,
         camera: Option<u32>,
-        texture: impl Fn(&str) -> Option<u32>,
+        texture: impl FnOnce(&str) -> Option<u32>,
     ) -> axiom_render::effects::SkyDraw {
         let default = SkyboxSettings::default();
         let settings = camera
@@ -4779,6 +4779,8 @@ pub struct EffectTextures {
     failed: BTreeMap<String, Option<std::time::SystemTime>>,
     /// Images left out as of the last message about them.
     left_out: usize,
+    /// Small copies of the pictures of skies, for what reflects them.
+    panoramas: BTreeMap<String, std::sync::Arc<axiom_render::environment::Panorama>>,
 }
 
 /// Modification time of a project file (None when it is missing).
@@ -4824,7 +4826,20 @@ impl EffectTextures {
         });
         let mut errors = Vec::new();
         let mut left_out = 0;
+        let skies: std::collections::BTreeSet<&str> = (components.skyboxes.values())
+            .filter(|sky| sky.mode == SkyMode::Panorama)
+            .map(|sky| sky.image.as_str())
+            .collect();
+        self.panoramas
+            .retain(|path, _| skies.contains(path.as_str()));
         for path in wanted {
+            // One that was loaded before a sky had it is loaded anew.
+            if skies.contains(path) && !self.panoramas.contains_key(path) {
+                if let Some(handle) = self.loaded.remove(path) {
+                    let _ = renderer.unload_effect_texture(handle);
+                    self.sizes.remove(path);
+                }
+            }
             if self.loaded.contains_key(path) || self.failed.contains_key(path) {
                 continue;
             }
@@ -4839,6 +4854,10 @@ impl EffectTextures {
                 })
                 .and_then(|texture| {
                     let size = [texture.width, texture.height];
+                    if skies.contains(path) {
+                        let small = axiom_render::environment::Panorama::new(&texture);
+                        self.panoramas.insert(path.to_string(), small.into());
+                    }
                     renderer
                         .upload_effect_texture(&texture)
                         .map(|handle| (handle, size))
@@ -4866,6 +4885,26 @@ impl EffectTextures {
     pub fn get(&self, path: &str) -> Option<u32> {
         self.loaded.get(path).copied()
     }
+}
+
+/// What the camera of a game shows behind the scene: a colour, or its sky.
+#[cfg(feature = "render")]
+pub fn surroundings(
+    effects: &SceneEffects,
+    textures: &EffectTextures,
+    camera: Option<u32>,
+    background: Option<[f32; 3]>,
+) -> axiom_render::environment::Surroundings {
+    use axiom_render::environment::Surroundings;
+    if let Some(color) = background {
+        return Surroundings::Color(color);
+    }
+    let mut panorama = None;
+    let sky = effects.sky(camera, |path| {
+        panorama = textures.panoramas.get(path).cloned();
+        textures.get(path)
+    });
+    Surroundings::Sky(sky, panorama)
 }
 
 #[cfg(test)]

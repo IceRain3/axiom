@@ -18,7 +18,7 @@ components (on empty objects only); the others are effect components
 | Light Probe Proxy Volume | `light_probe_proxy_volume` | Bounds, grid resolution, refresh and quality; a custom box is drawn. **Stored only.** |
 | Occlusion Area | `occlusion_area` | A box (drawn) for occlusion culling. **Stored only**: the renderer culls by the camera's frustum, without baked occlusion. |
 | Occlusion Portal | `occlusion_portal` | Open / closed. **Stored only.** |
-| Reflection Probe | `reflection_probe` | Type, importance, intensity, box projection, blend distance, box (drawn), resolution, HDR, clipping planes, custom image. **Stored only**: shiny surfaces reflect the one global environment (Lighting window); probes are not baked. |
+| Reflection Probe | `reflection_probe` | Type, importance, intensity, box projection, blend distance, box (drawn), resolution, HDR, clipping planes, custom image. **Stored only**: shiny surfaces reflect the one global environment (Lighting window: the sky of the scene or the studio); probes are not baked. |
 | Skybox | `skybox` | On a camera with **Фон: Небо**: a gradient (zenith, horizon, ground) or an equirectangular panorama image, with tint, exposure and rotation. The sky is drawn where nothing else was (renderer `SkyDraw`), before transparent effects. The Scene and Game views show the main camera's sky. |
 | Sorting Group | `sorting_group` | Sprite Renderers and Tilemaps of the object and its children sort by the group's order first (nested groups inside it; **От корня** ignores outer groups). |
 | Sprite Renderer | `sprite_renderer` | An unlit image on a quad in the object's XY plane: colour, flip, simple or tiled, size (0 × 0: pixels / pixels per unit), pivot, order in layer, Sprite Mask interaction. |

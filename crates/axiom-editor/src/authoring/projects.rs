@@ -89,8 +89,7 @@ pub fn create(folder: &Path) -> Result<PathBuf> {
         settings.product_name = name.trim().to_owned();
     }
     settings.save(&root)?;
-    let empty = axiom_scene::Scene::new(axiom_scene::Document::default())?;
-    let project = axiom_project::Project::from_scene(&root, &empty, None, None)?;
+    let project = axiom_project::Project::new_scene(&root)?;
     project.save_new(&root.join(MAIN_SCENE), &Default::default())?;
     Ok(root)
 }

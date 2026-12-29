@@ -3752,6 +3752,14 @@ impl SceneView for Viewport {
         // Behind the scene: the main camera's sky or colour. The Scene view
         // shows the sky whatever the camera clears to, like Unity's, unless
         // it is switched off.
+        // Things reflect what the game shows in both windows.
+        let around = axiom_game::effects::surroundings(
+            effects,
+            textures,
+            self.main_camera_node,
+            self.background,
+        );
+        self.renderer.set_surroundings(around);
         let background = match (authoring, self.sky) {
             (true, true) => None,
             (true, false) => Some(axiom_render::scene3d::DEFAULT_BACKGROUND),

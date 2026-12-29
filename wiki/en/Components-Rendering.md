@@ -11,7 +11,10 @@ Components from **Add Component › Rendering**. The values in the tables are th
 | --- | --- | --- |
 | Background | choice: Sky, Color | Sky |
 | Background color | colour | 0.19, 0.3, 0.47, 1 |
+| Projection | choice: Perspective, Orthographic | Perspective |
 | Field of view | number from 10 to 170 | 50 |
+| Near plane, m | number | 0.1 |
+| Far plane, m | number | 2000 |
 | In Front FOV | number from 10 to 170 | 50 |
 | Main | checkbox | on |
 
@@ -58,7 +61,7 @@ A lens flare where the object is (usually on a light source). It disappears when
 
 ## Light
 
-Shines in every direction; the yellow circles in the scene are its range. Casts no shadows: only a directional light has them.
+Shines in every direction; the yellow circles in the scene are its range. Its shadows are drawn to six sides, which costs: turn them on for a few lamps.
 
 | Field | What it is | At first |
 | --- | --- | --- |
@@ -66,6 +69,7 @@ Shines in every direction; the yellow circles in the scene are its range. Casts 
 | Color | colour | 1, 0.92, 0.8, 1 |
 | Intensity | number from 0 to 64 | 8 |
 | Range | number from 0.5 to 100 | 10 |
+| Shadows | checkbox | off |
 
 ## Light Anchor
 

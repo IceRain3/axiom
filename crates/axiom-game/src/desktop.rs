@@ -2542,6 +2542,12 @@ impl DesktopGame {
             .view_camera
             .and_then(|node| game.look(node)?.camera)
             .map_or(self.settings.background, |look| look.background);
+        renderer.set_surroundings(crate::effects::surroundings(
+            &self.effects,
+            &self.effect_textures,
+            self.settings.view_camera,
+            background,
+        ));
         match background {
             Some(color) => renderer.set_background(color)?,
             None => {

@@ -1450,7 +1450,7 @@ mod tests {
             },
             asset: None,
         });
-        let scene = Scene::new(Document { version: 1, nodes }).unwrap();
+        let scene = axiom_scene::Scene::new(axiom_scene::Document { version: 1, nodes }).unwrap();
         let mut project = Project::from_scene(root, &scene, None, None).unwrap();
         project
             .empty_nodes

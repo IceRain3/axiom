@@ -315,6 +315,14 @@ fn validate_plugin_data(blocks: &BTreeMap<String, serde_json::Value>) -> Result<
 impl Project {
     /// Construct a project from a scene and native rules, using decoded
     /// asset manifests as the initial material settings.
+    /// A new scene with nothing in it: the sky lights it from all around and
+    /// is seen in shiny things.
+    pub fn new_scene(root: &Path) -> Result<Self> {
+        let mut project = Self::from_scene(root, &Scene::new(Document::default())?, None, None)?;
+        project.visual.environment.enabled = true;
+        Ok(project)
+    }
+
     pub fn from_scene(
         root: &Path,
         scene: &Scene,
@@ -1578,5 +1586,14 @@ mod plugin_data_tests {
     fn tests_fixture(scene: Scene) -> Project {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata");
         Project::from_scene(&root, &scene, None, None).unwrap()
+    }
+
+    #[test]
+    fn new_scenes_reflect_their_sky() {
+        let project = Project::new_scene(Path::new(".")).unwrap();
+        let around = project.visual.environment;
+        assert!(around.enabled);
+        let sky = axiom_render::environment::EnvironmentSource::Sky;
+        assert_eq!(around.source, sky);
     }
 }

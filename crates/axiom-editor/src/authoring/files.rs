@@ -246,8 +246,7 @@ pub fn create_file(
             file.write_all(bytes).map_err(io)?;
         }
         None => {
-            let empty = axiom_scene::Scene::new(axiom_scene::Document::default())?;
-            let project = Project::from_scene(session.root(), &empty, None, None)?;
+            let project = Project::new_scene(session.root())?;
             project.save_new(&path, &Default::default())?;
         }
     }

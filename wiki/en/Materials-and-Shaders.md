@@ -131,6 +131,15 @@ A shader that several materials share is compiled once. Materials that are in th
 
 The import of glTF and FBX takes these maps by itself. Import models again that were imported before: right-click the file, **Import again**.
 
+## Sky and reflections
+
+The Lighting window, **Sky and reflections**: the light from all around, and what is seen in metal and other shiny things.
+
+- **The scene's sky**: the sky of the main camera (the Skybox component, a gradient or a panorama) or its background colour. When a script changes `ctx.background` the reflections follow within a few frames.
+- **Studio**: a room with three lamps, for showing things.
+
+It is on in new scenes, with the scene's sky. Scenes saved before stay as they were: off, or the studio. The objects of the scene, the sun and the lamps are not seen in reflections.
+
 ## Fog
 
 The **Lighting** window, the section **Fog**. Far things go over into its colour. It is off by default.

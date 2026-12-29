@@ -14,7 +14,7 @@ use axiom_core::{
 };
 use axiom_game::BodySpec;
 use axiom_project::{CameraSettings, DeletionImpact, ObjectClip, PasteTarget, Project};
-use axiom_scene::{Document, Node, Scene, Transform};
+use axiom_scene::{Node, Transform};
 use std::path::{Path, PathBuf};
 
 pub const UI_ROLE: &str = "ui";
@@ -388,7 +388,7 @@ fn asset_root(root: &Path) -> Result<PathBuf> {
 impl ProjectSession {
     pub fn new(root: &Path) -> Result<Self> {
         let root = asset_root(root)?;
-        let project = Project::from_scene(&root, &Scene::new(Document::default())?, None, None)?;
+        let project = Project::new_scene(&root)?;
         Ok(Self {
             project,
             root,
@@ -3185,7 +3185,7 @@ impl ProjectSession {
     /// (opening a project that has no scene yet).
     pub fn open_empty(&mut self, root: &Path) -> Result<()> {
         let root = asset_root(root)?;
-        let project = Project::from_scene(&root, &Scene::new(Document::default())?, None, None)?;
+        let project = Project::new_scene(&root)?;
         self.replace(project, root, None, Vec::new())
     }
 
