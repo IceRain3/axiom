@@ -3371,7 +3371,12 @@ impl ProjectSession {
             time: clock(),
         });
         while self.console.entries.len() > MAX_CONSOLE {
-            self.console.entries.pop_front();
+            // Much talk does not drive out warnings and errors.
+            let entries = &mut self.console.entries;
+            let plain = |entry: &ConsoleEntry| entry.level == LogLevel::Info;
+            let many = entries.iter().filter(|entry| plain(entry)).count() > MAX_CONSOLE / 2;
+            let oldest = entries.iter().position(|entry| !many || plain(entry));
+            entries.remove(oldest.unwrap_or(0));
         }
     }
 
@@ -4723,6 +4728,11 @@ mod tests {
             session.log(LogLevel::Info, "script", "x".repeat(5000), None, None);
         }
         assert_eq!(session.console().count(), MAX_CONSOLE);
+        assert_eq!(
+            session.console().next().unwrap().text,
+            "kept",
+            "a warning stays"
+        );
         assert!(session.console().all(|entry| entry.text.len() <= 4096));
     }
 

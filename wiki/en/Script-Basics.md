@@ -174,4 +174,6 @@ A script with an error is switched off until the game restarts, and the rest of 
 
 For yourself, write `print("text")`, `warn("careful")`, `error("bad")` or `debug(value)`. `ctx.draw_line` draws a line in the scene.
 
+In one frame the Console takes up to 256 lines of `print` and up to 256 warnings and errors besides. When there are more, the older lines of the script that writes most are left out, and the Console says how many and whose they are.
+
 Next: [[Objects from Scripts|Objects-from-Scripts]], [[Vectors and Math|Vectors-and-Math]], [[Recipes]].

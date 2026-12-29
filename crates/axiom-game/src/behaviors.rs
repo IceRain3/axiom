@@ -73,7 +73,8 @@ pub(crate) fn script_name(path: &str) -> &str {
     name.strip_suffix(".rhai").unwrap_or(name)
 }
 
-/// Lines kept between two drains; older ones are dropped.
+/// Lines of `print` kept between two drains, and as many warnings and errors
+/// besides. The script that wrote most loses its older ones.
 pub const MAX_LOG_LINES: usize = 256;
 /// Sound requests kept between two drains; older ones are dropped.
 pub const MAX_SOUND_REQUESTS: usize = 256;
@@ -126,7 +127,66 @@ pub struct ScriptLog {
 #[derive(Clone, Default)]
 pub(crate) struct LogSink {
     current: Arc<std::sync::Mutex<String>>,
-    lines: Arc<std::sync::Mutex<std::collections::VecDeque<ScriptLog>>>,
+    lines: Arc<std::sync::Mutex<LogLines>>,
+}
+
+/// How many times lines are drained between two words on those that were
+/// left out: a second or so.
+const DRAINS_PER_WORD: u32 = 60;
+
+#[derive(Default)]
+struct LogLines {
+    kept: std::collections::VecDeque<ScriptLog>,
+    /// How many of them each script has: plain ones and those of trouble.
+    counts: BTreeMap<(bool, String), usize>,
+    /// What was left out of each script and not told yet.
+    left_out: BTreeMap<String, usize>,
+    /// Drains until it is told.
+    quiet: u32,
+}
+
+impl LogLines {
+    fn push(&mut self, log: ScriptLog) {
+        let trouble = |log: &ScriptLog| log.kind != LogKind::Info;
+        let class = trouble(&log);
+        let of_class = self.counts.iter().filter(|((own, _), _)| *own == class);
+        if of_class.map(|(_, count)| count).sum::<usize>() >= MAX_LOG_LINES {
+            let of_class = self.counts.iter().filter(|((own, _), _)| *own == class);
+            let loudest = of_class.max_by_key(|(_, count)| **count);
+            let loudest = loudest.map(|((_, path), _)| path.clone());
+            let loudest = loudest.unwrap_or_default();
+            let mut kept = self.kept.iter();
+            let oldest = kept.position(|own| trouble(own) == class && own.path == loudest);
+            if let Some(oldest) = oldest {
+                self.kept.remove(oldest);
+            }
+            if let Some(count) = self.counts.get_mut(&(class, loudest.clone())) {
+                *count -= 1;
+            }
+            *self.left_out.entry(loudest).or_default() += 1;
+        }
+        *self.counts.entry((class, log.path.clone())).or_default() += 1;
+        self.kept.push_back(log);
+    }
+
+    fn drain(&mut self) -> Vec<ScriptLog> {
+        self.counts.clear();
+        let mut lines: Vec<ScriptLog> = self.kept.drain(..).collect();
+        self.quiet = self.quiet.saturating_sub(1);
+        if self.quiet == 0 && !self.left_out.is_empty() {
+            self.quiet = DRAINS_PER_WORD;
+            let left_out = std::mem::take(&mut self.left_out).into_iter();
+            lines.extend(left_out.map(|(path, count)| ScriptLog {
+                kind: LogKind::Warning,
+                path,
+                line: None,
+                text: format!(
+                    "{count} lines of this script are not shown: it writes more than {MAX_LOG_LINES} in one frame; print less often"
+                ),
+            }));
+        }
+        lines
+    }
 }
 
 impl LogSink {
@@ -141,10 +201,7 @@ impl LogSink {
             .map(|path| path.clone())
             .unwrap_or_default();
         if let Ok(mut lines) = self.lines.lock() {
-            if lines.len() >= MAX_LOG_LINES {
-                lines.pop_front();
-            }
-            lines.push_back(ScriptLog {
+            lines.push(ScriptLog {
                 kind,
                 path,
                 line,
@@ -164,7 +221,7 @@ impl LogSink {
     fn drain(&self) -> Vec<ScriptLog> {
         self.lines
             .lock()
-            .map(|mut lines| lines.drain(..).collect())
+            .map(|mut lines| lines.drain())
             .unwrap_or_default()
     }
 }
@@ -1979,8 +2036,42 @@ mod tests {
         );
         assert_eq!(lines[1].line, Some(3));
         assert!(sink.drain().is_empty());
-        for _ in 0..MAX_LOG_LINES + 10 {
-            sink.push(None, "x");
+        // One that talks all the time loses its own lines, and that is told.
+        sink.set_current("Scripts/quiet.rhai");
+        sink.push(None, "here");
+        sink.push_as(LogKind::Error, None, "broken");
+        sink.set_current("Scripts/loud.rhai");
+        for at in 0..MAX_LOG_LINES + 10 {
+            sink.push(None, &at.to_string());
+        }
+        sink.push_as(LogKind::Warning, None, "careful");
+        let lines = sink.drain();
+        assert_eq!(lines.len(), MAX_LOG_LINES + 3);
+        let texts: Vec<&str> = lines.iter().map(|line| line.text.as_str()).collect();
+        assert_eq!(texts[..3], ["here", "broken", "11"]);
+        assert!(texts.contains(&"careful") && texts.contains(&"265"));
+        let told = lines.last().unwrap();
+        assert_eq!(told.path, "Scripts/loud.rhai");
+        assert!(told
+            .text
+            .starts_with("11 lines of this script are not shown"));
+        // Not every frame: all of a while together.
+        let mut words = Vec::new();
+        for _ in 0..DRAINS_PER_WORD {
+            for _ in 0..MAX_LOG_LINES + 1 {
+                sink.push(None, "x");
+            }
+            words.extend(
+                sink.drain()
+                    .into_iter()
+                    .filter(|log| log.kind != LogKind::Info),
+            );
+        }
+        assert_eq!(words.len(), 1);
+        assert!(words[0].text.starts_with("60 lines"), "{words:?}");
+        // Mistakes have a place of their own, but no endless one.
+        for _ in 0..MAX_LOG_LINES + 5 {
+            sink.push_as(LogKind::Error, None, "again");
         }
         assert_eq!(sink.drain().len(), MAX_LOG_LINES);
         // debug("text") shows the text without quotes; errors carry the line.
