@@ -792,9 +792,8 @@ type PhaseCall = (String, Option<Dynamic>, Option<INT>);
 
 impl Behaviors {
     pub(crate) fn new(scene: &Scene, sources: &[ScriptSource]) -> Result<Self> {
-        if sources.len() > MAX_SCRIPTS {
-            return Err(Error("too many script components".into()));
-        }
+        let count = crate::limits::of_the_scene(sources.iter().map(|source| &source.node));
+        crate::limits::check("scripts", MAX_SCRIPTS, count)?;
         let cell = Cell::default();
         let engine = engine_with(&cell);
         let known: BTreeSet<u32> = scene.document().nodes.iter().map(|node| node.id).collect();

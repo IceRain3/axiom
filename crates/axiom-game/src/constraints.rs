@@ -334,9 +334,8 @@ impl ConstraintComponents {
     pub fn validate(&self, known: impl Fn(u32) -> bool) -> Result<()> {
         for kind in ConstraintKind::ALL {
             let map = self.map(kind);
-            if map.len() > MAX_CONSTRAINTS {
-                return Err(Error(format!("too many {}s", kind.title())));
-            }
+            let count = crate::limits::of_the_scene(map.keys());
+            crate::limits::check(&format!("{}s", kind.title()), MAX_CONSTRAINTS, count)?;
             let more = self.more.iter().flat_map(|(&id, list)| {
                 list.iter()
                     .filter(move |(other, _)| *other == kind)

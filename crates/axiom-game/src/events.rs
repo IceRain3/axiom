@@ -636,10 +636,10 @@ impl EventComponents {
                 "a Standalone Input Module needs the Event System on its object".into(),
             ));
         }
-        if self.triggers.len() > MAX_TRIGGERS {
+        let count = crate::limits::of_the_scene(self.triggers.keys());
+        if count > MAX_TRIGGERS {
             return Err(Error(format!(
-                "a scene can have at most {MAX_TRIGGERS} Event Triggers, this one has {}; buttons and scripts need none",
-                self.triggers.len()
+                "a scene can have at most {MAX_TRIGGERS} Event Triggers, this one has {count}; buttons and scripts need none"
             )));
         }
         if self.physics_raycasters.keys().any(|&id| !camera(id)) {

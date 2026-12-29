@@ -20,7 +20,7 @@ pub struct Playable {
 }
 
 /// Ids of prefab instances start here.
-pub const POOL_IDS: u32 = 1_000_000_000;
+pub const POOL_IDS: u32 = axiom_game::limits::STOCK_IDS;
 
 /// How many instances of a prefab to prepare when its scripts do not say.
 fn default_count(objects: usize) -> usize {

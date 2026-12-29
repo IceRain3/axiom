@@ -1001,3 +1001,106 @@ fn simple_bodies_take_the_short_way_and_are_whole() {
     assert_eq!(content.scene.nodes.len(), bodies.len());
     assert!(bodies.iter().all(|id| content.collider(*id).is_some()));
 }
+
+/// Prepared copies do not count in the limits of a scene, and a game that is
+/// full gets -1 and one line that names the prefab, the limit and the number.
+#[test]
+fn the_limits_count_what_is_in_the_game() {
+    use axiom_game::effects::EffectKind;
+    use axiom_game::growth::Growth;
+    let bench = Bench::new("limits");
+    let mut nodes = vec![node(1, "Sparks", None, [0.0; 3])];
+    nodes.extend((2..19).map(|id| node(id, "Spark", Some(1), [0.0; 3])));
+    let mut project = bench.project(nodes);
+    for id in 2..19 {
+        project.particles.components.insert(id, Default::default());
+    }
+    let clip = project.export_objects(&[1]).unwrap();
+    let prefab = Prefab { version: 1, clip };
+    prefab.save(&bench.root, "Prefabs/Sparks.aprefab").unwrap();
+    // Of these eight fit into a scene.
+    let mut mask = bench.project(vec![node(1, "Mask", None, [0.0; 3])]);
+    mask.effects
+        .set(1, EffectKind::SpriteMask, Some(None))
+        .unwrap();
+    let clip = mask.export_objects(&[1]).unwrap();
+    let prefab = Prefab { version: 1, clip };
+    prefab.save(&bench.root, "Prefabs/Mask.aprefab").unwrap();
+
+    // As in a long shooting: one every third tick, 24 at a time.
+    let mut game = bench.play(
+        r#"
+fn start(ctx) { ctx.globals.made = 0; ctx.globals.none = 0; }
+fn update(ctx) {
+    if ctx.frame % 3 == 0 && ctx.globals.made < 200 {
+        let id = ctx.instantiate("Prefabs/Sparks");
+        if id == -1 { ctx.globals.none += 1; } else { ctx.globals.made += 1; id.destroy(1.2); }
+    }
+    if ctx.frame == 630 { ctx.save("made", ctx.globals.made); ctx.save("none", ctx.globals.none); }
+}"#,
+    );
+    let mut shown = axiom_game::particles::SceneParticles::default();
+    let mut systems = BTreeMap::new();
+    let mut most = 0;
+    for _ in 0..640 {
+        run(&mut game, 1);
+        for news in game.game().drain_growth() {
+            match news {
+                Growth::Joined(content, _) => {
+                    let part = content.downcast::<Project>().unwrap();
+                    systems.extend(part.particles.components.clone());
+                }
+                Growth::Left(gone) => systems.retain(|id, _| !gone.contains(id)),
+                _ => {}
+            }
+        }
+        most = most.max(systems.len());
+        shown.sync(&systems).unwrap();
+    }
+    let mut seen = BTreeMap::new();
+    look(&game, &mut seen);
+    assert_eq!((&seen["made"], &seen["none"]), (&json!(200), &json!(0)));
+    // With the 32 the game begins with that is more than may be in it.
+    assert!(most + 32 * 17 > 1024, "{most}");
+
+    // Full: 60 of 17 fit into 1024.
+    let mut game = bench.play(
+        r#"
+fn start(ctx) {
+    ctx.globals.made = []; ctx.globals.none = 0; ctx.globals.masks = 0;
+    for i in 0..70 {
+        let id = ctx.instantiate("Prefabs/Sparks");
+        if id == -1 { ctx.globals.none += 1; } else { ctx.globals.made.push(id); }
+    }
+    for i in 0..12 { if ctx.instantiate("Prefabs/Mask") != -1 { ctx.globals.masks += 1; } }
+    ctx.globals.left = ctx.prefabs_left("Prefabs/Sparks");
+    let one = ctx.create_object("One");
+    for i in 0..4 { one.add_component("Particle System"); one = ctx.create_object("One"); }
+    ctx.globals.fifth = "taken";
+    try { one.add_component("Particle System"); } catch (error) { ctx.globals.fifth = "" + error; }
+    ctx.globals.made[0].destroy();
+}
+fn update(ctx) {
+    if ctx.frame == 8 {
+        for key in ["none", "masks", "left", "fifth", "again"] { ctx.save(key, ctx.globals[key]); }
+    }
+    if ctx.frame == 5 { ctx.globals.again = ctx.instantiate("Prefabs/Sparks") != -1; }
+}"#,
+    );
+    run(&mut game, 10);
+    let mut seen = BTreeMap::new();
+    look(&game, &mut seen);
+    assert_eq!(seen["none"], json!(10), "{seen:?}");
+    assert_eq!((&seen["masks"], &seen["left"]), (&json!(8), &json!(0)));
+    let fifth = seen["fifth"].as_str().unwrap();
+    assert!(
+        fifth.contains("1024 particle systems of at most 1024"),
+        "{fifth}"
+    );
+    assert_eq!(seen["again"], json!(true), "room again");
+    let told = game.game().drain_script_logs();
+    let of = |what: &str| told.iter().filter(|log| log.text.contains(what)).count();
+    assert_eq!(of("Prefabs/Sparks.aprefab does not fit in"), 1, "{told:?}");
+    assert_eq!(of("1020 particle systems of at most 1024"), 1, "{told:?}");
+    assert_eq!(of("8 Sprite Mask of at most 8"), 1, "{told:?}");
+}

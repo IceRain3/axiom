@@ -500,9 +500,6 @@ impl DesktopSettings {
         self.post.validate()?;
         self.environment.validate()?;
         self.shadows.validate()?;
-        if self.particles.len() > crate::particles::MAX_SYSTEMS {
-            return Err(Error("desktop particle system limit exceeded".into()));
-        }
         for settings in self.particles.values() {
             settings.validate()?;
         }

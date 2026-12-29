@@ -19,6 +19,7 @@ pub mod events;
 pub mod growth;
 pub mod jobs;
 pub mod lights;
+pub mod limits;
 pub mod media;
 mod mesh_collider;
 #[cfg(feature = "render")]
@@ -362,6 +363,7 @@ pub struct GameSetup<'a> {
     /// Hidden component nodes and their objects.
     extras: &'a mut BTreeMap<u32, u32>,
     physics: &'a mut Option<physics_runtime::PhysicsRuntime>,
+    census: &'a mut limits::Census,
     media: &'a mut Option<media::MediaRuntime>,
     /// Told on the console once the game runs.
     warnings: &'a mut Vec<String>,
@@ -833,6 +835,11 @@ impl GameSetup<'_> {
 
     /// [`Self::set_avatar_animators`] and the Animation components. Where an
     /// object has both, the Animator has the bones its clip moves.
+    /// The components of objects a game has a limited number of.
+    pub fn set_limited(&mut self, all: BTreeMap<u32, Vec<limits::Limited>>) {
+        *self.census = limits::Census::new(all);
+    }
+
     pub fn set_players_of_clips(
         &mut self,
         components: &BTreeMap<u32, animators::AnimatorSettings>,
@@ -1208,6 +1215,7 @@ impl Game {
         let mut created_bodies = BTreeSet::new();
         let mut extras = BTreeMap::new();
         let mut physics = None;
+        let mut census = limits::Census::default();
         let mut media = None;
         let mut scene_setup = SceneSetup::default();
         let mut warnings = Vec::new();
@@ -1224,6 +1232,7 @@ impl Game {
             render_proxies: &mut render_proxies,
             behaviors: &mut behaviors,
             events: &mut events,
+            census: &mut census,
             event_bounds: &mut event_bounds,
             players: &mut player_runtime,
             ui: &mut ui_components,
@@ -1336,6 +1345,7 @@ impl Game {
             physics,
             self_driven,
             media,
+            census,
             time_scale: 1.0,
             dt: FIXED_DT as f32,
             ..Stage::default()

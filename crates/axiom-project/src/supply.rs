@@ -270,6 +270,7 @@ impl Supplier for Parts {
                 game: None,
                 body: Some(body),
                 content: None,
+                limited: Vec::new(),
                 bare: false,
             });
         }
@@ -294,12 +295,14 @@ impl Supplier for Parts {
             kept.extend(given.clone());
             settings = Some(kept);
         }
-        if slept.is_some() && settings.is_none() {
+        let removed = slept.is_some() && settings.is_none();
+        if removed {
             // Removed while it was off: nothing in the game changes.
             return Ok(Changed {
                 kind: Kind::Shown,
                 game: None,
                 body: None,
+                limited: object.limited().remove(&node).unwrap_or_default(),
                 content: Some(Arc::new(object)),
                 bare: false,
             });
@@ -309,6 +312,13 @@ impl Supplier for Parts {
         }
         drop(asleep);
         object.set_component(node, &name, settings.as_ref(), change.model.is_some())?;
+        let limited = object.limited().remove(&node).unwrap_or_default();
+        if let Err(error) = (change.may_have)(&limited) {
+            // It stays switched off, with its settings.
+            let slept = slept.map(|all| (name, all));
+            self.asleep().entry(node).or_default().extend(slept);
+            return Err(error);
+        }
         let walks = object.physics.character_controllers.contains_key(&node);
         if walks && object.collider(node).is_some() {
             return Err(Error(
@@ -361,6 +371,7 @@ impl Supplier for Parts {
             kind,
             game,
             body: None,
+            limited,
             content: Some(Arc::new(object)),
             bare,
         })

@@ -4,6 +4,7 @@
 //! frame or device callback.
 use crate::Project;
 use axiom_core::{Error, Result};
+use axiom_game::limits::of_the_scene;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
@@ -112,11 +113,8 @@ impl AudioSources {
     }
 
     pub(crate) fn validate(&self, project: &Project) -> Result<()> {
-        if self.components.len() > MAX_AUDIO_SOURCES {
-            return Err(Error(format!(
-                "a scene can have at most {MAX_AUDIO_SOURCES} audio sources"
-            )));
-        }
+        let count = of_the_scene(self.components.keys());
+        axiom_game::limits::check("audio sources", MAX_AUDIO_SOURCES, count)?;
         if self.is_empty() {
             return Ok(());
         }

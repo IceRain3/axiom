@@ -8,6 +8,7 @@ use axiom_animation::model::ModelClip;
 use axiom_assets::cache::SharedFiles;
 use axiom_core::{Error, Result};
 pub use axiom_game::animators::{AnimatorSettings, MAX_ANIMATORS};
+use axiom_game::limits::of_the_scene;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -41,15 +42,11 @@ impl Animators {
     }
 
     pub(crate) fn validate(&self, project: &Project) -> Result<()> {
-        if self.components.len() > MAX_ANIMATORS {
-            return Err(Error(format!(
-                "a scene can have at most {MAX_ANIMATORS} Animators"
-            )));
-        }
-        if self.legacy.len() > MAX_ANIMATORS {
-            return Err(Error(format!(
-                "a scene can have at most {MAX_ANIMATORS} Animations"
-            )));
+        for (title, all) in [
+            ("Animators", &self.components),
+            ("Animations", &self.legacy),
+        ] {
+            axiom_game::limits::check(title, MAX_ANIMATORS, of_the_scene(all.keys()))?;
         }
         let nodes = project.nodes_by_id();
         for (id, settings) in self.components.iter().chain(&self.legacy) {

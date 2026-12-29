@@ -265,11 +265,8 @@ impl PlayerComponents {
 
     /// At most four players and one manager, on known objects.
     pub fn validate(&self, known: impl Fn(u32) -> bool) -> Result<()> {
-        if self.players.len() > MAX_PLAYERS {
-            return Err(Error(format!(
-                "a scene has at most {MAX_PLAYERS} Player Inputs"
-            )));
-        }
+        let count = crate::limits::of_the_scene(self.players.keys());
+        crate::limits::check("Player Inputs", MAX_PLAYERS, count)?;
         if self.managers.len() > 1 {
             return Err(Error("a scene has one Player Input Manager".into()));
         }

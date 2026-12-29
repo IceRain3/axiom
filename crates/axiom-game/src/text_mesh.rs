@@ -117,11 +117,11 @@ impl TextMeshPainter {
     ) {
         let shown: BTreeMap<u32, (&TextMeshSettings, &str, Mat4)> = texts
             .iter()
-            .take(MAX_TEXT_MESHES)
             .filter_map(|(&id, settings)| {
                 let text = live(id).unwrap_or(&settings.text);
                 Some((id, (settings, text, world(id)?)))
             })
+            .take(MAX_TEXT_MESHES)
             .collect();
         self.laid.retain(|id, _| shown.contains_key(id));
         if self.fonts.poll() {

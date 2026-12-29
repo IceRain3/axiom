@@ -8,6 +8,7 @@ use crate::growth::{
     IDS_PER_BUILD,
 };
 use crate::jobs::Job;
+use crate::limits::Over;
 use crate::script_api::{run_owed, Ctx};
 use crate::script_host::{lock, Cell, Host, Timer};
 use crate::script_math::{fail, Outcome};
@@ -352,7 +353,8 @@ impl Host {
             return free;
         }
         let room = crate::growth::MAX_LIVE_OBJECTS.saturating_sub(self.stage.objects.len());
-        free + room / self.stage.pool_objects(&path).max(1)
+        let all = free + room / self.stage.pool_objects(&path).max(1);
+        all.min(self.stage.limited_room(&path))
     }
 
     /// Bring an instance into the game. Returns the id of its root and the
@@ -374,12 +376,31 @@ impl Host {
                 0 => least,
                 _ => self.batch(&path, all),
             };
-            self.build_for_script(wanted, more.min(64))?;
+            let objects = self.stage.pool_objects(&path);
+            let there = self.stage.objects.len();
+            if there + objects > crate::growth::MAX_LIVE_OBJECTS {
+                self.tell_over(
+                    &path,
+                    Over {
+                        title: "objects, prepared ones among them",
+                        limit: crate::growth::MAX_LIVE_OBJECTS,
+                        live: there,
+                        more: objects,
+                    },
+                );
+                return Ok(None);
+            }
+            let room = (crate::growth::MAX_LIVE_OBJECTS - there) / objects.max(1);
+            self.build_for_script(wanted, more.min(64).min(room.max(1)))?;
         } else if free == 0 && all == 0 {
             return fail(format!(
                 "instantiate: {path} was not prepared when the game started; put it into an \
                  asset(\"prefab\") field, write its path in the script, or list it in fn prefabs()"
             ));
+        }
+        if let Some(over) = self.stage.over_limit(&path) {
+            self.tell_over(&path, over);
+            return Ok(None);
         }
         let spawned = self.stage.spawn(&path, place(at, turn), parent);
         let Some(objects) = spawned.or_else(|error| fail(error.0))? else {
@@ -410,6 +431,23 @@ impl Host {
         let root = self.stage.id_of(self.stage.objects[objects[0]].node);
         let calls = self.switched(&objects, &[]);
         Ok(Some((root, calls)))
+    }
+
+    /// Say once of a prefab that it does not fit into the game.
+    fn tell_over(&mut self, path: &str, over: Over) {
+        if !self.stage.warn_exhausted(path) {
+            return;
+        }
+        let Over {
+            title,
+            limit,
+            live,
+            more,
+        } = over;
+        let text = format!(
+            "instantiate: {path} does not fit in, -1 is returned: the game has {live} {title} of at most {limit}, it brings {more} more; destroy some first"
+        );
+        self.log.push_as(LogKind::Warning, None, &text);
     }
 
     /// How many instances to build when there are `all`. A build costs much
@@ -504,6 +542,9 @@ impl Host {
     pub fn told_restored(&mut self, node: u32) {
         self.rest.push(Rest::Restore(node));
         self.stage.retire_copies(node);
+        if let Some(first) = self.stage.first_census.remove(&node) {
+            self.stage.census.set(node, first);
+        }
         for script in &mut self.scripts {
             if script.node == node && script.added {
                 script.destroyed = true;
@@ -635,11 +676,16 @@ impl Host {
                 .and_then(|look| look.model.as_deref()),
             alone: stage.objects[index].parent.is_none()
                 && stage.objects[index].children.is_empty(),
+            may_have: &|all| stage.may_have(node, all),
             place: &place,
         };
         let changed = supplier
             .change(&change)
             .or_else(|error| fail(format!("{name}: {}", error.0)))?;
+        if changed.body.is_none() {
+            let before = self.stage.census.set(node, changed.limited);
+            self.stage.first_census.entry(node).or_insert(before);
+        }
         if let Some(spec) = &changed.body {
             self.stage
                 .put_body(index, spec)
@@ -1157,6 +1203,14 @@ pub(crate) fn finish_builds(engine: &Engine, cell: &Cell) -> Outcome<()> {
         }
         let wanted = Wanted::Scene(path.clone());
         let Some((root, calls)) = host.spawn(&wanted, scene.0.at, None, None)? else {
+            let over = host.stage.over_limit(&path);
+            let why = over.map_or("no room for more objects".into(), |over| {
+                format!(
+                    "the game has {} {} of at most {}, the scene brings {} more",
+                    over.live, over.title, over.limit, over.more
+                )
+            });
+            *scene.standing() = Standing::Failed(why);
             continue;
         };
         *scene.standing() = Standing::Ready(root);

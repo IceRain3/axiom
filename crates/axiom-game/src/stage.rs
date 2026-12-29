@@ -517,6 +517,10 @@ pub(crate) struct Stage {
     /// Meshes scripts gave to objects, and those they collide with.
     /// What objects had of a kind before scripts changed it.
     pub changed: BTreeMap<(u32, crate::growth::Kind), crate::growth::Pieces>,
+    /// Components the game has a limited number of, and what objects had of
+    /// them before scripts changed it.
+    pub census: crate::limits::Census,
+    pub first_census: BTreeMap<u32, Vec<crate::limits::Limited>>,
     /// Objects that got their first components back in a pool.
     pub reverted: Vec<u32>,
     pub runtime_meshes: BTreeMap<u32, crate::dynamic_mesh::MeshRef>,
@@ -1092,11 +1096,11 @@ impl Stage {
     /// Whether the object was destroyed (or waits in a pool).
     pub fn destroyed(&self, index: usize) -> bool {
         !self.alive(index)
-            && (!self.world.is_parked(self.objects[index].entity) || self.pooled(index))
+            && (!self.world.is_parked(self.objects[index].entity) || self.in_stock(index))
     }
 
     /// Whether the object waits in a pool.
-    fn pooled(&self, index: usize) -> bool {
+    pub(crate) fn in_stock(&self, index: usize) -> bool {
         self.stock.waits(index)
     }
 

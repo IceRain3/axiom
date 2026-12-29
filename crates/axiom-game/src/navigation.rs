@@ -331,12 +331,12 @@ impl NavComponents {
     }
 
     pub fn validate(&self, known: impl Fn(u32) -> bool) -> Result<()> {
-        if self.agents.len() > MAX_NAV_COMPONENTS
-            || self.obstacles.len() > MAX_NAV_COMPONENTS
-            || self.links.len() > MAX_NAV_COMPONENTS
-        {
-            return Err(Error("too many navigation components".into()));
-        }
+        let count =
+            |title: &str, count: usize| crate::limits::check(title, MAX_NAV_COMPONENTS, count);
+        use crate::limits::of_the_scene;
+        count("NavMesh Agents", of_the_scene(self.agents.keys()))?;
+        count("NavMesh Obstacles", of_the_scene(self.obstacles.keys()))?;
+        count("Off Mesh Links", of_the_scene(self.links.keys()))?;
         if self.objects().into_iter().any(|id| !known(id)) {
             return Err(Error("navigation component on an unknown object".into()));
         }

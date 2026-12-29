@@ -6,6 +6,7 @@
 //! settings, valid without the audio feature.
 use crate::Project;
 use axiom_core::{Error, Result};
+use axiom_game::limits::of_the_scene;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -280,11 +281,12 @@ impl AudioEffects {
     }
 
     pub(crate) fn validate(&self, project: &Project) -> Result<()> {
-        if self.components.len() > MAX_AUDIO_EFFECT_OBJECTS {
-            return Err(Error(format!(
-                "a scene can have at most {MAX_AUDIO_EFFECT_OBJECTS} objects with audio components"
-            )));
-        }
+        let count = of_the_scene(self.components.keys());
+        axiom_game::limits::check(
+            "objects with audio effects",
+            MAX_AUDIO_EFFECT_OBJECTS,
+            count,
+        )?;
         if self
             .components
             .values()

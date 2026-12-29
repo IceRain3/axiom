@@ -982,7 +982,7 @@ impl PhysicsComponents {
         let mut count = 0;
         for kind in PhysicsKind::ALL {
             each_map!(self, kind, map => {
-                count += map.len();
+                count += crate::limits::of_the_scene(map.keys());
                 for (id, settings) in map {
                     if !known(*id) {
                         return Err(Error(format!("{} on unknown object {id}", kind.title())));
@@ -991,11 +991,7 @@ impl PhysicsComponents {
                 }
             });
         }
-        if count > MAX_COMPONENTS {
-            return Err(Error(format!(
-                "at most {MAX_COMPONENTS} physics components"
-            )));
-        }
+        crate::limits::check("joints and other physics components", MAX_COMPONENTS, count)?;
         for (kind, id, joint) in self.joints() {
             if let Some(other) = joint.connected_body {
                 if other == id || !known(other) {

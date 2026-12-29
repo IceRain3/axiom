@@ -1385,7 +1385,8 @@ impl EffectKind {
         Self::ALL.into_iter().find(|kind| kind.name() == name)
     }
 
-    fn limit(self) -> usize {
+    /// Most of them in a scene.
+    pub fn limit(self) -> usize {
         match self {
             EffectKind::Halo => MAX_HALOS,
             EffectKind::LensFlare => MAX_LENS_FLARES,
@@ -2693,42 +2694,46 @@ impl EffectComponents {
         ids
     }
 
+    /// Those of the scene, without prepared copies.
     fn count(&self, kind: EffectKind) -> usize {
+        use crate::limits::of_the_scene;
         match kind {
-            EffectKind::Halo => self.halos.len(),
-            EffectKind::LensFlare => self.lens_flares.len(),
-            EffectKind::Line => self.lines.len(),
-            EffectKind::Trail => self.trails.len(),
-            EffectKind::Projector => self.projectors.len(),
-            EffectKind::VisualEffect => self.visual_effects.len(),
-            EffectKind::Billboard => self.billboards.len(),
-            EffectKind::SpriteShape => self.sprite_shapes.len(),
-            EffectKind::SpriteMask => self.sprite_masks.len(),
-            EffectKind::ForceField => self.force_fields.len(),
-            EffectKind::WindZone => self.wind_zones.len(),
-            EffectKind::Grid => self.grids.len(),
-            EffectKind::Volume => self.volumes.len(),
-            EffectKind::Terrain => self.terrains.len(),
-            EffectKind::Tilemap => self.tilemaps.len(),
-            EffectKind::TilemapRenderer => self.tilemap_renderers.len(),
-            EffectKind::Video => self.video_players.len(),
-            EffectKind::Director => self.directors.len(),
-            EffectKind::UiDocument => self.ui_documents.len(),
-            EffectKind::FlareLayer => self.flare_layers.len(),
-            EffectKind::LodGroup => self.lod_groups.len(),
-            EffectKind::LightAnchor => self.light_anchors.len(),
-            EffectKind::LightProbeGroup => self.light_probe_groups.len(),
-            EffectKind::LightProbeProxyVolume => self.light_probe_proxy_volumes.len(),
-            EffectKind::OcclusionArea => self.occlusion_areas.len(),
-            EffectKind::OcclusionPortal => self.occlusion_portals.len(),
-            EffectKind::ReflectionProbe => self.reflection_probes.len(),
-            EffectKind::Skybox => self.skyboxes.len(),
-            EffectKind::SortingGroup => self.sorting_groups.len(),
-            EffectKind::SpriteRenderer => self.sprite_renderers.len(),
-            EffectKind::StreamingController => self.streaming_controllers.len(),
-            EffectKind::DecalProjector => self.decal_projectors.len(),
-            EffectKind::CanvasRenderer => self.canvas_renderers.len(),
-            EffectKind::TextMesh => self.text_meshes.len(),
+            EffectKind::Halo => of_the_scene(self.halos.keys()),
+            EffectKind::LensFlare => of_the_scene(self.lens_flares.keys()),
+            EffectKind::Line => of_the_scene(self.lines.keys()),
+            EffectKind::Trail => of_the_scene(self.trails.keys()),
+            EffectKind::Projector => of_the_scene(self.projectors.keys()),
+            EffectKind::VisualEffect => of_the_scene(self.visual_effects.keys()),
+            EffectKind::Billboard => of_the_scene(self.billboards.keys()),
+            EffectKind::SpriteShape => of_the_scene(self.sprite_shapes.keys()),
+            EffectKind::SpriteMask => of_the_scene(self.sprite_masks.keys()),
+            EffectKind::ForceField => of_the_scene(self.force_fields.keys()),
+            EffectKind::WindZone => of_the_scene(self.wind_zones.keys()),
+            EffectKind::Grid => of_the_scene(self.grids.keys()),
+            EffectKind::Volume => of_the_scene(self.volumes.keys()),
+            EffectKind::Terrain => of_the_scene(self.terrains.keys()),
+            EffectKind::Tilemap => of_the_scene(self.tilemaps.keys()),
+            EffectKind::TilemapRenderer => of_the_scene(self.tilemap_renderers.keys()),
+            EffectKind::Video => of_the_scene(self.video_players.keys()),
+            EffectKind::Director => of_the_scene(self.directors.keys()),
+            EffectKind::UiDocument => of_the_scene(self.ui_documents.keys()),
+            EffectKind::FlareLayer => of_the_scene(self.flare_layers.keys()),
+            EffectKind::LodGroup => of_the_scene(self.lod_groups.keys()),
+            EffectKind::LightAnchor => of_the_scene(self.light_anchors.keys()),
+            EffectKind::LightProbeGroup => of_the_scene(self.light_probe_groups.keys()),
+            EffectKind::LightProbeProxyVolume => {
+                of_the_scene(self.light_probe_proxy_volumes.keys())
+            }
+            EffectKind::OcclusionArea => of_the_scene(self.occlusion_areas.keys()),
+            EffectKind::OcclusionPortal => of_the_scene(self.occlusion_portals.keys()),
+            EffectKind::ReflectionProbe => of_the_scene(self.reflection_probes.keys()),
+            EffectKind::Skybox => of_the_scene(self.skyboxes.keys()),
+            EffectKind::SortingGroup => of_the_scene(self.sorting_groups.keys()),
+            EffectKind::SpriteRenderer => of_the_scene(self.sprite_renderers.keys()),
+            EffectKind::StreamingController => of_the_scene(self.streaming_controllers.keys()),
+            EffectKind::DecalProjector => of_the_scene(self.decal_projectors.keys()),
+            EffectKind::CanvasRenderer => of_the_scene(self.canvas_renderers.keys()),
+            EffectKind::TextMesh => of_the_scene(self.text_meshes.keys()),
         }
     }
 
@@ -3304,13 +3309,8 @@ impl EffectComponents {
 
     pub fn validate(&self, known: impl Fn(u32) -> bool) -> Result<()> {
         for kind in EffectKind::ALL {
-            if self.count(kind) > kind.limit() {
-                return Err(Error(format!(
-                    "a scene can have at most {} {} components",
-                    kind.limit(),
-                    kind.title()
-                )));
-            }
+            let title = format!("{} components", kind.title());
+            crate::limits::check(&title, kind.limit(), self.count(kind))?;
         }
         if self.objects().into_iter().any(|id| !known(id)) {
             return Err(Error("effect component on an unknown object".into()));
@@ -4247,7 +4247,11 @@ impl SceneEffects {
             .iter()
             .filter(|(id, _)| components.tilemaps.contains_key(id));
         let sprites = components.sprite_renderers.iter();
-        let texts = components.text_meshes.iter().take(MAX_TEXT_MESHES);
+        let texts = components
+            .text_meshes
+            .iter()
+            .filter(|(id, _)| self.seen(**id))
+            .take(MAX_TEXT_MESHES);
         let mut items: Vec<_> = billboards
             .map(|&id| (0, Flat::Billboard, id))
             .chain(shapes.map(|&id| (0, Flat::Shape, id)))

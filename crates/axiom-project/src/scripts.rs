@@ -234,10 +234,11 @@ impl Project {
     }
 
     pub(crate) fn validate_script_bindings(&self) -> Result<()> {
-        let total: usize = self.scripts.values().map(Vec::len).sum();
-        if total > MAX_SCRIPTS {
-            return Err(Error("too many script components".into()));
-        }
+        let of_scene = |(id, list): (&u32, &Vec<ScriptComponent>)| {
+            axiom_game::limits::of_the_scene([id]) * list.len()
+        };
+        let total: usize = self.scripts.iter().map(of_scene).sum();
+        axiom_game::limits::check("scripts", MAX_SCRIPTS, total)?;
         for (&id, list) in &self.scripts {
             if list.is_empty() || list.len() > MAX_SCRIPTS_PER_OBJECT {
                 return Err(Error(format!(

@@ -380,11 +380,8 @@ impl SceneParticles {
 
     /// Add new systems, restart changed ones and drop removed ones.
     pub fn sync(&mut self, components: &BTreeMap<u32, ParticleSettings>) -> Result<()> {
-        if components.len() > MAX_SYSTEMS {
-            return Err(Error(format!(
-                "a scene can have at most {MAX_SYSTEMS} particle systems"
-            )));
-        }
+        let count = crate::limits::of_the_scene(components.keys());
+        crate::limits::check("particle systems", MAX_SYSTEMS, count)?;
         self.systems.retain(|id, _| components.contains_key(id));
         for (&id, settings) in components {
             if self

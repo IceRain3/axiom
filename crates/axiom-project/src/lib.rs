@@ -17,6 +17,7 @@ mod extras;
 mod glued;
 mod lighting;
 mod lights;
+mod limited;
 mod materials;
 mod navigation;
 mod parenting;
@@ -687,6 +688,7 @@ impl Project {
             if !self.animators.is_empty() {
                 setup.set_players_of_clips(&animators, &self.animators.legacy, &clips, &avatars)?;
             }
+            setup.set_limited(self.limited());
             setup.set_extras(self.extra_owners())?;
             setup.set_pools(self.pools.clone())?;
             setup.set_objects(self.inactive.clone(), self.tags.clone())?;

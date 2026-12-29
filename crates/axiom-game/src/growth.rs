@@ -63,6 +63,8 @@ pub struct Change<'a> {
     pub model: Option<&'a str>,
     /// The object has neither a parent nor children.
     pub alone: bool,
+    /// Whether the object may have these components of limited kinds.
+    pub may_have: &'a dyn Fn(&[crate::limits::Limited]) -> Result<()>,
     /// Parent and place in the world of an object now.
     pub place: &'a dyn Fn(u32) -> Option<(Option<u32>, Mat4)>,
 }
@@ -77,6 +79,8 @@ pub struct Changed {
     /// hosts ask for the content themselves.
     pub body: Option<crate::BodySpec>,
     pub content: Option<Content>,
+    /// The components of limited kinds the object has then.
+    pub limited: Vec<crate::limits::Limited>,
     /// It is a Mesh Collider without a mesh.
     pub bare: bool,
 }
@@ -652,6 +656,7 @@ impl Stage {
             return Err(Error("the new objects have ids of others".into()));
         }
         self.release();
+        self.census.join(std::mem::take(&mut other.census));
         let by = self.world.next_place();
         let parked = other.world.unpark_all()?;
         axiom_physics::renumber(&mut other.world, |entity| entity + by);
@@ -887,6 +892,10 @@ impl Stage {
         let mut keep = |at: usize| moved[at].is_some();
         let nodes: BTreeSet<u32> = gone.iter().map(|&at| self.objects[at].node).collect();
         let entities: HashSet<u32> = gone.iter().map(|&at| self.objects[at].entity).collect();
+        for &node in &nodes {
+            self.census.set(node, Vec::new());
+            self.first_census.remove(&node);
+        }
         fn only<T>(list: &mut Vec<T>, keep: &mut dyn FnMut(usize) -> bool) {
             let mut at = 0;
             list.retain(|_| {

@@ -46,6 +46,7 @@ Names work as in Unity, but this is not C#: a finished Unity script has to be re
 
 - Games are built for Windows, Linux and macOS. There are no phones and no browser.
 - Up to 100,000 objects in a scene, prepared prefab instances included. Each may have a collider and a material; only memory limits the number of different models and materials. A scene file takes up to 64 MiB. When little room is left, the editor writes a warning to the **Console** on saving.
+- At once a game has up to 1024 particle systems, 1024 joints and other physics components, 1024 NavMesh Agents, 1024 audio sources, 512 Animators, 512 lines and trails each, 8192 scripts, 32 projectors, 8 sprite masks. Prepared copies of prefabs do not count. What is over the limit is not made while the game runs: `instantiate` returns `-1`, `add_component` gives an error.
 - Objects take time even when they do not move: 50,000 about 9 ms a tick, 100,000 about 18 ms, which is more than a frame. Moving one object in the editor takes about 0.3 s with 100,000. Build a forest or a city of large meshes, or cut it into scenes.
 - A component or a material is added to at most 500 selected objects at once. Moving, turning, duplicating and deleting have no such limit.
 - Objects created while the game runs do not show in the editor's Hierarchy.

@@ -1335,10 +1335,9 @@ impl SceneAnimators {
         clips: &BTreeMap<String, Arc<ModelClip>>,
         avatars: &BTreeMap<String, Arc<Avatar>>,
     ) -> Result<Self> {
-        if components.len() > MAX_ANIMATORS || animations.len() > MAX_ANIMATORS {
-            return Err(Error(format!(
-                "a scene can have at most {MAX_ANIMATORS} Animators"
-            )));
+        for (title, all) in [("Animators", components), ("Animations", animations)] {
+            let count = crate::limits::of_the_scene(all.keys());
+            crate::limits::check(title, MAX_ANIMATORS, count)?;
         }
         let mut children: BTreeMap<u32, Vec<usize>> = BTreeMap::new();
         let mut index = BTreeMap::new();

@@ -3,6 +3,7 @@
 //! `axiom_game::particles` and run in hosts, never through JSON per frame.
 use crate::Project;
 use axiom_core::{Error, Result};
+use axiom_game::limits::of_the_scene;
 pub use axiom_game::particles::{ParticleSettings, ParticleShape, MAX_PARTICLES, MAX_SYSTEMS};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -19,11 +20,8 @@ impl Particles {
     }
 
     pub(crate) fn validate(&self, project: &Project) -> Result<()> {
-        if self.components.len() > MAX_SYSTEMS {
-            return Err(Error(format!(
-                "a scene can have at most {MAX_SYSTEMS} particle systems"
-            )));
-        }
+        let count = of_the_scene(self.components.keys());
+        axiom_game::limits::check("particle systems", MAX_SYSTEMS, count)?;
         if self.is_empty() {
             return Ok(());
         }
