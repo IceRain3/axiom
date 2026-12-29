@@ -308,6 +308,12 @@ fn video_key(node: u32) -> String {
     format!("#video/{node}")
 }
 
+/// Whether a key with these held types its letter: Control and Command make
+/// it an order, Alt Gr, which is Control and Alt together, does not.
+fn types_text(held: winit::keyboard::ModifiersState) -> bool {
+    !held.super_key() && (!held.control_key() || held.alt_key())
+}
+
 /// Map physical desktop buttons onto the host's normalized input slots.
 /// Different physical buttons use different slots; ActionMap combines slots.
 #[derive(Clone)]
@@ -2793,6 +2799,11 @@ impl DesktopGame {
             Some(KeyCode::KeyA) if command && !held.alt_key() => TextEdit::SelectAll,
             Some(KeyCode::KeyC) if command && !held.alt_key() => TextEdit::Copy,
             Some(KeyCode::KeyX) if command && !held.alt_key() => TextEdit::Cut,
+            Some(KeyCode::KeyZ) if command && !held.alt_key() => match select {
+                true => TextEdit::Redo,
+                false => TextEdit::Undo,
+            },
+            Some(KeyCode::KeyY) if command && !held.alt_key() => TextEdit::Redo,
             Some(KeyCode::KeyV) if command && !held.alt_key() => {
                 let text = self
                     .clipboard()
@@ -2809,7 +2820,8 @@ impl DesktopGame {
             Some(KeyCode::Delete) => TextEdit::Delete,
             Some(KeyCode::Enter | KeyCode::NumpadEnter) => TextEdit::Submit,
             _ => match event.text.as_deref() {
-                Some(text) if !text.chars().all(char::is_control) => {
+                // With Control or Command a letter is no text.
+                Some(text) if types_text(held) && !text.chars().all(char::is_control) => {
                     TextEdit::Insert(text.to_owned())
                 }
                 _ => return,
@@ -3503,6 +3515,20 @@ mod tests {
         assert_eq!(slots.looks.len(), 1);
         slots.renew(&BTreeMap::new(), &[], &Default::default());
         assert!(slots.given.is_empty() && slots.instances.is_empty());
+    }
+
+    #[test]
+    fn letters_with_control_are_no_text() {
+        use winit::keyboard::ModifiersState as Held;
+        let texts = [
+            Held::empty(),
+            Held::SHIFT,
+            Held::ALT,
+            Held::CONTROL | Held::ALT,
+        ];
+        assert!(texts.into_iter().all(types_text));
+        let orders = [Held::CONTROL, Held::CONTROL | Held::SHIFT, Held::SUPER];
+        assert!(!orders.into_iter().any(types_text));
     }
 
     /// R and Space restart and pause only games run without a build.

@@ -96,14 +96,16 @@ impl Region {
 
 struct Batch {
     paint: Paint,
+    mask: Option<u32>,
     clip: [u32; 4],
     region: Region,
     vertices: Vec<ScreenVertex>,
 }
 
 impl Batch {
-    fn takes(&self, paint: Paint, clip: [u32; 4]) -> bool {
+    fn takes(&self, paint: Paint, mask: Option<u32>, clip: [u32; 4]) -> bool {
         self.clip == clip
+            && self.mask == mask
             && (self.paint == paint
                 || matches!(
                     (self.paint, paint),
@@ -167,7 +169,12 @@ impl Batches {
     /// height in pixels). It is over everything that was put in before.
     /// Returns where its vertices are, and the rectangle it may fill without
     /// getting into the way of others.
-    pub fn add(&mut self, paint: Paint, clip: [f32; 4], vertices: &[ScreenVertex]) -> Placed {
+    pub fn add(
+        &mut self,
+        (paint, mask): (Paint, Option<u32>),
+        clip: [f32; 4],
+        vertices: &[ScreenVertex],
+    ) -> Placed {
         let Some(bounds) = seen(vertices, clip) else {
             return Placed::default();
         };
@@ -175,7 +182,7 @@ impl Batches {
         self.count += vertices.len();
         let mut place = None;
         for (at, batch) in self.batches.iter_mut().enumerate().rev().take(BACK) {
-            if batch.takes(paint, edge) {
+            if batch.takes(paint, mask, edge) {
                 place = Some(at);
                 break;
             }
@@ -189,6 +196,7 @@ impl Batches {
             None => {
                 self.batches.push(Batch {
                     paint,
+                    mask,
                     clip: edge,
                     region: Region::default(),
                     vertices: Vec::new(),
@@ -221,6 +229,7 @@ impl Batches {
                     Paint::Letters(slot) => letters(slot),
                     Paint::Picture(handle) => Some(handle),
                 },
+                mask: batch.mask,
                 clip: Some(batch.clip),
                 vertices: batch.vertices,
             };
@@ -241,8 +250,9 @@ mod tests {
             position,
             uv: [0.0; 2],
             color: [1.0; 4],
+            mask: [0.5; 2],
         });
-        to.add(paint, clip, &corners);
+        to.add((paint, None), clip, &corners);
     }
 
     fn sizes(batches: Batches) -> Vec<(Option<u32>, usize)> {

@@ -2,7 +2,7 @@
 //! post-processing, before any host overlay.
 use super::building::{Building, Module, Recipe};
 use super::effects::EffectRenderer;
-use crate::effects::{ScreenBatch, ScreenLayer, ScreenVertex};
+use crate::effects::{ScreenBatch, ScreenLayer, ScreenRun, ScreenVertex};
 use std::sync::Arc;
 
 pub(super) struct ScreenRenderer {
@@ -173,7 +173,7 @@ impl ScreenRenderer {
         }
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Axiom screen pipeline layout"),
-            bind_group_layouts: &[&self.layout, textures],
+            bind_group_layouts: &[&self.layout, textures, textures],
             push_constant_ranges: &[],
         });
         let pipeline = Building::begun(Recipe {
@@ -189,7 +189,7 @@ impl ScreenRenderer {
             buffers: vec![(
                 std::mem::size_of::<ScreenVertex>() as u64,
                 wgpu::VertexStepMode::Vertex,
-                wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4].to_vec(),
+                wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 3 => Float32x2].to_vec(),
             )],
             cull: None,
             depth: None,
@@ -259,10 +259,7 @@ impl ScreenRenderer {
             queue.write_buffer(buffer, 0, bytes);
             work.bytes += bytes.len();
         }
-        let loose = batches.iter().map(|batch| {
-            let count = batch.vertices.len() as u32;
-            (batch.texture, batch.clip, count)
-        });
+        let loose = batches.iter().map(ScreenRun::from);
         let loose: Vec<_> = loose.collect();
         let kept = (self.kept.iter()).map(|kept| (kept.buffer.clone(), &kept.layer.base.runs[..]));
         let mut all: Vec<_> = kept.collect();
@@ -295,7 +292,13 @@ impl ScreenRenderer {
         for (buffer, runs) in &all {
             pass.set_vertex_buffer(0, buffer.slice(..));
             let mut first = 0u32;
-            for &(texture, clip, count) in runs {
+            for &run in runs {
+                let ScreenRun {
+                    texture,
+                    mask,
+                    clip,
+                    count,
+                } = run;
                 let clip = clip.unwrap_or([0, 0, width, height]);
                 let left = clip[0].min(width);
                 let top = clip[1].min(height);
@@ -304,6 +307,7 @@ impl ScreenRenderer {
                 if count > 0 && right > left && bottom > top {
                     pass.set_scissor_rect(x + left, y + top, right - left, bottom - top);
                     pass.set_bind_group(1, textures.texture_bind(texture), &[]);
+                    pass.set_bind_group(2, textures.texture_bind(mask), &[]);
                     pass.draw(first..first + count, 0..1);
                     work.draws += 1;
                 }

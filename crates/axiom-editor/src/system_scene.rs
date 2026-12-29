@@ -805,6 +805,9 @@ fn text_edit(event: &egui::Event) -> Option<axiom_game::ui_edit::TextEdit> {
             let select = modifiers.shift;
             match key {
                 egui::Key::A if modifiers.command => TextEdit::SelectAll,
+                egui::Key::Z if modifiers.command && select => TextEdit::Redo,
+                egui::Key::Z if modifiers.command => TextEdit::Undo,
+                egui::Key::Y if modifiers.command => TextEdit::Redo,
                 egui::Key::ArrowLeft => TextEdit::Left { word, select },
                 egui::Key::ArrowRight => TextEdit::Right { word, select },
                 egui::Key::ArrowUp => TextEdit::Up { select },

@@ -75,6 +75,17 @@ pub enum FillMethod {
     Radial360,
 }
 
+/// Where a round filling begins.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FillOrigin {
+    #[default]
+    Top,
+    Right,
+    Bottom,
+    Left,
+}
+
 /// Unity's Image: a sprite (or a plain colour) in its rectangle.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -90,6 +101,8 @@ pub struct ImageSettings {
     pub fill_method: FillMethod,
     /// Fill from the end (right, top or counter-clockwise).
     pub fill_reverse: bool,
+    /// Of a round one.
+    pub fill_origin: FillOrigin,
     pub fill_amount: f32,
     pub preserve_aspect: bool,
 }
@@ -105,6 +118,7 @@ impl Default for ImageSettings {
             pixels_per_unit: 100.0,
             fill_method: FillMethod::Horizontal,
             fill_reverse: false,
+            fill_origin: FillOrigin::Top,
             fill_amount: 1.0,
             preserve_aspect: false,
         }

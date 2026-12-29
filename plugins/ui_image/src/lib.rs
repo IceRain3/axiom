@@ -17,7 +17,7 @@ const RESTART_ON: &[&str] = &[];
 /// The engine's defaults (tests and presets).
 #[allow(dead_code)]
 fn defaults() -> Value {
-    json!({"sprite": "", "color": [1.0, 1.0, 1.0, 1.0], "raycast_target": true, "image_type": "simple", "border": [0.0, 0.0, 0.0, 0.0], "pixels_per_unit": 100.0, "fill_method": "horizontal", "fill_reverse": false, "fill_amount": 1.0, "preserve_aspect": false})
+    json!({"sprite": "", "color": [1.0, 1.0, 1.0, 1.0], "raycast_target": true, "image_type": "simple", "border": [0.0, 0.0, 0.0, 0.0], "pixels_per_unit": 100.0, "fill_method": "horizontal", "fill_reverse": false, "fill_origin": "top", "fill_amount": 1.0, "preserve_aspect": false})
 }
 
 const FIELDS: &[Field] = &[
@@ -38,6 +38,9 @@ const FIELDS: &[Field] = &[
     choice("fill_method", "Заливка", METHODS).when(|settings| settings["image_type"] == "filled"),
     slider("fill_amount", "Доля", 0.0, 1.0).when(|settings| settings["image_type"] == "filled"),
     toggle("fill_reverse", "Обратно").when(|settings| settings["image_type"] == "filled"),
+    choice("fill_origin", "Начало", ORIGINS).when(|settings| {
+        settings["image_type"] == "filled" && settings["fill_method"] == "radial360"
+    }),
 ];
 
 const HINT: &str = "Рисует картинку (или просто цвет без неё) в прямоугольнике объекта; цвет умножается на картинку. Типы: «Простой» — растянуть (Пропорции — вписать без искажения); «9 частей» — края шириной Рамка (пиксели картинки: Л, П, В, Н) не тянутся; «Плитка» — повторять, Пикселей на единицу — пикселей картинки на 100 единиц холста; «Заливка» — видна Доля: по горизонтали, вертикали или по кругу (часовая стрелка от 12). Ловит лучи — нажатия попадают в объект (нужен компонент «Лучи по видимым объектам» на холсте). На объекте одна графика: «Картинка», «Простая картинка» или «Текст».";
@@ -46,6 +49,12 @@ const TYPES: &[(&str, &str)] = &[
     ("sliced", "9 частей"),
     ("tiled", "Плитка"),
     ("filled", "Заливка"),
+];
+const ORIGINS: &[(&str, &str)] = &[
+    ("top", "Сверху"),
+    ("right", "Справа"),
+    ("bottom", "Снизу"),
+    ("left", "Слева"),
 ];
 const METHODS: &[(&str, &str)] = &[
     ("horizontal", "По горизонтали"),

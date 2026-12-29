@@ -680,4 +680,43 @@ mod tests {
         steps(&mut game, 1);
         assert_eq!(text(&game, 1, "text"), "[two]");
     }
+
+    /// Changes of a field are taken back one after another, a word that was
+    /// typed at once, and come again until something else is typed.
+    #[test]
+    fn typing_is_taken_back() {
+        use crate::ui_widgets::WidgetRuntime;
+        let ui = components();
+        let mut widgets = WidgetRuntime::new(&ui);
+        widgets.focus(&ui, 8);
+        let mut go = |edits: &[TextEdit]| {
+            for edit in edits {
+                widgets.edit(&ui, edit);
+            }
+            let caret = widgets.caret().unwrap().1;
+            (widgets.inputs[&8].clone(), caret.at)
+        };
+        let letter = |text: &str| TextEdit::Insert(text.into());
+        let end = TextEdit::End { select: false };
+        let (undo, redo) = (TextEdit::Undo, TextEdit::Redo);
+        go(&[end, letter("a"), letter("b"), letter(" "), letter("c")]);
+        let (text, _) = go(&[TextEdit::Backspace, TextEdit::Backspace]);
+        assert_eq!(text, "one twoab");
+        assert_eq!(go(std::slice::from_ref(&undo)).0, "one twoab ");
+        assert_eq!(go(std::slice::from_ref(&undo)).0, "one twoab c");
+        assert_eq!(go(&[undo.clone(), undo.clone()]).0, "one twoab");
+        assert_eq!(go(std::slice::from_ref(&undo)), ("one two".into(), 7));
+        assert_eq!(go(&[undo.clone(), undo.clone()]).0, "one two", "no more");
+        assert_eq!(go(&[redo.clone(), redo.clone()]).0, "one twoab ");
+        // Something new: what was taken back is gone.
+        assert_eq!(go(&[letter("x"), redo.clone()]).0, "one twoab x");
+        assert_eq!(go(&[TextEdit::SelectAll, letter("y")]).0, "y");
+        let (text, at) = go(&[undo]);
+        assert_eq!((text.as_str(), at), ("one twoab x", 11));
+        // Another time it is typed into it begins anew.
+        widgets.end_edit(&ui);
+        widgets.focus(&ui, 8);
+        widgets.edit(&ui, &redo);
+        assert_eq!(widgets.inputs[&8], "one twoab x");
+    }
 }

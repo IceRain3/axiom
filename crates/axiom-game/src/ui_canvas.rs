@@ -17,7 +17,7 @@ use axiom_core::{Error, Result};
 use axiom_render::effects::{EffectBlend, EffectVertex, ScreenLayer, ScreenVertex, SpriteBatch};
 use axiom_render::gpu3d::{Renderer3d, TextureTaker};
 use axiom_runtime::IdMap;
-use glam::{Mat4, Vec2, Vec3};
+use glam::{Affine2, Mat4, Vec2, Vec3};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -183,6 +183,7 @@ impl Painter {
             position: [points[i].x, points[i].y],
             uv: if paint == Paint::Plain { WHITE } else { uv[i] },
             color,
+            mask: [0.5; 2],
         }));
     }
 
@@ -193,23 +194,43 @@ impl Painter {
         };
         self.pieces.push(Piece {
             paint,
+            mask: None,
             clip,
             vertices: std::mem::take(&mut self.vertices),
             placed: Placed::default(),
         });
     }
 
-    /// Everything of one element, finished.
-    fn take_pieces(&mut self) -> Vec<Piece> {
+    /// Everything of one element, finished, seen through the mask above it.
+    fn take_pieces(&mut self, mask: Option<Mask>) -> Vec<Piece> {
         self.flush();
-        std::mem::take(&mut self.pieces)
+        let mut pieces = std::mem::take(&mut self.pieces);
+        if let Some(mask) = mask {
+            for piece in &mut pieces {
+                piece.mask = Some(mask.texture);
+                for vertex in &mut piece.vertices {
+                    let at = mask.place.transform_point2(Vec2::from(vertex.position));
+                    vertex.mask = at.to_array();
+                }
+            }
+        }
+        pieces
     }
+}
+
+/// The picture of a Mask: what is under it is seen only where it is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Mask {
+    texture: u32,
+    /// From the screen to the picture.
+    place: Affine2,
 }
 
 /// Triangles of an element that are drawn with one thing.
 #[derive(Debug)]
 struct Piece {
     paint: Paint,
+    mask: Option<u32>,
     clip: [f32; 4],
     vertices: Vec<ScreenVertex>,
     placed: Placed,
@@ -219,6 +240,7 @@ struct Piece {
 struct Drawn {
     rect: UiRect,
     clip: [f32; 4],
+    mask: Option<Mask>,
     tint: [f32; 4],
     scale: f32,
     pieces: Vec<Piece>,
@@ -595,6 +617,7 @@ impl CanvasPainter {
         let mut spare = std::mem::take(&mut kept.spare);
         let said = scene.widgets.said(scene.components);
         let mut clips = BTreeMap::new();
+        let mut masks = BTreeMap::new();
         let mut changes = Vec::new();
         for node in nodes {
             // What is not in the layout is not seen.
@@ -608,12 +631,14 @@ impl CanvasPainter {
             let frame = screen_frame(scene.layout, rect, canvas);
             let place = (&frame, Some(clip), canvas, false);
             self.paint_rect(renderer, scene, &said, &mut painter, rect, place);
-            let mut pieces = painter.take_pieces();
+            let mask = self.mask_of(renderer, scene, rect.parent, &mut masks);
+            let mut pieces = painter.take_pieces(mask);
             let (Some(drawn), false) = (self.drawn.get_mut(&node), painter.full) else {
                 return Ok(false);
             };
             let alike = |(old, new): (&Piece, &Piece)| {
                 old.paint == new.paint
+                    && old.mask == new.mask
                     && old.clip == new.clip
                     && old.vertices.len() == new.vertices.len()
             };
@@ -663,6 +688,7 @@ impl CanvasPainter {
             drawn.pieces = pieces;
             drawn.tint = painter.tints.get(&node).copied().unwrap_or([1.0; 4]);
             (drawn.rect, drawn.clip, drawn.scale) = (*rect, clip, canvas);
+            drawn.mask = mask;
         }
         self.fonts.upload(renderer)?;
         let Some(kept) = &mut self.kept else {
@@ -767,6 +793,7 @@ impl CanvasPainter {
         let layout = scene.layout;
         let said = scene.widgets.said(scene.components);
         let mut clips = BTreeMap::new();
+        let mut masks = BTreeMap::new();
         let mut canvases: Vec<_> = layout.canvases.iter().collect();
         canvases.sort_by_key(|canvas| (canvas.settings.sort_order, canvas.node));
         for canvas in canvases {
@@ -804,10 +831,12 @@ impl CanvasPainter {
             for rect in rects {
                 if !world {
                     let clip = clip_in(scene, rect.parent, &mut clips);
+                    let mask = self.mask_of(renderer, scene, rect.parent, &mut masks);
                     let tint = painter.tints.get(&rect.node).copied().unwrap_or([1.0; 4]);
                     let known = self.drawn.get(&rect.node).is_some_and(|drawn| {
                         drawn.rect == *rect
                             && drawn.clip == clip
+                            && drawn.mask == mask
                             && drawn.tint == tint
                             && drawn.scale == canvas.scale
                     });
@@ -818,16 +847,18 @@ impl CanvasPainter {
                         let drawn = Drawn {
                             rect: *rect,
                             clip,
+                            mask,
                             tint,
                             scale: canvas.scale,
-                            pieces: painter.take_pieces(),
+                            pieces: painter.take_pieces(mask),
                         };
                         self.drawn.insert(rect.node, drawn);
                     }
                     if let Some(drawn) = self.drawn.get_mut(&rect.node) {
                         for piece in &mut drawn.pieces {
                             let batches = &mut painter.batches;
-                            piece.placed = batches.add(piece.paint, piece.clip, &piece.vertices);
+                            let own = (piece.paint, piece.mask);
+                            piece.placed = batches.add(own, piece.clip, &piece.vertices);
                         }
                     }
                     continue;
@@ -847,10 +878,9 @@ impl CanvasPainter {
         // An open dropdown's list over everything.
         if let Some(node) = scene.widgets.open_dropdown {
             self.paint_dropdown(scene, painter, node);
-            for piece in painter.take_pieces() {
-                painter
-                    .batches
-                    .add(piece.paint, piece.clip, &piece.vertices);
+            for piece in painter.take_pieces(None) {
+                let own = (piece.paint, piece.mask);
+                painter.batches.add(own, piece.clip, &piece.vertices);
             }
         }
     }
@@ -989,6 +1019,62 @@ impl CanvasPainter {
         }
     }
 
+    /// The picture of the nearest Mask above, as it lies on the screen; one
+    /// without a picture cuts by its rectangle alone ([`clip_in`]).
+    fn mask_of(
+        &mut self,
+        renderer: &mut dyn TextureTaker,
+        scene: &CanvasScene,
+        parent: Option<u32>,
+        known: &mut BTreeMap<u32, Option<Mask>>,
+    ) -> Option<Mask> {
+        if scene.components.masks.is_empty() {
+            return None;
+        }
+        let (mut way, mut found) = (Vec::new(), None);
+        let mut current = parent;
+        while let Some(id) = current {
+            if let Some(own) = known.get(&id) {
+                found = *own;
+                break;
+            }
+            way.push(id);
+            let rect = scene.layout.rects.get(&id)?;
+            let image = scene.components.images.get(&id);
+            let image = image.filter(|image| {
+                scene.components.masks.contains_key(&id) && !image.sprite.is_empty()
+            });
+            if let Some((texture, pixels)) =
+                image.and_then(|image| self.picture(renderer, id, &image.sprite))
+            {
+                let frame = screen_frame(scene.layout, rect, canvas_of(scene, rect)?);
+                let whole = image.is_some_and(|image| image.preserve_aspect);
+                let [x, y, w, h] = if whole {
+                    fitted(rect.size, pixels)
+                } else {
+                    [0.0, 0.0, rect.size[0], rect.size[1]]
+                };
+                let [from, right, down] = [
+                    frame.point(x, y),
+                    frame.point(x + w, y),
+                    frame.point(x, y + h),
+                ]
+                .map(Vec3::truncate);
+                let place = Affine2::from_cols(right - from, down - from, from);
+                found = (place.matrix2.determinant().abs() > 1e-6).then(|| Mask {
+                    texture,
+                    place: place.inverse(),
+                });
+                break;
+            }
+            current = rect.parent;
+        }
+        for id in way {
+            known.insert(id, found);
+        }
+        found
+    }
+
     /// The list has the look of its dropdown: the colour of its picture, and
     /// the font, size and colour of its caption.
     fn paint_dropdown(&mut self, scene: &CanvasScene, painter: &mut Painter, node: u32) {
@@ -1086,6 +1172,17 @@ impl CanvasPainter {
     }
 }
 
+/// The largest rectangle with the sides of a picture inside of one.
+fn fitted([w, h]: [f32; 2], pixels: [u32; 2]) -> [f32; 4] {
+    let aspect = pixels[0] as f32 / pixels[1].max(1) as f32;
+    let (fw, fh) = if w / h.max(1e-6) > aspect {
+        (h * aspect, h)
+    } else {
+        (w, w / aspect.max(1e-6))
+    };
+    [(w - fw) / 2.0, (h - fh) / 2.0, fw, fh]
+}
+
 /// An Image by its type in a frame.
 fn paint_image(
     painter: &mut Painter,
@@ -1103,13 +1200,7 @@ fn paint_image(
         ImageType::Simple => {
             let mut rect = [0.0, 0.0, w, h];
             if image.preserve_aspect && texture.is_some() {
-                let aspect = pixels[0] as f32 / pixels[1].max(1) as f32;
-                let (fw, fh) = if w / h.max(1e-6) > aspect {
-                    (h * aspect, h)
-                } else {
-                    (w, w / aspect.max(1e-6))
-                };
-                rect = [(w - fw) / 2.0, (h - fh) / 2.0, fw, fh];
+                rect = fitted([w, h], pixels);
             }
             painter.quad(frame, rect, full, color, handle, clip);
         }
@@ -1211,8 +1302,8 @@ fn paint_image(
                     );
                 }
                 FillMethod::Radial360 => {
-                    // A fan from the centre, clockwise from the top.
-                    let steps = (amount * 64.0).ceil().max(1.0) as usize;
+                    // A fan from the centre, clockwise from its beginning, with
+                    // a side at each corner of the rectangle on the way.
                     let centre = Vec2::new(w / 2.0, h / 2.0);
                     let at = |angle: f32| {
                         let direction = Vec2::new(angle.sin(), -angle.cos());
@@ -1221,12 +1312,24 @@ fn paint_image(
                             .min(centre.y / direction.y.abs().max(1e-6));
                         centre + direction * reach
                     };
+                    let turn = std::f32::consts::TAU;
+                    let begin = turn * 0.25 * f32::from(image.fill_origin as u8);
                     let sign = if image.fill_reverse { -1.0 } else { 1.0 };
-                    let total = amount * std::f32::consts::TAU;
-                    for step in 0..steps {
-                        let a0 = sign * total * step as f32 / steps as f32;
-                        let a1 = sign * total * (step + 1) as f32 / steps as f32;
-                        let (p0, p1) = (at(a0), at(a1));
+                    let total = amount * turn;
+                    let corner = w.atan2(h);
+                    let half = turn * 0.5;
+                    let corners = [corner, half - corner, half + corner, turn - corner];
+                    let mut ways: Vec<f32> = corners
+                        .map(|corner| (sign * (corner - begin)).rem_euclid(turn))
+                        .into_iter()
+                        .filter(|way| *way > 1e-4 && *way < total - 1e-4)
+                        .collect();
+                    ways.sort_by(f32::total_cmp);
+                    ways.insert(0, 0.0);
+                    ways.push(total);
+                    // The two ends of a side are less than half a turn apart.
+                    for pair in ways.windows(2).filter(|_| amount > 0.0) {
+                        let (p0, p1) = (at(begin + sign * pair[0]), at(begin + sign * pair[1]));
                         let uv = |p: Vec2| [p.x / w.max(1e-6), p.y / h.max(1e-6)];
                         painter.triangle(
                             [centre, p0, p1].map(|at| frame.point(at.x, at.y)),
@@ -1797,6 +1900,84 @@ mod tests {
         assert_eq!([bytes[1], bytes[2]], [letters, letters / 2], "{bytes:?}");
     }
 
+    /// Under a Mask with a picture only what the picture covers is seen.
+    #[test]
+    fn masks_have_the_shape_of_their_picture() {
+        use axiom_render::gpu3d::{wgpu, GpuContext};
+        use serde_json::json;
+        let Ok(context) = pollster::block_on(GpuContext::headless()) else {
+            eprintln!("no GPU adapter; skipped");
+            return;
+        };
+        let root = std::env::temp_dir().join(format!("axiom-mask-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        // Clear on the left, there on the right.
+        let mut pixels = image_file(&[[0, 0, 0, 0], [255, 255, 255, 255]]);
+        std::fs::write(root.join("half.gif"), std::mem::take(&mut pixels)).unwrap();
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let mut renderer = pollster::block_on(Renderer3d::offscreen(&context, format)).unwrap();
+        let mut painter = CanvasPainter::default();
+        painter.set_root(&root);
+        let mut red = |sprite: &str, turned: f32| {
+            let place = |size: f32| json!({"size_delta": [size, size]});
+            let mut mask = place(100.0);
+            mask["rotation"] = json!(turned);
+            let components: UiComponents = serde_json::from_value(json!({
+                "canvases": {"1": {}},
+                "rect_transforms": {"2": mask, "3": place(60.0), "4": place(300.0)},
+                "images": {"2": {"sprite": sprite}, "4": {"color": [1, 0, 0, 1]}},
+                "masks": {"2": {"show_mask_graphic": false}}
+            }))
+            .unwrap();
+            let nodes = [(1, None), (2, Some(1)), (3, Some(2)), (4, Some(3))];
+            let nodes = nodes.map(|(node, parent)| crate::ui::UiNode {
+                node,
+                parent,
+                alive: true,
+            });
+            let layout = crate::ui::layout(&components, &nodes, [200.0, 200.0]);
+            let widgets = WidgetRuntime::new(&components);
+            painter.started = false;
+            renderer.effects_mut().clear();
+            let scene = CanvasScene {
+                components: &components,
+                layout: &layout,
+                widgets: &widgets,
+                world: &|_| None,
+                stamp: None,
+                touched: &|_| None,
+            };
+            painter.draw(&mut renderer, &scene).unwrap();
+            let mut target = None;
+            let camera = axiom_render::scene3d::Camera3d::default();
+            renderer
+                .render_to(&mut target, [200, 200], &[], &camera)
+                .unwrap();
+            let pixels = context.read_pixels(target.unwrap().texture());
+            [[60, 100], [140, 100], [100, 60], [100, 140], [170, 100]].map(|[x, y]| {
+                let at = (y * 200 + x) * 4;
+                pixels[at] > 200 && pixels[at + 1] < 60
+            })
+        };
+        assert_eq!(red("", 0.0), [true, true, true, true, false]);
+        assert_eq!(red("half.gif", 0.0)[..2], [false, true]);
+        // Turned a quarter to the left the right half is above.
+        assert_eq!(red("half.gif", 90.0)[2..], [true, false, false]);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A picture one pixel high, as a file.
+    fn image_file(pixels: &[[u8; 4]]) -> Vec<u8> {
+        // PAM: a head in letters, then the pixels as they are.
+        let head = format!(
+            "P7\nWIDTH {}\nHEIGHT 1\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n",
+            pixels.len()
+        );
+        let mut file = head.into_bytes();
+        file.extend(pixels.iter().flatten());
+        file
+    }
+
     #[test]
     fn images_slice_fill_and_clip() {
         let frame = Frame {
@@ -1830,9 +2011,37 @@ mod tests {
         let right = painter.triangles[0].points[1];
         assert_eq!(right.x, 35.0, "a quarter of the width");
         painter.triangles.clear();
+        // Round: a quarter of the area, of each beginning and way, and all of
+        // it with the corners.
+        use crate::ui_widgets::FillOrigin::{Bottom, Left, Right, Top};
         image.fill_method = FillMethod::Radial360;
-        paint_image(&mut painter, &frame, &image, None, [1.0; 4], None);
-        assert_eq!(painter.triangles.len(), 16);
+        for origin in [Top, Right, Bottom, Left] {
+            for (reverse, amount) in [(false, 0.25), (true, 0.25), (false, 0.6), (false, 1.0)] {
+                painter.triangles.clear();
+                image.fill_origin = origin;
+                (image.fill_reverse, image.fill_amount) = (reverse, amount);
+                paint_image(&mut painter, &frame, &image, None, [1.0; 4], None);
+                let area = |own: &Triangle| {
+                    let [a, b, c] = own.points;
+                    (b - a).cross(c - a).length() * 0.5
+                };
+                let area: f32 = painter.triangles.iter().map(area).sum();
+                if amount != 0.6 {
+                    assert!((area - 5000.0 * amount).abs() < 0.5, "{origin:?} {area}");
+                } else {
+                    assert!((2000.0..4000.0).contains(&area));
+                }
+                // The first side leaves from the beginning.
+                let first = painter.triangles[0].points[1] - Vec3::new(60.0, 35.0, 0.0);
+                let wanted = match origin {
+                    Top => Vec3::new(0.0, -25.0, 0.0),
+                    Right => Vec3::new(50.0, 0.0, 0.0),
+                    Bottom => Vec3::new(0.0, 25.0, 0.0),
+                    Left => Vec3::new(-50.0, 0.0, 0.0),
+                };
+                assert!((first - wanted).length() < 0.01, "{origin:?} {first}");
+            }
+        }
         assert_eq!(
             intersect(Some([0.0, 0.0, 50.0, 50.0]), [25.0, 25.0, 50.0, 50.0]),
             [25.0, 25.0, 25.0, 25.0]

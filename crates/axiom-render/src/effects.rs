@@ -60,6 +60,8 @@ pub struct ScreenVertex {
     pub uv: [f32; 2],
     /// Display (sRGB) colour and opacity, multiplied with the texture.
     pub color: [f32; 4],
+    /// Where it is in the mask ([`ScreenBatch::mask`]).
+    pub mask: [f32; 2],
 }
 
 /// Screen-space triangles sharing one effect texture (none: plain colour),
@@ -67,6 +69,8 @@ pub struct ScreenVertex {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ScreenBatch {
     pub texture: Option<u32>,
+    /// A picture that is drawn only as far as this one is there; none: all.
+    pub mask: Option<u32>,
     pub clip: Option<[u32; 4]>,
     pub vertices: Vec<ScreenVertex>,
 }
@@ -81,11 +85,31 @@ pub struct ScreenLayer {
     pub(crate) patches: std::collections::BTreeMap<u32, (u64, Vec<ScreenVertex>)>,
 }
 
+/// Vertices of a layer that are drawn at once.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ScreenRun {
+    pub texture: Option<u32>,
+    pub mask: Option<u32>,
+    pub clip: Option<[u32; 4]>,
+    pub count: u32,
+}
+
+impl From<&ScreenBatch> for ScreenRun {
+    fn from(batch: &ScreenBatch) -> Self {
+        Self {
+            texture: batch.texture,
+            mask: batch.mask,
+            clip: batch.clip,
+            count: batch.vertices.len() as u32,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct ScreenBase {
     pub id: u64,
     /// The picture, the clip and how many vertices of each draw.
-    pub runs: Vec<(Option<u32>, Option<[u32; 4]>, u32)>,
+    pub runs: Vec<ScreenRun>,
     pub vertices: Vec<ScreenVertex>,
 }
 
@@ -98,7 +122,7 @@ impl ScreenLayer {
     pub fn new(batches: &[ScreenBatch]) -> Result<Self> {
         check_screen(batches, 0)?;
         let runs = batches.iter().filter(|batch| !batch.vertices.is_empty());
-        let runs = runs.map(|batch| (batch.texture, batch.clip, batch.vertices.len() as u32));
+        let runs = runs.map(ScreenRun::from);
         let count = batches.iter().map(|batch| batch.vertices.len()).sum();
         let mut vertices = Vec::with_capacity(count);
         for batch in batches {
@@ -148,17 +172,18 @@ impl ScreenLayer {
         }
         let mut vertices = vertices.into_iter();
         let runs = self.base.runs.iter();
-        runs.map(|(texture, clip, count)| ScreenBatch {
-            texture: *texture,
-            clip: *clip,
-            vertices: vertices.by_ref().take(*count as usize).collect(),
+        runs.map(|run| ScreenBatch {
+            texture: run.texture,
+            mask: run.mask,
+            clip: run.clip,
+            vertices: vertices.by_ref().take(run.count as usize).collect(),
         })
         .collect()
     }
 }
 
 fn finite(vertex: &ScreenVertex) -> bool {
-    let parts = vertex.position.iter().chain(&vertex.uv);
+    let parts = vertex.position.iter().chain(&vertex.uv).chain(&vertex.mask);
     parts.chain(&vertex.color).all(|part| part.is_finite())
 }
 

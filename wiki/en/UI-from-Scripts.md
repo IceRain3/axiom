@@ -163,7 +163,7 @@ An open list has the room to the edge of the screen, downwards or upwards. When 
 
 ## An input field
 
-The arrows, Home, End, Delete, selecting with Shift and the mouse, Ctrl+A, C, X and V, and whole words with Ctrl all work. A password is not copied. A click puts the caret, Enter ends typing, and in a field of several lines starts a new one.
+The arrows, Home, End, Delete, selecting with Shift and the mouse, Ctrl+A, C, X and V, undo and redo (Ctrl+Z, Ctrl+Y), and whole words with Ctrl all work. A password is not copied. A click puts the caret, Enter ends typing, and in a field of several lines starts a new one.
 
 A script can start typing without a click. Escape reaches scripts while a field is typed into:
 

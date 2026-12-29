@@ -1668,19 +1668,34 @@ impl Solver<'_> {
                     let (per_line, actual_columns, actual_rows) =
                         if grid.start_axis == Axis::Horizontal {
                             let actual_columns = columns.clamp(1, count.max(1));
-                            (
-                                columns.max(1),
-                                actual_columns,
-                                rows.clamp(1, count.div_ceil(columns.max(1)).max(1)),
-                            )
+                            let most = match grid.constraint {
+                                Constraint::FixedRowCount => count.max(1),
+                                _ => count.div_ceil(columns.max(1)).max(1),
+                            };
+                            (columns.max(1), actual_columns, rows.clamp(1, most))
                         } else {
                             let actual_rows = rows.clamp(1, count.max(1));
-                            (
-                                rows.max(1),
-                                columns.clamp(1, count.div_ceil(rows.max(1)).max(1)),
-                                actual_rows,
-                            )
+                            let most = match grid.constraint {
+                                Constraint::FixedColumnCount => count.max(1),
+                                _ => count.div_ceil(rows.max(1)).max(1),
+                            };
+                            (rows.max(1), columns.clamp(1, most), actual_rows)
                         };
+                    // Cells that go along the lines leave the last of a fixed
+                    // number of these empty: some move there, as in Unity.
+                    let across = grid.start_axis == Axis::Horizontal;
+                    let held = match grid.constraint {
+                        Constraint::FixedRowCount if across => fixed,
+                        Constraint::FixedColumnCount if !across => fixed,
+                        _ => 0,
+                    };
+                    let lines = count.div_ceil(per_line);
+                    let mut moved = 0;
+                    if count > held && lines < held {
+                        moved = held - lines;
+                        moved += moved.checked_div(per_line - 1).unwrap_or(0);
+                        moved += usize::from(count % per_line == 1);
+                    }
                     let required = if axis == 0 {
                         actual_columns as f32 * grid.cell_size[0]
                             + (actual_columns as f32 - 1.0) * grid.spacing[0]
@@ -1691,10 +1706,13 @@ impl Solver<'_> {
                     let offset = start_offset(required);
                     let corner = grid.start_corner as usize;
                     for (i, child) in children.into_iter().enumerate() {
-                        let (mut column, mut row) = if grid.start_axis == Axis::Horizontal {
-                            (i % per_line, i / per_line)
-                        } else {
-                            (i / per_line, i % per_line)
+                        let (along, line) = match count - i <= moved {
+                            true => (0, held.saturating_sub(count - i)),
+                            false => (i % per_line, i / per_line),
+                        };
+                        let (mut column, mut row) = match across {
+                            true => (along, line),
+                            false => (line, along),
                         };
                         if corner % 2 == 1 {
                             column = actual_columns.saturating_sub(1 + column);
@@ -2369,6 +2387,38 @@ mod tests {
             layout.hit_screen([400.0, 10.0], |_| true, |_, _| true),
             None
         );
+    }
+
+    /// Nine cells in four columns are in four, whichever way they go.
+    #[test]
+    fn a_fixed_number_of_columns_is_kept() {
+        for (constraint, axis) in [
+            ("fixed_column_count", "horizontal"),
+            ("fixed_column_count", "vertical"),
+            ("fixed_row_count", "horizontal"),
+            ("fixed_row_count", "vertical"),
+        ] {
+            for (count, lines) in [(9, 4), (3, 3), (10, 4), (16, 4), (5, 4)] {
+                let mut ui = UiComponents::default();
+                ui.set(1, UiComponentKind::Canvas, Some(None)).unwrap();
+                rect(&mut ui, 2, json!({"size_delta": [500, 500]}));
+                let grid = json!({"cell_size": [10, 10], "constraint": constraint,
+                    "constraint_count": 4, "start_axis": axis});
+                ui.set(2, UiComponentKind::GridLayoutGroup, Some(Some(grid)))
+                    .unwrap();
+                let mut list = vec![(1, None), (2, Some(1))];
+                list.extend((0..count).map(|at| (at + 3, Some(2))));
+                let layout = layout(&ui, &nodes(&list), [800.0, 600.0]);
+                let places: BTreeSet<[i32; 2]> = (0..count)
+                    .map(|at| bounds(&layout, at + 3))
+                    .map(|[x, y, ..]| [x as i32, y as i32])
+                    .collect();
+                assert_eq!(places.len(), count as usize, "no two at one place");
+                let side = usize::from(constraint == "fixed_row_count");
+                let own: BTreeSet<i32> = places.iter().map(|place| place[side]).collect();
+                assert_eq!(own.len(), lines, "{count} {constraint} {axis}");
+            }
+        }
     }
 
     #[test]

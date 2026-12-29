@@ -39,6 +39,9 @@ pub enum TextEdit {
     /// The selection goes to [`WidgetRuntime::take_copied`].
     Copy,
     Cut,
+    /// Back to the text before the last change, and forth again.
+    Undo,
+    Redo,
     /// Enter: a new line in a field of several, else the end of typing.
     Submit,
 }
@@ -61,6 +64,19 @@ pub struct Caret {
     /// Seconds since something happened to it: it blinks.
     pub(crate) rest: f32,
     pub(crate) off: bool,
+    past: Past,
+}
+
+/// Most changes of a field that can be taken back.
+const CHANGES: usize = 128;
+
+/// The texts a field had while it was typed into, with their carets.
+#[derive(Debug, Clone, Default)]
+struct Past {
+    undo: Vec<(String, usize, usize)>,
+    redo: Vec<(String, usize, usize)>,
+    /// Where the next letter goes that belongs to the last change.
+    typing: Option<usize>,
 }
 
 /// What is drawn of it; the clock is not.
@@ -175,6 +191,42 @@ impl WidgetRuntime {
         self.caret.off = self.caret.rest % 1.06 > 0.53;
     }
 
+    /// Remember a text before it changes; letters typed one after another are
+    /// one change.
+    fn remember(&mut self, text: &[char], new: &str, range: &std::ops::Range<usize>) {
+        let caret = &mut self.caret;
+        let mut letters = new.chars();
+        let letter = letters.next().filter(|_| letters.next().is_none());
+        let letter = letter.filter(|letter| !letter.is_whitespace() && range.is_empty());
+        let goes_on = letter.is_some() && caret.past.typing == Some(range.start);
+        caret.past.typing = letter.map(|_| range.start + 1);
+        caret.past.redo.clear();
+        if !goes_on {
+            if caret.past.undo.len() >= CHANGES {
+                caret.past.undo.remove(0);
+            }
+            let text = text.iter().collect();
+            caret.past.undo.push((text, caret.at, caret.from));
+        }
+    }
+
+    /// Another text of the past.
+    fn go_back(&mut self, components: &UiComponents, node: u32, text: &[char], back: bool) {
+        let past = &mut self.caret.past;
+        let (from, to) = match back {
+            true => (&mut past.undo, &mut past.redo),
+            false => (&mut past.redo, &mut past.undo),
+        };
+        let Some((old, at, start)) = from.pop() else {
+            return;
+        };
+        to.push((text.iter().collect(), self.caret.at, self.caret.from));
+        past.typing = None;
+        self.set_input(components, node, &old);
+        self.caret.put(start, false);
+        self.caret.put(at, true);
+    }
+
     /// Do what a key does in the focused field.
     pub fn edit(&mut self, components: &UiComponents, edit: &TextEdit) {
         let Some(node) = self.focused else {
@@ -253,6 +305,8 @@ impl WidgetRuntime {
                     self.replace(components, node, &text, chosen, "");
                 }
             }
+            TextEdit::Undo => self.go_back(components, node, &text, true),
+            TextEdit::Redo => self.go_back(components, node, &text, false),
             TextEdit::Insert(new) => self.replace(components, node, &text, chosen, new),
             TextEdit::Backspace => {
                 let range = if chosen.is_empty() {
@@ -313,6 +367,9 @@ impl WidgetRuntime {
             }
         }
         whole.push_str(&after);
+        if !whole.chars().eq(text.iter().copied()) {
+            self.remember(text, new, &range);
+        }
         self.set_input(components, node, &whole);
         self.caret.put(count, false);
     }

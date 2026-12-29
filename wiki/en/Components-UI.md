@@ -78,7 +78,7 @@ A click starts typing (Backspace erases, Enter finishes unless it is multiline; 
 
 ## Mask
 
-Children are drawn and catch clicks only inside this object's rectangle (its rectangle, not the shape of the image: masks by alpha are not supported yet). Show graphic: draw the object's own image too; switch it off to keep only the clipping. Works on screen canvases.
+Children are seen only where this object's image is: a round image makes a round window, clear parts hide. Without an image the rectangle clips; clicks always go by the rectangle. Of masks within masks the nearest gives the shape. Show graphic: draw the object's own image too; switch it off to keep only the clipping. Works on screen canvases.
 
 | Field | What it is | At first |
 | --- | --- | --- |

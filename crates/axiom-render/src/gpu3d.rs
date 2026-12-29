@@ -4248,6 +4248,7 @@ mod tests {
                 position: [px, py],
                 uv: [0.0, 0.0],
                 color: [1.0, 0.0, 0.0, 1.0],
+                mask: [0.5; 2],
             };
             vec![
                 v(x, y),
@@ -4263,6 +4264,7 @@ mod tests {
             .screen
             .push(crate::effects::ScreenBatch {
                 texture: None,
+                mask: None,
                 clip: None,
                 vertices: corner_quad(0.0, 0.0, 10.0),
             });
@@ -4271,6 +4273,7 @@ mod tests {
             .screen
             .push(crate::effects::ScreenBatch {
                 texture: None,
+                mask: None,
                 clip: Some([0, 0, 1, 1]),
                 vertices: corner_quad(20.0, 20.0, 30.0),
             });
@@ -4309,6 +4312,7 @@ mod tests {
             .screen
             .push(crate::effects::ScreenBatch {
                 texture: None,
+                mask: None,
                 clip: None,
                 vertices: corner_quad(0.0, 0.0, 10.0),
             });

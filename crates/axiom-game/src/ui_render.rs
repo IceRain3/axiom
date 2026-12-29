@@ -469,6 +469,7 @@ fn quad(out: &mut Vec<ScreenVertex>, rect: [f32; 4], uv: [[f32; 2]; 2], color: [
         position: [px, py],
         uv: [u, v],
         color,
+        mask: [0.5; 2],
     };
     let (a, b, c, d) = (
         v(x, y, u0, v0),
@@ -768,6 +769,7 @@ fn fill(
             }
             _ => batches.push(ScreenBatch {
                 texture,
+                mask: None,
                 clip,
                 vertices,
             }),
