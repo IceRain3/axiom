@@ -2883,8 +2883,9 @@ impl Game {
                     .get(&node)
                     .is_some_and(|trigger| trigger.handles(kind))
         };
-        // Canvases with a Graphic Raycaster: the topmost UI object under the
-        // pointer that (or whose parent) handles pointer events.
+        // Canvases with a Graphic Raycaster: the topmost thing drawn under
+        // the pointer that takes it. The event is for the first of it and its
+        // parents that handles it; nobody else gets it, even when none does.
         if let Some(components) = &self.stage.ui {
             let canvases: BTreeSet<u32> = runtime
                 .components()
@@ -2903,20 +2904,23 @@ impl Game {
                 events::EventKind::Drop,
                 events::EventKind::Scroll,
             ];
-            let candidate = |node: u32| {
-                let mut current = Some(node);
-                let mut steps = 0;
-                while let Some(id) = current {
-                    if pointer_kinds.iter().any(|&kind| handles(id, kind)) {
-                        return true;
-                    }
-                    steps += 1;
-                    if steps > 64 {
-                        break;
-                    }
-                    current = events::EventScene::parent(&scene, id);
+            let candidate = |node: u32, within: &dyn Fn(u32) -> bool| {
+                // An object that draws nothing takes what it handles itself.
+                let takes = components
+                    .raycast_target(node)
+                    .unwrap_or_else(|| pointer_kinds.iter().any(|&kind| handles(node, kind)));
+                if !takes {
+                    return false;
                 }
-                false
+                let mut parent = events::EventScene::parent(&scene, node);
+                for _ in 0..64 {
+                    let Some(id) = parent else { break };
+                    if components.clips(id) && !within(id) {
+                        return false;
+                    }
+                    parent = events::EventScene::parent(&scene, id);
+                }
+                true
             };
             let mut hit = None;
             if pointer.inside && !canvases.is_empty() {
@@ -4461,6 +4465,116 @@ mod tests {
         game.step(Input::default()).unwrap();
         assert_eq!(game.event_status().unwrap().hovered, None);
         assert_eq!(game.ui_layout().rects.len(), 2);
+    }
+
+    /// A window over a button keeps clicks from it, and from the world.
+    #[test]
+    fn what_is_drawn_on_top_takes_the_click() {
+        use events::{EventComponentKind, PointerInput, ViewCamera};
+        use serde_json::json;
+        use ui::UiComponentKind as Kind;
+        // A canvas, a button with a text, a picture over it, a mask with a
+        // button beyond its edge, and a cube behind everything.
+        let parents = [None, Some(1), Some(2), Some(1), Some(1), Some(5), None];
+        let nodes = parents.iter().enumerate().map(|(at, parent)| Node {
+            id: at as u32 + 1,
+            name: format!("N{}", at + 1),
+            parent: *parent,
+            transform: Transform::default(),
+            asset: None,
+        });
+        let scene = Scene::new(Document {
+            version: 1,
+            nodes: nodes.collect(),
+        })
+        .unwrap();
+        // Where it is clicked, with these changes, and who hears of it.
+        let click = |world: bool, x: f32, changes: &[(u32, Kind, serde_json::Value)]| {
+            let mut ui = ui::UiComponents::default();
+            let mut set = |id: u32, kind: Kind, value: serde_json::Value| {
+                ui.set(id, kind, Some(Some(value))).unwrap();
+            };
+            let rect = |x: f32, w: f32| json!({"anchored_position": [x, 0], "size_delta": [w, 80]});
+            set(1, Kind::Canvas, json!({}));
+            if world {
+                set(1, Kind::Canvas, json!({"render_mode": "world_space"}));
+                set(1, Kind::RectTransform, json!({"size_delta": [800, 600]}));
+            }
+            set(2, Kind::RectTransform, rect(0.0, 200.0));
+            set(2, Kind::Image, json!({}));
+            set(2, Kind::Button, json!({}));
+            set(3, Kind::RectTransform, rect(0.0, 200.0));
+            set(3, Kind::Text, json!({"text": "Go"}));
+            set(4, Kind::RectTransform, rect(50.0, 100.0));
+            set(4, Kind::Image, json!({}));
+            set(5, Kind::RectTransform, rect(300.0, 100.0));
+            set(5, Kind::RectMask2d, json!({}));
+            set(6, Kind::RectTransform, rect(0.0, 180.0));
+            set(6, Kind::Image, json!({}));
+            set(6, Kind::Button, json!({}));
+            for (id, kind, value) in changes {
+                set(*id, *kind, value.clone());
+            }
+            let mut events = events::EventComponents::default();
+            for (id, kind) in [
+                (7, EventComponentKind::EventSystem),
+                (7, EventComponentKind::InputModule),
+                (1, EventComponentKind::GraphicRaycaster),
+            ] {
+                events.set(id, kind, Some(None)).unwrap();
+            }
+            let script = |node: u32| ScriptSource {
+                node,
+                path: "S.rhai".into(),
+                source: "fn on_pointer_click(ctx, event) { ctx.state.clicked = true; }".into(),
+                ..Default::default()
+            };
+            let mut game = Game::with_setup(&scene, &Rules::physics_only(Vec::new()), |setup| {
+                setup.set_behaviors(&[script(2), script(6)])?;
+                setup.set_ui(ui.clone())?;
+                setup.set_events(events.clone(), BTreeMap::new(), BTreeMap::new())
+            })
+            .unwrap();
+            for down in [false, true, false, false] {
+                game.set_pointer(PointerInput {
+                    position: [x, 300.0],
+                    size: [800.0, 600.0],
+                    inside: true,
+                    buttons: [down, false, false],
+                    // The canvas is as large as the view of this camera.
+                    camera: world.then_some(ViewCamera {
+                        eye: [0.0, 0.0, 300.0],
+                        target: [0.0; 3],
+                        fov_degrees: 90.0,
+                        up: [0.0, 1.0, 0.0],
+                        orthographic: None,
+                    }),
+                    ..PointerInput::default()
+                });
+                game.step(Input::default()).unwrap();
+            }
+            let heard = game.behaviors.as_ref().unwrap().instances.iter();
+            let heard = heard.filter(|own| own.state.contains_key("clicked"));
+            let heard: Vec<u32> = heard.map(|own| own.node).collect();
+            (heard, game.event_status().unwrap().hovered)
+        };
+        let off = json!({"raycast_target": false});
+        for world in [false, true] {
+            // Through its text; not through the picture, which eats it.
+            assert_eq!(click(world, 340.0, &[]), (vec![2], Some(3)), "{world}");
+            assert_eq!(click(world, 450.0, &[]), (vec![], Some(4)), "{world}");
+            // Pictures and whole groups let it through when told so.
+            let lets = [(4, Kind::Image, off.clone())];
+            assert_eq!(click(world, 450.0, &lets).0, [2], "{world}");
+            let group = [(4, Kind::CanvasGroup, json!({"blocks_raycasts": false}))];
+            assert_eq!(click(world, 450.0, &group).0, [2], "{world}");
+            // A button that is drawn but takes nothing.
+            let mute = [(2, Kind::Image, off.clone()), (3, Kind::Text, off.clone())];
+            assert_eq!(click(world, 340.0, &mute), (vec![], None), "{world}");
+            // Inside of the mask and beyond it.
+            assert_eq!(click(world, 700.0, &[]).0, [6], "{world}");
+            assert_eq!(click(world, 640.0, &[]), (vec![], None), "{world}");
+        }
     }
 
     /// A first person game: the camera is inside the player's capsule.

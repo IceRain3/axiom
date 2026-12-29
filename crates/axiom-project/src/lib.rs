@@ -9,6 +9,7 @@ mod check;
 mod clipboard;
 mod colliders;
 mod components;
+mod covered;
 mod data_assets;
 mod deletion;
 mod effects;

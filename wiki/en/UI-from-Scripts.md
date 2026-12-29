@@ -43,6 +43,17 @@ fn play(ctx, button) {
 }
 ```
 
+## Who gets a click
+
+A click goes to the topmost thing drawn under the pointer: an image, a raw image or a text with **Raycast Target** on. The event is for it, or for the nearest parent that handles it, so a label inside a button is not in the way of the button. When nobody handles it the click is gone: neither a button underneath nor an object in the world gets it. That is how an open window covers the buttons under it.
+
+- Switch “Raycast Target” off to let clicks through: for a fade, a crosshair, ornaments, captions over buttons.
+- **Blocks Raycasts** of a Canvas Group is for everything inside.
+- What a mask cuts off cannot be clicked.
+- A button or a script on an object that draws nothing takes clicks with its whole rectangle.
+
+> Images and texts that handle nothing used to let clicks through. Their Raycast Target is on from the start, so in old scenes a button under a clear image or a text may stop working. The Console names such pairs when the game starts: “what is on top” – “the button”. Switch it off on the upper one.
+
 ## What the second parameter is
 
 | Element | List of calls | Value |

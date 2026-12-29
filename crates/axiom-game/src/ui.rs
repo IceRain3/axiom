@@ -971,6 +971,20 @@ impl UiComponents {
         copy!(input_fields);
     }
 
+    /// Whether an object is something drawn that takes the pointer; None:
+    /// it draws nothing.
+    pub fn raycast_target(&self, id: u32) -> Option<bool> {
+        let image = self.images.get(&id).map(|own| own.raycast_target);
+        let raw = || self.raw_images.get(&id).map(|own| own.raycast_target);
+        let text = || self.texts.get(&id).map(|own| own.raycast_target);
+        image.or_else(raw).or_else(text)
+    }
+
+    /// Whether what is under this object is seen only inside of it.
+    pub fn clips(&self, id: u32) -> bool {
+        self.masks.contains_key(&id) || self.rect_masks.contains_key(&id)
+    }
+
     /// The components of one object alone.
     pub(crate) fn only(&self, id: u32) -> UiComponents {
         let mut out = UiComponents::default();
@@ -1875,13 +1889,14 @@ fn inside(point: Vec2, corners: &[[f32; 2]; 4]) -> bool {
 impl UiLayout {
     /// The topmost UI object under a screen point (pixels) on the canvases
     /// `canvases` accepts, among those `candidate` accepts and whose
-    /// Canvas Group blocks raycasts. Higher sort order first, then later
+    /// Canvas Group blocks raycasts. `candidate` is also told whether the
+    /// point is in the rectangle of another object, such as a mask. Higher sort order first, then later
     /// objects (drawn on top) first.
     pub fn hit_screen(
         &self,
         point: [f32; 2],
         canvases: impl Fn(u32) -> bool,
-        candidate: impl Fn(u32) -> bool,
+        candidate: impl Fn(u32, &dyn Fn(u32) -> bool) -> bool,
     ) -> Option<u32> {
         let mut order: Vec<&CanvasLayout> = self
             .canvases
@@ -1902,7 +1917,12 @@ impl UiLayout {
             rects.sort_by_key(|rect| std::cmp::Reverse(rect.depth));
             // Whether it takes the pointer is asked last: that goes up its
             // parents.
-            if let Some(rect) = rects.into_iter().find(|rect| candidate(rect.node)) {
+            let within = |node: u32| {
+                let corners = self.rects.get(&node).and_then(|rect| rect.screen);
+                corners.is_some_and(|corners| inside(point, &corners))
+            };
+            let mut rects = rects.into_iter();
+            if let Some(rect) = rects.find(|rect| candidate(rect.node, &within)) {
                 return Some(rect.node);
             }
         }
@@ -1917,7 +1937,7 @@ impl UiLayout {
         world: glam::Mat4,
         origin: Vec3,
         direction: Vec3,
-        candidate: impl Fn(u32) -> bool,
+        candidate: impl Fn(u32, &dyn Fn(u32) -> bool) -> bool,
     ) -> Option<(u32, f32)> {
         let layout = self.canvases.iter().find(|item| item.node == canvas)?;
         if layout.settings.render_mode != RenderMode::WorldSpace {
@@ -1947,9 +1967,13 @@ impl UiLayout {
             .filter(|rect| rect.blocks_raycasts && inside(point, &rect.corners))
             .collect();
         rects.sort_by_key(|rect| std::cmp::Reverse(rect.depth));
+        let within = |node: u32| {
+            let rect = self.rects.get(&node);
+            rect.is_some_and(|rect| inside(point, &rect.corners))
+        };
         rects
             .into_iter()
-            .find(|rect| candidate(rect.node))
+            .find(|rect| candidate(rect.node, &within))
             .map(|rect| (rect.node, distance))
     }
 }
@@ -2159,7 +2183,7 @@ mod tests {
         assert_eq!(layout.rects[&5].alpha, 0.5);
         assert!(!layout.rects[&5].blocks_raycasts);
         // Nothing under the grid takes the pointer (its group blocks none).
-        assert_eq!(layout.hit_screen([20.0, 20.0], |_| true, |_| true), None);
+        assert_eq!(layout.hit_screen([20.0, 20.0], |_| true, |_, _| true), None);
         // An aspect fitter fits 16:9 inside the 800×600 screen, centred.
         let mut fit = UiComponents::default();
         fit.set(1, UiComponentKind::Canvas, Some(None)).unwrap();
@@ -2172,10 +2196,13 @@ mod tests {
         let layout = super::layout(&fit, &nodes(&[(1, None), (2, Some(1))]), [800.0, 600.0]);
         assert_eq!(bounds(&layout, 2), [0.0, 75.0, 800.0, 450.0]);
         assert_eq!(
-            layout.hit_screen([400.0, 300.0], |_| true, |_| true),
+            layout.hit_screen([400.0, 300.0], |_| true, |_, _| true),
             Some(2)
         );
-        assert_eq!(layout.hit_screen([400.0, 10.0], |_| true, |_| true), None);
+        assert_eq!(
+            layout.hit_screen([400.0, 10.0], |_| true, |_, _| true),
+            None
+        );
     }
 
     #[test]
@@ -2201,7 +2228,7 @@ mod tests {
             world,
             Vec3::ZERO,
             Vec3::new(-0.2, 0.0, -1.0).normalize(),
-            |_| true,
+            |_, _| true,
         );
         assert_eq!(hit.map(|hit| hit.0), Some(2));
         let miss = layout.hit_world(
@@ -2209,7 +2236,7 @@ mod tests {
             world,
             Vec3::ZERO,
             Vec3::new(0.2, 0.0, -1.0).normalize(),
-            |_| true,
+            |_, _| true,
         );
         assert_eq!(miss, None);
     }

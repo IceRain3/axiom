@@ -209,6 +209,7 @@ impl Project {
             playable.project = fit;
         }
         playable.warnings.extend(self.dark_suns());
+        playable.warnings.extend(self.covered_controls());
         Ok(playable)
     }
 
