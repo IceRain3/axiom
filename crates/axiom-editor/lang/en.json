@@ -1585,5 +1585,10 @@
   "4 точки": "4 samples",
   "8 точек": "8 samples",
   "Сглаживание краёв": "Smooth edges",
-  "MSAA: сколько точек у каждого пикселя на краях. Больше — ровнее и медленнее; если видеокарта столько не умеет, берётся меньше": "MSAA: how many samples each pixel at an edge has. More is smoother and slower; when the graphics card cannot do so many, fewer are taken"
+  "MSAA: сколько точек у каждого пикселя на краях. Больше — ровнее и медленнее; если видеокарта столько не умеет, берётся меньше": "MSAA: how many samples each pixel at an edge has. More is smoother and slower; when the graphics card cannot do so many, fewer are taken",
+  "Карта свечения": "Emission map",
+  "Карта затенения": "Occlusion map",
+  "Сколько раз картинки материала повторяются на поверхности и насколько сдвинуты, вширь и ввысь": "How often the pictures of the material repeat on the surface and how far they are shifted, across and up",
+  "Повтор картинки": "Tiling",
+  "Сдвиг картинки": "Offset"
 }

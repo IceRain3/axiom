@@ -1,8 +1,8 @@
 //! Bounded host-side static glTF/GLB conversion to native Axiom scene bundles.
 use crate::shapes::{MeshShape, MeshShapes, SHAPES_VERSION};
 use crate::{
-    decode_mesh, decode_texture, import, Asset, Blend, Manifest, Mesh, NormalMap, PbrMaterial,
-    Sides, Texture, Vertex, MAX_INDICES, MAX_VERTICES,
+    decode_mesh, decode_texture, import, Asset, Blend, Manifest, MapNames, Mesh, NormalMap,
+    PbrMaterial, Sides, Texture, Vertex, MAX_INDICES, MAX_VERTICES,
 };
 use axiom_core::{Error, Result};
 use axiom_scene::{Document, Node, Scene, Transform, MAX_NODES};
@@ -395,12 +395,14 @@ impl GltfSource {
             mesh,
             texture: texture.into(),
             normal_texture: normal_texture.map(Into::into),
+            maps: Default::default(),
             material: Manifest {
                 mesh: "<imported>".into(),
                 texture: "<imported>".into(),
                 tint,
                 pbr: Some(pbr),
                 normal_map,
+                maps: Default::default(),
                 skin: None,
                 shapes: None,
                 sides: Default::default(),
@@ -461,6 +463,22 @@ impl Builder<'_> {
 
     /// [`Self::image`], or a warning (and no texture) when the file is
     /// missing or cannot be decoded.
+    /// The file of a further picture of a material, by its UV set. One may be
+    /// several maps and belong to several meshes: it is written once.
+    fn map(&mut self, picture: Option<(u32, gltf::Image<'_>)>, mapped: bool) -> Option<String> {
+        let (set, source) = picture?;
+        if set != 0 || !mapped {
+            self.warnings
+                .insert("Textures on a second UV set (TEXCOORD_1) are not imported.".into());
+            return None;
+        }
+        let name = format!("map-{}.png", source.index());
+        match self.files.contains_key(&name) {
+            true => Some(name),
+            false => self.optional_image(name, source),
+        }
+    }
+
     fn optional_image(&mut self, name: String, source: gltf::Image<'_>) -> Option<String> {
         match self.image(name, source) {
             Ok(name) => Some(name),
@@ -592,9 +610,9 @@ impl Builder<'_> {
     /// Convert one primitive, with `bake` (a residual node transform)
     /// applied to its vertices. Points and lines are skipped (`None`).
     /// With `skin`, its bone influences are kept for a skin file.
-    fn primitive(
+    fn primitive<'a>(
         &mut self,
-        primitive: gltf::Primitive<'_>,
+        primitive: gltf::Primitive<'a>,
         index: usize,
         bake: Option<Mat4>,
         (skin, named): (Option<usize>, &[(String, f32)]),
@@ -645,12 +663,6 @@ impl Builder<'_> {
             crate::CUTOFF
         };
         let pbr = material.pbr_metallic_roughness();
-        if pbr.metallic_roughness_texture().is_some()
-            || material.occlusion_texture().is_some()
-            || material.emissive_texture().is_some()
-        {
-            self.warnings.insert("Metallic/roughness, occlusion and emissive texture channels are not imported; scalar factors are retained.".into());
-        }
         let mut base = pbr.base_color_texture();
         let mut normal = material.normal_texture();
         if base.as_ref().is_some_and(|t| t.tex_coord() != 0)
@@ -666,6 +678,7 @@ impl Builder<'_> {
             .read_positions()
             .ok_or_else(|| error("missing POSITION"))?
             .collect();
+        let mapped = reader.read_tex_coords(0).is_some();
         let uv: Vec<_> = if let Some(uv) = reader.read_tex_coords(0) {
             uv.into_f32().collect()
         } else {
@@ -843,6 +856,16 @@ impl Builder<'_> {
             }
             _ => None,
         };
+        let info = |own: gltf::texture::Info<'a>| (own.tex_coord(), own.texture().source());
+        let both = self.map(pbr.metallic_roughness_texture().map(info), mapped);
+        let occlusion = material.occlusion_texture();
+        let occlusion = occlusion.map(|own| (own.tex_coord(), own.texture().source()));
+        let maps = MapNames {
+            metallic: both.clone(),
+            roughness: both,
+            emissive: self.map(material.emissive_texture().map(info), mapped),
+            occlusion: self.map(occlusion, mapped),
+        };
         let roughness = pbr.roughness_factor();
         if roughness < 0.045 {
             self.warnings
@@ -884,6 +907,7 @@ impl Builder<'_> {
             shapes: shapes_file,
             pbr: Some(pbr_values),
             normal_map,
+            maps,
             skin: skin_file,
             sides,
             blend,
@@ -1717,6 +1741,61 @@ mod tests {
     }
 
     const DEMO: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/gltf/demo.gltf");
+
+    /// Pictures for metal and roughness, its own light and the corners come
+    /// along; one that is two maps is one file, and the manifest reads back.
+    #[test]
+    fn further_pictures_of_materials_are_imported() {
+        let folder = std::env::temp_dir().join(format!("axiom-maps-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let mut source: serde_json::Value =
+            serde_json::from_slice(&fs::read(DEMO).unwrap()).unwrap();
+        let first = source["images"][0].clone();
+        source["images"].as_array_mut().unwrap().push(first);
+        let from = Path::new(DEMO).parent().unwrap();
+        for list in ["images", "buffers"] {
+            for entry in source[list].as_array().unwrap() {
+                let uri = entry["uri"].as_str().unwrap_or("data:");
+                if !uri.starts_with("data:") {
+                    fs::copy(from.join(uri), folder.join(uri)).unwrap();
+                }
+            }
+        }
+        let textures = source["textures"].as_array_mut().unwrap();
+        let (packed, glow) = (textures.len(), textures.len() + 1);
+        let last = source["images"].as_array().unwrap().len() - 1;
+        let textures = source["textures"].as_array_mut().unwrap();
+        textures.push(serde_json::json!({ "source": last }));
+        textures.push(serde_json::json!({ "source": 0 }));
+        for material in source["materials"].as_array_mut().unwrap() {
+            material["pbrMetallicRoughness"]["metallicRoughnessTexture"] =
+                serde_json::json!({ "index": packed });
+            material["occlusionTexture"] = serde_json::json!({ "index": packed });
+            material["emissiveTexture"] = serde_json::json!({ "index": glow });
+        }
+        let file = folder.join("maps.gltf");
+        fs::write(&file, source.to_string()).unwrap();
+        let package = convert(&file).unwrap();
+        let read =
+            |name: &str| -> Manifest { serde_json::from_slice(&package.files[name]).unwrap() };
+        let maps = read("material-0.json").maps;
+        let name = Some(format!("map-{last}.png"));
+        assert_eq!((&maps.metallic, &maps.roughness), (&name, &name));
+        assert_eq!(
+            (&maps.occlusion, &maps.emissive),
+            (&name, &Some("map-0.png".into()))
+        );
+        assert!(!format!("{:?}", package.report).contains("channels are not imported"));
+        let target = folder.join("out");
+        package.write_new(&target).unwrap();
+        let mut store = AssetStore::default();
+        let id = store.load(&target, Path::new("material-0.json")).unwrap();
+        let asset = store.get(id).unwrap();
+        assert!(asset.maps.packed() && asset.pictures().count() >= 4);
+        let files = crate::cache::asset_files(&target, "material-0.json").unwrap();
+        assert!(files.iter().any(|file| file.ends_with("map-0.png")));
+        fs::remove_dir_all(&folder).unwrap();
+    }
 
     #[test]
     fn converts_hierarchy_materials_and_native_assets() {

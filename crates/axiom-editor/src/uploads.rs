@@ -88,6 +88,8 @@ fn same_files(a: &SurfaceMaterial, b: &SurfaceMaterial) -> bool {
         && a.normal == b.normal
         && a.metallic_map == b.metallic_map
         && a.roughness_map == b.roughness_map
+        && a.emissive_map == b.emissive_map
+        && a.occlusion_map == b.occlusion_map
 }
 
 impl Uploads {
@@ -223,6 +225,8 @@ impl Upload {
             normal: None,
             metallic_map: None,
             roughness_map: None,
+            emissive_map: None,
+            occlusion_map: None,
             ..material.clone()
         };
         let mut upload = Self::new(card, root, asset, Look::Material(&numbers))?;

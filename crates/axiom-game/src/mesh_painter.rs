@@ -251,7 +251,7 @@ impl MeshPainter {
                         renderer.create_dressed_mesh(look.0, look.0)?
                     } else {
                         // The processor writes vertices of its own.
-                        let handle = renderer.upload_asset_maps(&asset, [None, None])?;
+                        let handle = renderer.upload_asset(&asset)?;
                         let settings = MaterialSettings::from_manifest(&asset.material);
                         renderer.set_material(handle, settings)?;
                         handle
@@ -325,7 +325,7 @@ impl MeshPainter {
         };
         let ready = job.take()?.and_then(|(asset, skin)| {
             let settings = MaterialSettings::from_manifest(&asset.material);
-            let handle = renderer.upload_asset_maps(&asset, [None, None])?;
+            let handle = renderer.upload_asset(&asset)?;
             renderer.set_material(handle, settings)?;
             Ok(((handle, settings.tint), (asset, skin)))
         });

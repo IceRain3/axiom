@@ -209,6 +209,7 @@ impl Renderer3d {
         let mut part = GpuMesh {
             base: source.base.clone(),
             maps: source.maps.clone(),
+            packed: source.packed,
             vertices: from.vertices.clone(),
             first_byte: 0,
             indices: from.indices.clone(),
@@ -243,6 +244,7 @@ impl Renderer3d {
         let dressed = GpuMesh {
             base: source.base.clone(),
             maps: source.maps.clone(),
+            packed: source.packed,
             vertices: from.vertices.clone(),
             first_byte: from.first_byte,
             indices: from.indices.clone(),

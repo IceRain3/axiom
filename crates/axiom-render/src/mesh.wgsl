@@ -53,11 +53,17 @@ struct Material {
     sides: vec4<f32>,
     // Its own numbers for custom shaders.
     values: vec4<f32>,
+    // How often its pictures are there, then how far they are shifted.
+    uv: vec4<f32>,
+    // x: 1 when one picture has how metallic (blue) and how rough (green).
+    maps: vec4<f32>,
 }
 @group(1) @binding(2) var<uniform> material: Material;
 @group(1) @binding(3) var normal_texture: texture_2d<f32>;
 @group(1) @binding(4) var metallic_texture: texture_2d<f32>;
 @group(1) @binding(5) var roughness_texture: texture_2d<f32>;
+@group(1) @binding(6) var emissive_texture: texture_2d<f32>;
+@group(1) @binding(7) var occlusion_texture: texture_2d<f32>;
 
 struct VertexOut {
     @builtin(position) clip: vec4<f32>,
@@ -127,7 +133,7 @@ fn vs_main(
     out.alpha = vec2<f32>(opacity, tint.a);
     out.values = values;
     out.glow = glow;
-    out.uv = uv;
+    out.uv = uv * material.uv.xy + material.uv.zw;
     return out;
 }
 
@@ -417,14 +423,19 @@ fn shaded(in: VertexOut, hdr: bool) -> vec4<f32> {
         visibility = shadow_visibility(in.world, max(dot(geometric_normal, light), 0.0));
     }
     let pbr = material.parameters.x > 0.5;
-    let metallic = clamp(material.parameters.y * textureSample(metallic_texture, base_sampler, in.uv).r, 0.0, 1.0);
-    let roughness = clamp(material.parameters.z * textureSample(roughness_texture, base_sampler, in.uv).r, 0.045, 1.0);
+    let packed = material.maps.x > 0.5;
+    let metals = textureSample(metallic_texture, base_sampler, in.uv);
+    let roughs = textureSample(roughness_texture, base_sampler, in.uv);
+    let metallic = clamp(material.parameters.y * select(metals.r, metals.b, packed), 0.0, 1.0);
+    let roughness = clamp(material.parameters.z * select(roughs.r, roughs.g, packed), 0.045, 1.0);
+    let glowing = textureSample(emissive_texture, base_sampler, in.uv).rgb;
+    let open = textureSample(occlusion_texture, base_sampler, in.uv).r;
     let directional = camera.light_color.rgb * camera.light_direction_intensity.w;
     var linear: vec3<f32>;
     if pbr {
-        linear = ambient_pbr_surface(albedo, n, view, metallic, roughness)
+        linear = ambient_pbr_surface(albedo, n, view, metallic, roughness) * open
                + pbr_direct_surface(albedo, n, light, view, directional, metallic, roughness) * visibility
-               + select(material.emissive.rgb, in.glow.rgb, in.glow.a > 0.5);
+               + select(material.emissive.rgb, in.glow.rgb, in.glow.a > 0.5) * glowing;
     } else {
         // Preserve the original untinted directional specular highlight.
         let halfway = safe_normalize(light + view);

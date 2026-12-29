@@ -12,11 +12,13 @@ const BLENDS: [(&str, &str); 3] = [
     ("cutout", "С вырезами"),
     ("alpha", "Прозрачная"),
 ];
-const MAPS: [(&str, &str); 4] = [
+const MAPS: [(&str, &str); 6] = [
     ("albedo", "Альбедо"),
     ("normal", "Нормали"),
     ("metallic_map", "Карта металличности"),
     ("roughness_map", "Карта шероховатости"),
+    ("emissive_map", "Карта свечения"),
+    ("occlusion_map", "Карта затенения"),
 ];
 const NUMBERS: [&str; 4] = ["Число 1", "Число 2", "Число 3", "Число 4"];
 const NONE: &str = "—";
@@ -25,6 +27,29 @@ const NONE: &str = "—";
 struct MaterialSection {
     /// Unapplied edits: (material name, definition).
     draft: Option<(String, Value)>,
+}
+
+/// A pair of numbers of the material: its first and second axis.
+fn set_pair(material: &mut Value, field: &str, usual: f64, value: &Value) -> PluginResult<()> {
+    let axis = value["axis"].as_u64().filter(|axis| *axis < 2);
+    let number = value["value"].as_f64().filter(|value| value.is_finite());
+    let (Some(axis), Some(number)) = (axis, number) else {
+        return Err(PluginError::invalid("expected an axis and a number"));
+    };
+    if material[field].is_null() {
+        material[field] = json!([usual, usual]);
+    }
+    material[field][axis as usize] = json!(number);
+    Ok(())
+}
+
+/// A picture of its own light is seen only with a colour of it.
+fn light_up(material: &mut Value) {
+    let emissive = &mut material["pbr"]["emissive"];
+    let dark = |list: &Vec<Value>| list.iter().all(|part| part.as_f64() == Some(0.0));
+    if emissive.as_array().is_none_or(dark) {
+        *emissive = json!([1.0, 1.0, 1.0]);
+    }
 }
 
 fn number(value: &Value, pointer: &str, default: f64) -> f64 {
@@ -211,6 +236,17 @@ impl MaterialSection {
                 )],
             ));
         }
+        for (label, key, usual) in [
+            ("Повтор картинки", "tiling", 1.0),
+            ("Сдвиг картинки", "offset", 0.0),
+        ] {
+            let pair = (0..2).map(|axis| number(definition, &format!("/{key}/{axis}"), usual));
+            children.push(Ui::property(
+                label,
+                [Ui::vector(pair, 0.05, &field(key))
+                    .with_hint("Сколько раз картинки материала повторяются на поверхности и насколько сдвинуты, вширь и ввысь")],
+            ));
+        }
         children.push(Ui::property(
             "Сила нормалей",
             [Ui::slider(
@@ -383,8 +419,12 @@ impl MaterialSection {
                             .ok_or_else(|| PluginError::invalid("unknown shader"))?;
                         draft["shader"] = json!(shader);
                     }
-                    "custom_shader" | "albedo" | "normal" | "metallic_map" | "roughness_map" => {
+                    "custom_shader" | "albedo" | "normal" | "metallic_map" | "roughness_map"
+                    | "emissive_map" | "occlusion_map" => {
                         draft[*field] = json!(path(value));
+                        if *field == "emissive_map" && !draft[*field].is_null() {
+                            light_up(&mut draft);
+                        }
                     }
                     "tint" => {
                         let channels: Vec<f64> = value
@@ -430,6 +470,8 @@ impl MaterialSection {
                         }
                         draft["values"][index] = json!(float()?);
                     }
+                    "tiling" => set_pair(&mut draft, field, 1.0, value)?,
+                    "offset" => set_pair(&mut draft, field, 0.0, value)?,
                     "normal_strength" => draft["normal_strength"] = json!(float()?),
                     "normal_flip_y" => {
                         draft["normal_flip_y"] = json!(value
@@ -572,6 +614,17 @@ mod tests {
         send(&mut plugin, "edit/2/roughness", json!(0.9));
         send(&mut plugin, "edit/2/albedo", json!("T/a.png"));
         send(&mut plugin, "edit/2/emissive1", json!(2.0));
+        send(
+            &mut plugin,
+            "edit/2/tiling",
+            json!({"axis": 1, "value": 8.0}),
+        );
+        send(
+            &mut plugin,
+            "edit/2/offset",
+            json!({"axis": 0, "value": 0.5}),
+        );
+        send(&mut plugin, "edit/2/occlusion_map", json!("Images/ao.png"));
         send(&mut plugin, "edit/2/sides", json!("Обе"));
         assert!(
             applied.borrow().is_empty(),
@@ -595,6 +648,9 @@ mod tests {
         assert_eq!(material["tint"][3], 0.25);
         assert_eq!(material["values"], json!([0.0, 0.0, 1.5, 0.0]));
         assert_eq!(material["pbr"]["emissive"], json!([0.0, 2.0, 0.0]));
+        assert_eq!(material["tiling"], json!([1.0, 8.0]));
+        assert_eq!(material["offset"], json!([0.5, 0.0]));
+        assert_eq!(material["occlusion_map"], "Images/ao.png");
         mock::clear();
     }
 }

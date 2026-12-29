@@ -135,6 +135,7 @@ fn plain_materials(package: &mut Package) -> Result<()> {
                 emissive: [0.0; 3],
             }),
             normal_map: None,
+            maps: Default::default(),
             skin: own.skin,
             shapes: own.shapes,
             sides: Default::default(),

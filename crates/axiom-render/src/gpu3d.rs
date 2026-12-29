@@ -144,6 +144,20 @@ struct MaterialUniform {
     /// the alpha below which a cutout has a hole.
     sides: [f32; 4],
     values: [f32; 4],
+    /// Tiling, then offset.
+    uv: [f32; 4],
+    /// 1 when one picture has how metallic and how rough it is.
+    maps: [f32; 4],
+}
+
+impl MaterialUniform {
+    /// `packed`: see [`axiom_assets::Maps::packed`].
+    fn of(settings: MaterialSettings, packed: bool) -> Self {
+        Self {
+            maps: [f32::from(u8::from(packed)), 0.0, 0.0, 0.0],
+            ..Self::from(settings)
+        }
+    }
 }
 
 impl From<MaterialSettings> for MaterialUniform {
@@ -167,6 +181,13 @@ impl From<MaterialSettings> for MaterialUniform {
                 },
             ],
             values: settings.values,
+            uv: [
+                settings.tiling[0],
+                settings.tiling[1],
+                settings.offset[0],
+                settings.offset[1],
+            ],
+            maps: [0.0; 4],
         };
         if let Some(pbr) = settings.pbr {
             uniform.parameters[..3].copy_from_slice(&[1.0, pbr.metallic, pbr.roughness]);
@@ -639,7 +660,9 @@ struct GpuMesh {
     /// The base color texture (rewritten in place by video frames).
     base: Arc<GpuPicture>,
     /// The others it shows; kept for meshes with the same.
-    maps: [Arc<GpuPicture>; 3],
+    maps: [Arc<GpuPicture>; 5],
+    /// See [`axiom_assets::Maps::packed`].
+    packed: bool,
     vertices: wgpu::Buffer,
     /// Where its own begin among those: copies of a posed mesh share them.
     first_byte: u64,
@@ -675,13 +698,13 @@ impl GpuMesh {
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
         base: &GpuPicture,
-        maps: &[Arc<GpuPicture>; 3],
+        maps: &[Arc<GpuPicture>; 5],
         material: &wgpu::Buffer,
         sampler: &wgpu::Sampler,
     ) -> wgpu::BindGroup {
         let view = |picture: &GpuPicture| picture.texture.create_view(&Default::default());
         let texture_view = view(base);
-        let [normal_view, metallic_view, roughness_view] =
+        let [normal_view, metallic_view, roughness_view, emissive_view, occlusion_view] =
             std::array::from_fn(|at| view(&maps[at]));
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Axiom material group"),
@@ -711,6 +734,14 @@ impl GpuMesh {
                     binding: 5,
                     resource: wgpu::BindingResource::TextureView(&roughness_view),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: wgpu::BindingResource::TextureView(&emissive_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: wgpu::BindingResource::TextureView(&occlusion_view),
+                },
             ],
         })
     }
@@ -720,7 +751,6 @@ impl GpuMesh {
         pictures: &mut GpuPictures,
         material_layout: &wgpu::BindGroupLayout,
         asset: Option<&Asset>,
-        maps: [Option<&Arc<Picture>>; 2],
     ) -> Result<Self> {
         let device = &gpu.device;
         let GpuTriangles {
@@ -739,19 +769,22 @@ impl GpuMesh {
             + asset
                 .and_then(|asset| asset.normal_texture.as_ref())
                 .map_or(4, |texture| texture.payload_bytes())
-            + maps
-                .iter()
-                .map(|map| map.map_or(4, |texture| texture.payload_bytes()))
-                .sum::<usize>()
+            + asset.map_or(0, |asset| {
+                let maps = asset.maps.iter();
+                maps.map(|(map, _)| map.payload_bytes()).sum::<usize>()
+            })
             + std::mem::size_of::<MaterialUniform>();
         let white = Picture::white();
         let normal = asset.and_then(|asset| asset.normal_texture.as_ref());
         let texture = asset.map_or(&white, |asset| &asset.texture);
         let base = pictures.get(gpu, texture, true)?;
+        let own = asset.map(|asset| asset.maps.clone()).unwrap_or_default();
         let maps = [
             pictures.get(gpu, normal.unwrap_or(&NEUTRAL), false)?,
-            pictures.get(gpu, maps[0].unwrap_or(&white), false)?,
-            pictures.get(gpu, maps[1].unwrap_or(&white), false)?,
+            pictures.get(gpu, own.metallic.as_ref().unwrap_or(&white), false)?,
+            pictures.get(gpu, own.roughness.as_ref().unwrap_or(&white), false)?,
+            pictures.get(gpu, own.emissive.as_ref().unwrap_or(&white), true)?,
+            pictures.get(gpu, own.occlusion.as_ref().unwrap_or(&white), false)?,
         ];
         if let Some(normal) = asset.and_then(|asset| asset.material.normal_map.as_ref()) {
             normal.validate()?;
@@ -764,7 +797,8 @@ impl GpuMesh {
         });
         let has_normal = normal.is_some();
         settings.validate(has_normal)?;
-        let material = MaterialUniform::from(settings);
+        let packed = own.packed();
+        let material = MaterialUniform::of(settings, packed);
         let material_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Axiom material uniform"),
             contents: bytemuck::bytes_of(&material),
@@ -789,6 +823,7 @@ impl GpuMesh {
             material_buffer,
             settings,
             has_normal,
+            packed,
             first_index: 0,
             index_count,
             like: None,
@@ -1513,10 +1548,12 @@ impl Renderer3d {
             entries: &[
                 texture(0, wgpu::TextureSampleType::Float { filterable: true }),
                 sampler(1, wgpu::SamplerBindingType::Filtering),
-                uniform(2, wgpu::ShaderStages::FRAGMENT),
+                uniform(2, wgpu::ShaderStages::VERTEX_FRAGMENT),
                 texture(3, wgpu::TextureSampleType::Float { filterable: true }),
                 texture(4, wgpu::TextureSampleType::Float { filterable: true }),
                 texture(5, wgpu::TextureSampleType::Float { filterable: true }),
+                texture(6, wgpu::TextureSampleType::Float { filterable: true }),
+                texture(7, wgpu::TextureSampleType::Float { filterable: true }),
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -1560,7 +1597,7 @@ impl Renderer3d {
             quality: TEXTURE_QUALITY,
             ..Default::default()
         };
-        let mesh = GpuMesh::new(&gpu, &mut pictures, &material_layout, asset, [None; 2])?;
+        let mesh = GpuMesh::new(&gpu, &mut pictures, &material_layout, asset)?;
         let depth = depth(&gpu);
         let timer = GpuTimer::new(&gpu.device, &gpu.queue);
         let mut effect_gpu = effects::EffectRenderer::new(&gpu.device, &gpu.queue);
@@ -1838,13 +1875,7 @@ impl Renderer3d {
     /// Forget the scene, for another one in the same window: its meshes,
     /// textures and settings. Compiled shaders stay.
     pub fn start_over(&mut self) -> Result<()> {
-        let mesh = GpuMesh::new(
-            &self.gpu,
-            &mut self.pictures,
-            &self.material_layout,
-            None,
-            [None; 2],
-        )?;
+        let mesh = GpuMesh::new(&self.gpu, &mut self.pictures, &self.material_layout, None)?;
         let meshes = std::mem::replace(&mut self.meshes, MeshPool::new(mesh));
         self.surface_pipelines.clear();
         self.custom_pipelines = None;
@@ -2191,7 +2222,7 @@ impl Renderer3d {
             .ok_or_else(|| Error("unknown GPU mesh handle".into()))?;
         settings.validate(mesh.has_normal)?;
         if mesh.settings != settings {
-            let uniform = MaterialUniform::from(settings);
+            let uniform = MaterialUniform::of(settings, mesh.packed);
             self.gpu
                 .queue
                 .write_buffer(&mesh.material_buffer, 0, bytemuck::bytes_of(&uniform));
@@ -2212,29 +2243,14 @@ impl Renderer3d {
         let layout = &self.material_layout;
         let pictures = &mut self.pictures;
         self.meshes
-            .insert_with(|| GpuMesh::new(gpu, pictures, layout, Some(asset), [None; 2]))
+            .insert_with(|| GpuMesh::new(gpu, pictures, layout, Some(asset)))
     }
 
     pub fn upload_surface(
         &mut self,
         surface: &axiom_assets::surfaces::ResolvedSurface,
     ) -> Result<u32> {
-        self.upload_asset_maps(
-            &surface.asset,
-            [surface.metallic.as_ref(), surface.roughness.as_ref()],
-        )
-    }
-
-    pub fn upload_asset_maps(
-        &mut self,
-        asset: &Asset,
-        maps: [Option<&Arc<Picture>>; 2],
-    ) -> Result<u32> {
-        let gpu = &self.gpu;
-        let layout = &self.material_layout;
-        let pictures = &mut self.pictures;
-        self.meshes
-            .insert_with(|| GpuMesh::new(gpu, pictures, layout, Some(asset), maps))
+        self.upload_asset(&surface.asset)
     }
 
     /// Drop renderer ownership of a nondefault mesh. Previously submitted
@@ -2257,7 +2273,6 @@ impl Renderer3d {
             &mut self.pictures,
             &self.material_layout,
             Some(asset),
-            [None; 2],
         )?;
         *mesh = replacement;
         self.surface_pipelines.remove(&handle);
@@ -3508,7 +3523,7 @@ mod tests {
         assert!(Arc::ptr_eq(&picture._picture, &again._picture), "once");
         renderer.adopt_picture(&picture);
         renderer.adopt_mesh(&mesh);
-        let handle = renderer.upload_asset_maps(&asset, [None, None]).unwrap();
+        let handle = renderer.upload_asset(&asset).unwrap();
         let made = renderer.meshes.get(handle).unwrap();
         assert!(Arc::ptr_eq(&made.base, &picture._picture));
         assert!(mesh._triangles.lock().unwrap().is_none(), "taken");
@@ -4326,7 +4341,7 @@ mod tests {
             ..Default::default()
         };
         let uniform = MaterialUniform::from(settings);
-        assert_eq!(std::mem::size_of::<MaterialUniform>(), 64);
+        assert_eq!(std::mem::size_of::<MaterialUniform>(), 96);
         assert_eq!(uniform.parameters, [1.0, 0.7, 0.2, 1.5]);
         assert_eq!(uniform.emissive, [2.0, 0.5, 0.0, -1.0]);
         assert_eq!(
@@ -4712,6 +4727,115 @@ mod tests {
                 assert!(before[1] > 240, "{kind}: {before:?}");
             }
         }
+    }
+
+    /// Pictures of a material repeat and move, and each further one does its
+    /// part; one picture for metal and roughness has them as glTF does.
+    #[test]
+    fn materials_repeat_their_pictures_and_have_further_ones() {
+        let Ok(context) = pollster::block_on(GpuContext::headless()) else {
+            eprintln!("no GPU adapter; skipped");
+            return;
+        };
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let mut renderer = pollster::block_on(Renderer3d::offscreen(&context, format)).unwrap();
+        renderer
+            .set_lighting(Lighting {
+                intensity: 0.0,
+                ..Lighting::default()
+            })
+            .unwrap();
+        let picture = |pixels: &[[u8; 3]]| -> Arc<Picture> {
+            let texture = Texture {
+                width: pixels.len() as u32,
+                height: 1,
+                rgba: (pixels.iter())
+                    .flat_map(|[r, g, b]| [*r, *g, *b, 255])
+                    .collect(),
+            };
+            Arc::new(texture.into())
+        };
+        let camera = Camera3d {
+            eye: [0.0, 0.0, 3.0],
+            target: [0.0; 3],
+            ..Default::default()
+        };
+        let card = |flag: f32| Instance3d {
+            model: Mat4::from_scale(Vec3::new(3.0, 3.0, 0.1)).to_cols_array_2d(),
+            color: [1.0, 1.0, 1.0, flag],
+            values: [0.0; 4],
+            glow: [0.0; 4],
+        };
+        let mut target = None;
+        let mut draw = |renderer: &mut Renderer3d, handle: u32, flag: f32| {
+            renderer
+                .render_to(&mut target, [64, 64], &[(handle, &[card(flag)])], &camera)
+                .unwrap();
+            let all = read_pixels(&context, target.as_ref().unwrap());
+            all[32 * 64..33 * 64].to_vec()
+        };
+        // One black and one white half, once, five times and shifted by one.
+        let mut asset = axiom_assets::builtin::Primitive::Cube.asset().unwrap();
+        asset.texture = picture(&[[0; 3], [255; 3]]);
+        let handle = renderer.upload_asset(&asset).unwrap();
+        let mut changes = |tiling: [f32; 2], offset: [f32; 2]| {
+            let settings = MaterialSettings {
+                tiling,
+                offset,
+                ..Default::default()
+            };
+            renderer.set_material(handle, settings).unwrap();
+            let row = draw(&mut renderer, handle, crate::scene3d::UNLIT);
+            let light: Vec<bool> = row.iter().map(|pixel| pixel[0] > 128).collect();
+            let count = light.windows(2).filter(|pair| pair[0] != pair[1]).count();
+            (count, light[2])
+        };
+        let (count, first) = changes([1.0; 2], [0.0; 2]);
+        assert_eq!(count, 1);
+        assert_eq!(changes([1.0; 2], [0.5, 0.0]), (1, !first));
+        assert!(changes([5.0, 1.0], [0.0; 2]).0 >= 7);
+
+        // Its own light by a picture, red to the one side only.
+        let pbr = |emissive: f32| {
+            Some(axiom_assets::PbrMaterial {
+                metallic: 1.0,
+                roughness: 1.0,
+                emissive: [emissive; 3],
+            })
+        };
+        asset.texture = Picture::white();
+        asset.material.pbr = pbr(1.0);
+        asset.maps.emissive = Some(picture(&[[255, 0, 0], [0, 0, 0]]));
+        let glowing = renderer.upload_asset(&asset).unwrap();
+        let row = draw(&mut renderer, glowing, 1.0);
+        let (a, b) = (row[4], row[59]);
+        assert!(
+            a[0].abs_diff(b[0]) > 40 && a[1].abs_diff(b[1]) < 4,
+            "{a:?} {b:?}"
+        );
+        // The light from around is kept out of the corners.
+        asset.maps = axiom_assets::Maps::default();
+        asset.material.pbr = pbr(0.0);
+        let open = renderer.upload_asset(&asset).unwrap();
+        asset.maps.occlusion = Some(picture(&[[0; 3]]));
+        let shut = renderer.upload_asset(&asset).unwrap();
+        let (open, shut) = (
+            draw(&mut renderer, open, 1.0)[32],
+            draw(&mut renderer, shut, 1.0)[32],
+        );
+        assert!(open[0] > 5 && shut[0] == 0, "{open:?} {shut:?}");
+        // Blue says it is no metal, whatever the red says: it is lighter.
+        asset.maps = axiom_assets::Maps::default();
+        let both = picture(&[[255, 255, 0]]);
+        (asset.maps.metallic, asset.maps.roughness) = (Some(both.clone()), Some(both.clone()));
+        let packed = renderer.upload_asset(&asset).unwrap();
+        asset.maps.roughness = Some(picture(&[[255, 255, 0]]));
+        let apart = renderer.upload_asset(&asset).unwrap();
+        let (packed, apart) = (
+            draw(&mut renderer, packed, 1.0)[32],
+            draw(&mut renderer, apart, 1.0)[32],
+        );
+        assert!(packed[0] > apart[0] + 10, "{packed:?} {apart:?}");
     }
 
     #[test]

@@ -122,6 +122,15 @@ fn update(ctx) {
 
 A shader that several materials share is compiled once. Materials that are in the scene from the start need no preparing: the game begins when their shaders are ready.
 
+## Tiling and further pictures
+
+- **Tiling**: how often the pictures of the material are laid on the surface: set 20 and 20 for a floor of 40×40. **Offset** moves them, `0.5` by half. Both work on all pictures of the material.
+- **Metallic map** and **Roughness map** are multiplied with their sliders. The red is taken. When both are one file, the metal comes from the blue and the roughness from the green, as in glTF.
+- **Emission map** is multiplied with “Emission”. Choosing one turns a white emission on by itself when there was none.
+- **Occlusion map** keeps the light from all around out of cracks. It does nothing to the sun and to lamps.
+
+The import of glTF and FBX takes these maps by itself. Import models again that were imported before: right-click the file, **Import again**.
+
 ## Fog
 
 The **Lighting** window, the section **Fog**. Far things go over into its colour. It is off by default.

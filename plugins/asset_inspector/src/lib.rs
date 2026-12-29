@@ -9,11 +9,13 @@ use axiom_plugin_sdk::prelude::*;
 
 const PANEL: &str = "section";
 const SHADERS: [&str; 4] = ["standard", "legacy", "unlit", "custom"];
-const MAPS: [(&str, &str); 4] = [
+const MAPS: [(&str, &str); 6] = [
     ("albedo", "Альбедо"),
     ("normal", "Нормали"),
     ("metallic_map", "Карта металличности"),
     ("roughness_map", "Карта шероховатости"),
+    ("emissive_map", "Карта свечения"),
+    ("occlusion_map", "Карта затенения"),
 ];
 const NONE: &str = "—";
 
@@ -25,6 +27,29 @@ struct AssetSection {
     fingers: bool,
     /// The bones the lists offer, by what they are called there.
     bones: Vec<(String, String)>,
+}
+
+/// A pair of numbers of the material: its first and second axis.
+fn set_pair(material: &mut Value, field: &str, usual: f64, value: &Value) -> PluginResult<()> {
+    let axis = value["axis"].as_u64().filter(|axis| *axis < 2);
+    let number = value["value"].as_f64().filter(|value| value.is_finite());
+    let (Some(axis), Some(number)) = (axis, number) else {
+        return Err(PluginError::invalid("expected an axis and a number"));
+    };
+    if material[field].is_null() {
+        material[field] = json!([usual, usual]);
+    }
+    material[field][axis as usize] = json!(number);
+    Ok(())
+}
+
+/// A picture of its own light is seen only with a colour of it.
+fn light_up(material: &mut Value) {
+    let emissive = &mut material["pbr"]["emissive"];
+    let dark = |list: &Vec<Value>| list.iter().all(|part| part.as_f64() == Some(0.0));
+    if emissive.as_array().is_none_or(dark) {
+        *emissive = json!([1.0, 1.0, 1.0]);
+    }
 }
 
 fn number(value: &Value, pointer: &str, default: f64) -> f64 {
@@ -102,6 +127,17 @@ fn material_panel(context: &Value) -> Ui {
                 false,
                 key,
             )],
+        ));
+    }
+    for (label, key, usual) in [
+        ("Повтор картинки", "tiling", 1.0),
+        ("Сдвиг картинки", "offset", 0.0),
+    ] {
+        let pair = (0..2).map(|axis| number(definition, &format!("/{key}/{axis}"), usual));
+        rows.push(Ui::property(
+            label,
+            [Ui::vector(pair, 0.05, key)
+                .with_hint("Сколько раз картинки материала повторяются на поверхности и насколько сдвинуты, вширь и ввысь")],
         ));
     }
     rows.push(Ui::property(
@@ -636,8 +672,12 @@ fn apply(material: &mut Value, field: &str, value: &Value) -> PluginResult<()> {
                 .ok_or_else(|| PluginError::invalid("unknown shader"))?;
             material["shader"] = json!(shader);
         }
-        "custom_shader" | "albedo" | "normal" | "metallic_map" | "roughness_map" => {
+        "custom_shader" | "albedo" | "normal" | "metallic_map" | "roughness_map"
+        | "emissive_map" | "occlusion_map" => {
             material[field] = json!(value.as_str().filter(|path| *path != NONE));
+            if field == "emissive_map" && !material[field].is_null() {
+                light_up(material);
+            }
         }
         "tint" => {
             let channels: Vec<f64> = value
@@ -649,6 +689,8 @@ fn apply(material: &mut Value, field: &str, value: &Value) -> PluginResult<()> {
             }
             material["tint"] = json!(channels);
         }
+        "tiling" => set_pair(material, field, 1.0, value)?,
+        "offset" => set_pair(material, field, 0.0, value)?,
         "normal_strength" => material["normal_strength"] = json!(float()?),
         "metallic" => material["pbr"]["metallic"] = json!(float()?),
         "roughness" => material["pbr"]["roughness"] = json!(float()?),

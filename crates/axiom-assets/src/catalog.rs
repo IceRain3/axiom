@@ -118,6 +118,9 @@ fn inspect(root: &Path, path: &Path) -> Option<CatalogEntry> {
         normal.validate().ok()?;
         import::resolve(root, Path::new(&normal.texture)).ok()?;
     }
+    for name in manifest.maps.iter() {
+        import::resolve(root, Path::new(name)).ok()?;
+    }
     Some(CatalogEntry {
         path: name,
         manifest,

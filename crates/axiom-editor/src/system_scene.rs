@@ -1209,6 +1209,7 @@ impl Viewport {
                             mesh: asset.mesh.clone(),
                             texture: frame.clone().into(),
                             normal_texture: None,
+                            maps: Default::default(),
                             material: asset.material.clone(),
                         };
                         self.renderer.replace_asset(handle, &copy)?;

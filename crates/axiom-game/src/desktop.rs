@@ -37,7 +37,6 @@ use winit::window::{Window, WindowId};
 struct Batch {
     asset: Option<Arc<Asset>>,
     settings: MaterialSettings,
-    maps: [Option<Arc<Picture>>; 2],
     shader: Option<CustomShader>,
     handle: u32,
     /// The batch whose mesh and look it has, if the card can share them.
@@ -51,8 +50,7 @@ impl Batch {
         let Some(asset) = &self.asset else {
             return Ok(());
         };
-        self.handle =
-            renderer.upload_asset_maps(asset, [self.maps[0].as_ref(), self.maps[1].as_ref()])?;
+        self.handle = renderer.upload_asset(asset)?;
         renderer.set_material(self.handle, self.settings)?;
         if let Some(shader) = &self.shader {
             pollster::block_on(renderer.set_surface_shader(self.handle, shader))?;
@@ -81,10 +79,12 @@ impl Batch {
     fn pictures(&self) -> Vec<(Arc<Picture>, bool)> {
         let own = self.asset.iter().flat_map(|asset| {
             let normal = asset.normal_texture.iter().cloned();
-            std::iter::once((asset.texture.clone(), true)).chain(normal.map(|it| (it, false)))
+            let maps = asset.maps.iter().map(|(it, colors)| (it.clone(), colors));
+            std::iter::once((asset.texture.clone(), true))
+                .chain(normal.map(|it| (it, false)))
+                .chain(maps)
         });
-        let maps = self.maps.iter().flatten().cloned();
-        own.chain(maps.map(|it| (it, false))).collect()
+        own.collect()
     }
 
     /// The same mesh and look for an object that needs vertices or a
@@ -93,7 +93,6 @@ impl Batch {
         Self {
             asset: self.asset.clone(),
             settings: self.settings,
-            maps: self.maps.clone(),
             shader: self.shader.clone(),
             handle: 0,
             like: None,
@@ -1054,7 +1053,6 @@ impl DesktopGame {
             Batch {
                 asset: None,
                 settings: MaterialSettings::default(),
-                maps: [None, None],
                 shader: None,
                 handle: 0,
                 like: None,
@@ -1077,7 +1075,6 @@ impl DesktopGame {
                     Batch {
                         asset: Some(asset),
                         settings: material,
-                        maps: [None, None],
                         shader: None,
                         handle: 0,
                         like: None,
@@ -1103,7 +1100,6 @@ impl DesktopGame {
                     Batch {
                         asset: Some(Arc::new(resolved.asset)),
                         settings: material.settings(),
-                        maps: [resolved.metallic, resolved.roughness],
                         shader: surface_shader(root, material)?,
                         handle: 0,
                         like: None,
@@ -2233,6 +2229,7 @@ impl DesktopGame {
                             mesh: asset.mesh.clone(),
                             texture: frame.clone().into(),
                             normal_texture: None,
+                            maps: Default::default(),
                             material: asset.material.clone(),
                         };
                         renderer.replace_asset(batch.handle, &copy)?;

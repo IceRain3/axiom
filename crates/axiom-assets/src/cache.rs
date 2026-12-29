@@ -203,7 +203,7 @@ pub fn asset_files(root: &Path, path: &str) -> Result<Vec<PathBuf>> {
     let mut files = vec![file];
     let named = [&manifest.mesh, &manifest.texture];
     let normal = manifest.normal_map.as_ref().map(|normal| &normal.texture);
-    for name in named.into_iter().chain(normal) {
+    for name in named.into_iter().chain(normal).chain(manifest.maps.iter()) {
         files.push(import::resolve(&root, Path::new(name))?);
     }
     Ok(files)

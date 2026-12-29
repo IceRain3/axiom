@@ -311,6 +311,8 @@ fn remap(project: &Project, from: &str, to: &str) -> Option<Project> {
             &mut material.normal,
             &mut material.metallic_map,
             &mut material.roughness_map,
+            &mut material.emissive_map,
+            &mut material.occlusion_map,
         ]
         .into_iter()
         .flatten()
@@ -375,6 +377,8 @@ pub fn references(project: &Project, path: &str) -> Vec<String> {
             &material.normal,
             &material.metallic_map,
             &material.roughness_map,
+            &material.emissive_map,
+            &material.occlusion_map,
         ]
         .into_iter()
         .flatten()

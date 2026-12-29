@@ -216,6 +216,9 @@ pub struct Manifest {
     pub pbr: Option<PbrMaterial>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub normal_map: Option<NormalMap>,
+    /// Further pictures of the material.
+    #[serde(default, skip_serializing_if = "MapNames::is_empty")]
+    pub maps: MapNames,
     /// Skin (`.askin`) deforming this mesh with a model's bones.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skin: Option<String>,
@@ -232,6 +235,86 @@ pub struct Manifest {
     /// Numbers for a shader of the project (`material.values`).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub values: [f32; 4],
+}
+
+/// Pictures of a PBR material besides its colour and its normals: paths
+/// under the asset root.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MapNames {
+    /// How metallic, by its red; one picture for this and the roughness has
+    /// them in blue and green, as glTF does.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub metallic: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub roughness: Option<String>,
+    /// The colour of its own light, times the material's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub emissive: Option<String>,
+    /// How much of the light from all around gets there, by its red.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub occlusion: Option<String>,
+}
+
+impl MapNames {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &String> {
+        let all = [
+            &self.metallic,
+            &self.roughness,
+            &self.emissive,
+            &self.occlusion,
+        ];
+        all.into_iter().flatten()
+    }
+
+    /// The pictures, each as `read` gives it.
+    pub fn read(&self, mut read: impl FnMut(&str) -> Result<Arc<Picture>>) -> Result<Maps> {
+        let mut one = |name: &Option<String>| name.as_deref().map(&mut read).transpose();
+        let metallic = one(&self.metallic)?;
+        let roughness = match self.roughness == self.metallic {
+            true => metallic.clone(),
+            false => one(&self.roughness)?,
+        };
+        Ok(Maps {
+            metallic,
+            roughness,
+            emissive: one(&self.emissive)?,
+            occlusion: one(&self.occlusion)?,
+        })
+    }
+}
+
+/// The pictures of [`MapNames`].
+#[derive(Debug, Default, Clone)]
+pub struct Maps {
+    pub metallic: Option<Arc<Picture>>,
+    pub roughness: Option<Arc<Picture>>,
+    pub emissive: Option<Arc<Picture>>,
+    pub occlusion: Option<Arc<Picture>>,
+}
+
+impl Maps {
+    /// One picture has how metallic and how rough it is.
+    pub fn packed(&self) -> bool {
+        let both = self.metallic.as_ref().zip(self.roughness.as_ref());
+        both.is_some_and(|(metallic, roughness)| Arc::ptr_eq(metallic, roughness))
+    }
+
+    /// All there are, and whether they are colours.
+    pub fn iter(&self) -> impl Iterator<Item = (&Arc<Picture>, bool)> {
+        let all = [
+            (&self.metallic, false),
+            (&self.roughness, false),
+            (&self.emissive, true),
+            (&self.occlusion, false),
+        ];
+        let all = all.into_iter();
+        all.filter_map(|(picture, colors)| Some((picture.as_ref()?, colors)))
+    }
 }
 
 impl Manifest {
@@ -312,6 +395,24 @@ pub struct MaterialSettings {
     /// Numbers for a shader of the project (`material.values`).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub values: [f32; 4],
+    /// How often the pictures are there across and down, and how far they
+    /// are shifted, in pictures.
+    #[serde(default = "once", skip_serializing_if = "is_once")]
+    pub tiling: [f32; 2],
+    #[serde(default, skip_serializing_if = "is_unmoved")]
+    pub offset: [f32; 2],
+}
+
+pub(crate) fn once() -> [f32; 2] {
+    [1.0; 2]
+}
+
+pub(crate) fn is_once(tiling: &[f32; 2]) -> bool {
+    *tiling == once()
+}
+
+pub(crate) fn is_unmoved(offset: &[f32; 2]) -> bool {
+    *offset == [0.0; 2]
 }
 
 impl Default for MaterialSettings {
@@ -325,6 +426,8 @@ impl Default for MaterialSettings {
             blend: Blend::Opaque,
             cutoff: CUTOFF,
             values: [0.0; 4],
+            tiling: once(),
+            offset: [0.0; 2],
         }
     }
 }
@@ -340,6 +443,8 @@ impl MaterialSettings {
             blend: manifest.blend,
             cutoff: manifest.cutoff,
             values: manifest.values,
+            tiling: once(),
+            offset: [0.0; 2],
         }
     }
 
@@ -347,6 +452,8 @@ impl MaterialSettings {
         if self.tint.iter().any(|v| !(0.0..=1.0).contains(v))
             || !(0.0..=2.0).contains(&self.normal_strength)
             || self.values.iter().any(|value| !value.is_finite())
+            || (self.tiling.iter().chain(&self.offset))
+                .any(|value| !(-10_000.0..=10_000.0).contains(value))
             || !(0.0..=1.0).contains(&self.cutoff)
             || (!has_normal && (self.normal_strength != 0.0 || self.normal_flip_y))
         {
@@ -366,6 +473,7 @@ pub struct Asset {
     pub mesh: Mesh,
     pub texture: Arc<Picture>,
     pub normal_texture: Option<Arc<Picture>>,
+    pub maps: Maps,
     pub material: Manifest,
 }
 
@@ -408,6 +516,9 @@ impl Asset {
         if let Some(texture) = &self.normal_texture {
             texture.validate()?;
         }
+        for (picture, _) in self.maps.iter() {
+            picture.validate()?;
+        }
         if let Some(normal) = &self.material.normal_map {
             normal.validate()?;
             if self.normal_texture.is_none() {
@@ -418,7 +529,10 @@ impl Asset {
     }
 
     pub fn pictures(&self) -> impl Iterator<Item = &Arc<Picture>> {
-        std::iter::once(&self.texture).chain(&self.normal_texture)
+        let maps = self.maps.iter().map(|(picture, _)| picture);
+        std::iter::once(&self.texture)
+            .chain(&self.normal_texture)
+            .chain(maps)
     }
 
     /// Logical decoded payload; excludes paths, metadata and allocator overhead.
@@ -430,6 +544,12 @@ impl Asset {
                 self.normal_texture
                     .as_ref()
                     .map_or(0, |texture| texture.payload_bytes()),
+            )
+            .saturating_add(
+                self.maps
+                    .iter()
+                    .map(|(texture, _)| texture.payload_bytes())
+                    .sum(),
             )
     }
 
@@ -633,10 +753,17 @@ impl AssetStore {
             } else {
                 None
             };
+            let maps = material.maps.read(|name| {
+                let path = import::resolve(root, Path::new(name))?;
+                let picture = Picture::read(&path)?;
+                files.push(path);
+                Ok(picture)
+            })?;
             let asset = Asset {
                 mesh,
                 texture,
                 normal_texture,
+                maps,
                 material,
             };
             asset.validate()?;
@@ -735,12 +862,14 @@ mod tests {
             },
             texture: Picture::white(),
             normal_texture: None,
+            maps: Default::default(),
             material: Manifest {
                 mesh: "native".into(),
                 texture: "native".into(),
                 tint: [1.0; 4],
                 pbr: None,
                 normal_map: None,
+                maps: Default::default(),
                 skin: None,
                 shapes: None,
                 sides: Default::default(),

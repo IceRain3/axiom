@@ -9,7 +9,9 @@ use crate::gltf_import::{
     MAX_SKIN_JOINTS,
 };
 use crate::shapes::{MeshShape, MeshShapes, SHAPES_VERSION};
-use crate::{companions, decode_mesh, import, Manifest, NormalMap, PbrMaterial, MAX_VERTICES};
+use crate::{
+    companions, decode_mesh, import, Manifest, MapNames, NormalMap, PbrMaterial, MAX_VERTICES,
+};
 use axiom_core::Result;
 use axiom_scene::{Document, Node, Scene, MAX_NODES};
 use glam::{Mat4, Quat, Vec3};
@@ -467,6 +469,7 @@ impl Builder<'_> {
                 0.0
             }
         };
+        let mut maps = MapNames::default();
         let (tint, texture, normal_map, pbr) = match material {
             Some(material) => {
                 let pbr = &material.pbr;
@@ -509,12 +512,28 @@ impl Builder<'_> {
                         strength: 1.0,
                         flip_y: false,
                     });
-                let metallic = unit(pbr.metalness.value_vec4.x);
+                let mut map = |own: &ufbx::MaterialMap| {
+                    let texture = own.texture.as_ref().filter(|_| own.texture_enabled);
+                    texture.and_then(|texture| self.texture(texture))
+                };
+                maps = MapNames {
+                    metallic: map(&pbr.metalness),
+                    roughness: map(&pbr.roughness),
+                    emissive: map(&pbr.emission_color),
+                    occlusion: map(&pbr.ambient_occlusion),
+                };
+                // A picture replaces the number, which may be 0 beside it.
+                let mapped = |map: &Option<String>, number: f32| match map {
+                    Some(_) => 1.0,
+                    None => number,
+                };
+                let metallic = mapped(&maps.metallic, unit(pbr.metalness.value_vec4.x));
                 let roughness = if pbr.roughness.has_value {
                     unit(pbr.roughness.value_vec4.x)
                 } else {
                     0.6
                 };
+                let roughness = mapped(&maps.roughness, roughness);
                 let emissive = [
                     unit(pbr.emission_color.value_vec4.x * pbr.emission_factor.value_vec4.x),
                     unit(pbr.emission_color.value_vec4.y * pbr.emission_factor.value_vec4.x),
@@ -562,6 +581,7 @@ impl Builder<'_> {
             tint,
             pbr: Some(pbr),
             normal_map,
+            maps,
             skin: skin_file,
             shapes: shapes_file,
             sides: Default::default(),

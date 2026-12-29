@@ -21,6 +21,8 @@ struct Material {
     emissive: vec4<f32>,
     sides: vec4<f32>,
     values: vec4<f32>,
+    uv: vec4<f32>,
+    maps: vec4<f32>,
 }
 @group(1) @binding(0) var base_color: texture_2d<f32>;
 @group(1) @binding(1) var base_sampler: sampler;
@@ -42,7 +44,7 @@ fn vs_cutout(
 ) -> CutoutOut {
     var out: CutoutOut;
     out.position = light.view_projection * mat4x4<f32>(a, b, c, d) * vec4<f32>(position, 1.0);
-    out.uv = uv;
+    out.uv = uv * material.uv.xy + material.uv.zw;
     return out;
 }
 

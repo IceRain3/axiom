@@ -26,6 +26,12 @@ pub struct SurfaceMaterial {
     pub normal: Option<String>,
     pub metallic_map: Option<String>,
     pub roughness_map: Option<String>,
+    /// The colour of its own light, times `pbr.emissive`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emissive_map: Option<String>,
+    /// How much of the light from all around gets there, by its red.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub occlusion_map: Option<String>,
     pub tint: [f32; 4],
     pub pbr: PbrMaterial,
     pub normal_strength: f32,
@@ -40,6 +46,12 @@ pub struct SurfaceMaterial {
     /// Numbers for a custom shader (`material.values`).
     #[serde(default, skip_serializing_if = "super::is_zero")]
     pub values: [f32; 4],
+    /// How often the pictures are there across and down, and how far they
+    /// are shifted, in pictures.
+    #[serde(default = "super::once", skip_serializing_if = "super::is_once")]
+    pub tiling: [f32; 2],
+    #[serde(default, skip_serializing_if = "super::is_unmoved")]
+    pub offset: [f32; 2],
 }
 
 impl Default for SurfaceMaterial {
@@ -51,6 +63,8 @@ impl Default for SurfaceMaterial {
             normal: None,
             metallic_map: None,
             roughness_map: None,
+            emissive_map: None,
+            occlusion_map: None,
             tint: [1.0; 4],
             pbr: PbrMaterial {
                 metallic: 0.0,
@@ -63,6 +77,8 @@ impl Default for SurfaceMaterial {
             blend: Blend::Opaque,
             cutoff: super::CUTOFF,
             values: [0.0; 4],
+            tiling: super::once(),
+            offset: [0.0; 2],
         }
     }
 }
@@ -181,8 +197,7 @@ fn read_texture(root: &Path, path: &str) -> Result<Arc<Picture>> {
 pub struct SurfaceTextures {
     pub albedo: Arc<Picture>,
     pub normal: Option<Arc<Picture>>,
-    pub metallic: Option<Arc<Picture>>,
-    pub roughness: Option<Arc<Picture>>,
+    pub maps: super::Maps,
 }
 
 impl SurfaceMaterial {
@@ -201,6 +216,18 @@ impl SurfaceMaterial {
             blend: self.blend,
             cutoff: self.cutoff,
             values: self.values,
+            tiling: self.tiling,
+            offset: self.offset,
+        }
+    }
+
+    /// Its pictures but for the colour and the normals.
+    fn maps(&self) -> super::MapNames {
+        super::MapNames {
+            metallic: self.metallic_map.clone(),
+            roughness: self.roughness_map.clone(),
+            emissive: self.emissive_map.clone(),
+            occlusion: self.occlusion_map.clone(),
         }
     }
 
@@ -210,6 +237,8 @@ impl SurfaceMaterial {
             &self.normal,
             &self.metallic_map,
             &self.roughness_map,
+            &self.emissive_map,
+            &self.occlusion_map,
             &self.custom_shader,
         ]
         .into_iter()
@@ -248,8 +277,7 @@ impl SurfaceMaterial {
         Ok(SurfaceTextures {
             albedo: read(&self.albedo)?.unwrap_or_else(Picture::white),
             normal: read(&self.normal)?,
-            metallic: read(&self.metallic_map)?,
-            roughness: read(&self.roughness_map)?,
+            maps: self.maps().read(|path| read_texture(root, path))?,
         })
     }
 
@@ -264,6 +292,7 @@ impl SurfaceMaterial {
             },
             texture: textures.albedo,
             normal_texture: textures.normal,
+            maps: textures.maps,
             material: super::Manifest {
                 mesh: mesh_asset.material.mesh.clone(),
                 texture: self
@@ -277,6 +306,7 @@ impl SurfaceMaterial {
                     strength: self.normal_strength,
                     flip_y: self.normal_flip_y,
                 }),
+                maps: self.maps(),
                 skin: mesh_asset.material.skin.clone(),
                 shapes: mesh_asset.material.shapes.clone(),
                 sides: self.sides,
@@ -286,18 +316,12 @@ impl SurfaceMaterial {
             },
         };
         asset.validate()?;
-        Ok(ResolvedSurface {
-            asset,
-            metallic: textures.metallic,
-            roughness: textures.roughness,
-        })
+        Ok(ResolvedSurface { asset })
     }
 }
 
 pub struct ResolvedSurface {
     pub asset: Asset,
-    pub metallic: Option<Arc<Picture>>,
-    pub roughness: Option<Arc<Picture>>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
@@ -378,8 +402,8 @@ mod tests {
         assert_eq!(resolved.asset.mesh.indices, base.mesh.indices);
         assert_eq!(resolved.asset.mesh.vertices.len(), base.mesh.vertices.len());
         assert_eq!(resolved.asset.material.tint, material.tint);
-        assert!(resolved.metallic.is_some());
-        assert!(resolved.roughness.is_none());
+        assert!(resolved.asset.maps.metallic.is_some());
+        assert!(resolved.asset.maps.roughness.is_none());
         assert!(validate_path("../bad.ppm").is_err());
     }
 
