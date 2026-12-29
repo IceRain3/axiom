@@ -562,10 +562,21 @@ struct Arrived {
     given: Option<std::sync::mpsc::Receiver<Result<Given>>>,
 }
 
-type Given = (
-    Vec<axiom_render::gpu3d::HeldPicture>,
-    Vec<axiom_render::gpu3d::HeldMesh>,
-);
+/// What the card has of a scene that is on its way.
+struct Given {
+    pictures: Vec<axiom_render::gpu3d::HeldPicture>,
+    meshes: Vec<axiom_render::gpu3d::HeldMesh>,
+    skins: Vec<axiom_render::gpu3d::HeldSkin>,
+    effects: axiom_render::gpu3d::HeldEffects,
+    looks: Looks,
+}
+
+/// Pictures of effects and the interface with its letters, on the card.
+struct Looks {
+    textures: crate::effects::EffectTextures,
+    canvas: crate::ui_canvas::CanvasPainter,
+    errors: Vec<String>,
+}
 
 /// A scene that is read and started, with its meshes and pictures decoded:
 /// all that needs neither the window nor the graphics card.
@@ -590,6 +601,8 @@ pub struct DesktopGame {
     /// were last deformed at.
     skins: Vec<(String, crate::skinning::SkinnedMesh)>,
     skin_stamp: Option<(u64, u64)>,
+    /// Kept until the first frame binds them.
+    held_skins: Vec<axiom_render::gpu3d::HeldSkin>,
     /// Cloth stamps already uploaded, by object.
     cloth_stamps: BTreeMap<u32, u64>,
     particles: crate::particles::SceneParticles,
@@ -837,6 +850,7 @@ impl DesktopGame {
             pointer: Default::default(),
             last_camera: None,
             window: None,
+            held_skins: Vec::new(),
             renderer: None,
             lit: None,
             cursor: crate::Cursor::default(),
@@ -1219,15 +1233,21 @@ impl DesktopGame {
         if let Some(proxy) = self.proxy.clone() {
             wait_apart(&mut renderer, proxy)?;
         }
-        self.dress(renderer)
+        self.dress(renderer, None)
     }
 
     /// The scene's assets in a renderer that has none.
-    fn dress(&mut self, mut renderer: Renderer3d) -> Result<Renderer3d> {
+    fn dress(&mut self, mut renderer: Renderer3d, looks: Option<Looks>) -> Result<Renderer3d> {
         self.settings.apply(&mut renderer)?;
         // What the renderer before this one had.
         self.lit = None;
         self.effect_textures = Default::default();
+        let given = looks.is_some();
+        if let Some(looks) = looks {
+            self.effect_textures = looks.textures;
+            self.canvas = looks.canvas;
+            looks.errors.iter().for_each(|error| eprintln!("{error}"));
+        }
         for error in self.effect_textures.sync(
             &mut renderer,
             &self.root,
@@ -1238,7 +1258,9 @@ impl DesktopGame {
         }
         self.videos.unload(&mut renderer);
         self.ui.unload(&mut renderer);
-        self.canvas.unload(&mut renderer);
+        if !given {
+            self.canvas.unload(&mut renderer);
+        }
         self.texts.unload(&mut renderer);
         // It belongs to the renderer before this one.
         self.meshes = Default::default();
@@ -1582,9 +1604,9 @@ impl DesktopGame {
                     return Err(Error("the scene could not be read".into()))
                 }
             };
-            let game = ready()?;
+            let mut game = ready()?;
             let given = match &self.renderer {
-                Some(renderer) => Some(Self::give(&game, renderer)?),
+                Some(renderer) => Some(Self::give(&mut game, renderer)?),
                 None => None,
             };
             coming.here = Some(Box::new(Arrived { game, given }));
@@ -1599,20 +1621,14 @@ impl DesktopGame {
                 return Err(Error("the pictures could not be given to the card".into()))
             }
         };
-        if let (Some(renderer), Some((pictures, meshes))) = (&mut self.renderer, &given) {
-            pictures
-                .iter()
-                .for_each(|picture| renderer.adopt_picture(picture));
-            meshes.iter().for_each(|mesh| renderer.adopt_mesh(mesh));
-        }
         let here = coming.here.take().expect("the scene is here");
-        self.enter_scene(here.game)?;
+        self.enter_scene(here.game, given)?;
         Ok(true)
     }
 
     /// Have a thread give the card what a scene needs.
     fn give(
-        game: &DesktopGame,
+        game: &mut DesktopGame,
         renderer: &Renderer3d,
     ) -> Result<std::sync::mpsc::Receiver<Result<Given>>> {
         let pictures: Vec<_> = game.batches.values().flat_map(Batch::pictures).collect();
@@ -1622,6 +1638,17 @@ impl DesktopGame {
         let whole = |batch: &&Batch| !(shares && batch.like.is_some());
         let meshes = game.batches.values().filter(whole);
         let meshes: Vec<_> = meshes.filter_map(|batch| batch.asset.clone()).collect();
+        let mut skins = BTreeMap::new();
+        for (_, mesh) in game.skins.iter().filter(|_| shares) {
+            let unposed = mesh.unposed();
+            skins.entry(unposed.id()).or_insert(unposed);
+        }
+        let root = game.root.clone();
+        let effects = game.effects.components().clone();
+        let particles: Vec<String> = game.particles.images().map(str::to_owned).collect();
+        let size = renderer.size();
+        let interface = game.runtime.interface_at(size.map(|side| side as f32));
+        let parents = game.settings.parents.clone();
         let mut uploader = renderer.uploader();
         let (tell, given) = std::sync::mpsc::channel();
         std::thread::Builder::new()
@@ -1633,7 +1660,41 @@ impl DesktopGame {
                         pictures.map(|(picture, colors)| uploader.picture(picture, *colors));
                     let pictures = pictures.collect::<Result<_>>()?;
                     let meshes = meshes.iter().map(|mesh| uploader.mesh(mesh));
-                    Ok((pictures, meshes.collect::<Result<_>>()?))
+                    let meshes = meshes.collect::<Result<_>>()?;
+                    let skins = skins.values().map(|unposed| {
+                        unposed.with(|vertices, binding| uploader.skin(vertices, binding))
+                    });
+                    let skins = skins.collect::<Result<_>>()?;
+                    let mut textures = crate::effects::EffectTextures::default();
+                    let particles = particles.iter().map(String::as_str);
+                    let errors = textures.sync(&mut uploader, &root, &effects, particles);
+                    let mut canvas = crate::ui_canvas::CanvasPainter::default();
+                    canvas.set_root(&root);
+                    if let Some(interface) = &interface {
+                        let world = |id: u32| interface.worlds.get(&id).copied();
+                        canvas.read_ahead(
+                            &mut uploader,
+                            &crate::ui_canvas::CanvasScene {
+                                components: &interface.components,
+                                layout: &interface.layout,
+                                widgets: &interface.widgets,
+                                parents: &parents,
+                                world: &world,
+                                stamp: None,
+                            },
+                        )?;
+                    }
+                    Ok(Given {
+                        pictures,
+                        meshes,
+                        skins,
+                        effects: uploader.take_effects(),
+                        looks: Looks {
+                            textures,
+                            canvas,
+                            errors,
+                        },
+                    })
                 };
                 // Nobody listens when the game has ended.
                 let _ = tell.send(give());
@@ -1643,7 +1704,7 @@ impl DesktopGame {
     }
 
     /// Continue with another scene in the same window.
-    fn enter_scene(&mut self, mut next: DesktopGame) -> Result<()> {
+    fn enter_scene(&mut self, mut next: DesktopGame, given: Option<Given>) -> Result<()> {
         next.runtime
             .restore_script_memory(self.runtime.game().script_memory());
         next.loader = self.loader.clone();
@@ -1692,12 +1753,50 @@ impl DesktopGame {
         // The renderer goes on with its compiled shaders.
         if let Some(mut renderer) = self.renderer.take() {
             renderer.start_over()?;
-            next.renderer = Some(next.dress(renderer)?);
+            // Meshes find what was given as long as it is held.
+            let _held;
+            let looks = match given {
+                Some(given) => {
+                    let (pictures, meshes) = (given.pictures.iter(), given.meshes.iter());
+                    pictures.for_each(|picture| renderer.adopt_picture(picture));
+                    meshes.for_each(|mesh| renderer.adopt_mesh(mesh));
+                    given
+                        .skins
+                        .iter()
+                        .for_each(|skin| renderer.adopt_skin(skin));
+                    renderer.adopt_effects(given.effects);
+                    _held = (given.pictures, given.meshes);
+                    next.held_skins = given.skins;
+                    Some(given.looks)
+                }
+                None => None,
+            };
+            next.renderer = Some(next.dress(renderer, looks)?);
         }
         next.last = Instant::now();
         next.shown_at = next.last;
-        let mut old = std::mem::replace(self, next);
-        old.runtime.shutdown()
+        let old = std::mem::replace(self, next);
+        let DesktopGame {
+            mut runtime,
+            settings,
+            batches,
+            skins,
+            particles,
+            effects,
+            ..
+        } = old;
+        // Thousands of objects are let go of while the new scene is shown.
+        let gone = move || {
+            if let Err(error) = runtime.shutdown() {
+                eprintln!("AXIOM: the scene before ended with an error: {error}");
+            }
+            drop((runtime, settings, batches, skins, particles, effects));
+        };
+        std::thread::Builder::new()
+            .name("axiom-farewell".into())
+            .spawn(gone)
+            .map(|_| ())
+            .map_err(|error| Error(format!("the scene before needs a thread: {error}")))
     }
 
     /// The game up to now, whether or not there is a frame to draw.
@@ -2024,6 +2123,7 @@ impl DesktopGame {
                     .view_projection(size[0].max(1) as f32 / size[1].max(1) as f32)
                     .ok()
             });
+            let places = game.places();
             let mut character = crate::skinning::Character::default();
             for (key, mesh) in &mut self.skins {
                 // Nobody sees it under a model a script gave the object.
@@ -2035,7 +2135,7 @@ impl DesktopGame {
                 if let (false, Some(view), Some(world)) = (
                     settings.update_when_offscreen,
                     view,
-                    game.node_world(mesh.node),
+                    places.world(mesh.node),
                 ) {
                     let (min, max) = mesh.bind_bounds();
                     let grow = (max - min).max_element() * 0.5;
@@ -2051,12 +2151,13 @@ impl DesktopGame {
                 if let Some(batch) = self.batches.get(key.as_str()) {
                     mesh.set_shapes(game.shapes(mesh.node));
                     mesh.show_of(&mut character, renderer, batch.handle, |id| {
-                        game.node_world(id)
+                        places.world(id)
                     })?;
                 }
             }
             self.skin_stamp = Some(stamp);
         }
+        self.held_skins.clear();
         // Cloth meshes take the simulated vertices when they change.
         if let Some(physics) = game.physics() {
             for cloth in physics.cloths() {
@@ -2312,7 +2413,8 @@ impl DesktopGame {
             );
         }
         if let Some(components) = game.ui_components() {
-            let world = |id: u32| game.node_world(id);
+            let places = game.places();
+            let world = |id: u32| places.world(id);
             self.canvas.draw(
                 renderer,
                 &crate::ui_canvas::CanvasScene {
@@ -2655,7 +2757,7 @@ impl Host {
         let mut game = (opening.load)()?;
         steps.done("scene");
         game.enter(self.proxy.clone());
-        match game.dress(renderer) {
+        match game.dress(renderer, None) {
             Ok(renderer) => game.renderer = Some(renderer),
             Err(error) => {
                 let _ = game.runtime.shutdown();

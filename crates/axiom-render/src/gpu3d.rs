@@ -21,7 +21,7 @@ use self::environment::EnvironmentMaps;
 pub use self::mips::TEXTURE_QUALITY;
 use self::post::{PostProcess, HDR_FORMAT};
 use self::shadow::ShadowMap;
-pub use self::skin::{SharedBones, SkinBinding};
+pub use self::skin::{HeldSkin, SharedBones, SkinBinding};
 use self::timing::GpuTimer;
 use crate::effects::{EffectFrame, VisualEffectDraw};
 use crate::environment::{EnvironmentSettings, RADIANCE_SCALE, SPECULAR_LEVELS};
@@ -381,9 +381,110 @@ pub struct Uploader {
     context: GpuContext,
     way: PictureWay,
     made: HashMap<(u64, bool), Arc<GpuPicture>>,
+    skins: skin::SkinPipeline,
+    effects: effects::EffectUploader,
+    held: BTreeMap<u32, effects::EffectTexture>,
+}
+
+/// Textures of effects and the interface a thread gave the card
+/// ([`Uploader::take_effects`]).
+pub struct HeldEffects(BTreeMap<u32, effects::EffectTexture>);
+
+/// Takes pictures for effects and the interface: the renderer, or a thread
+/// for a scene that is on its way.
+pub trait TextureTaker {
+    fn upload_effect_texture(&mut self, texture: &Texture) -> Result<u32>;
+    fn replace_effect_texture(&mut self, handle: u32, texture: &Texture) -> Result<()>;
+    /// Rows of a picture whose size stays and that was changed in them.
+    fn update_effect_texture(
+        &mut self,
+        handle: u32,
+        texture: &Texture,
+        rows: std::ops::Range<u32>,
+    ) -> Result<()>;
+    fn unload_effect_texture(&mut self, handle: u32) -> Result<()>;
+}
+
+impl TextureTaker for Renderer3d {
+    fn upload_effect_texture(&mut self, texture: &Texture) -> Result<u32> {
+        Renderer3d::upload_effect_texture(self, texture)
+    }
+
+    fn replace_effect_texture(&mut self, handle: u32, texture: &Texture) -> Result<()> {
+        Renderer3d::replace_effect_texture(self, handle, texture)
+    }
+
+    fn update_effect_texture(
+        &mut self,
+        handle: u32,
+        texture: &Texture,
+        rows: std::ops::Range<u32>,
+    ) -> Result<()> {
+        if self
+            .effect_gpu
+            .write_rows(&self.gpu.queue, handle, texture, rows)?
+        {
+            return Ok(());
+        }
+        Renderer3d::replace_effect_texture(self, handle, texture)
+    }
+
+    fn unload_effect_texture(&mut self, handle: u32) -> Result<()> {
+        Renderer3d::unload_effect_texture(self, handle)
+    }
+}
+
+impl TextureTaker for Uploader {
+    fn upload_effect_texture(&mut self, texture: &Texture) -> Result<u32> {
+        texture.validate()?;
+        if self.held.len() >= crate::effects::MAX_EFFECT_TEXTURES {
+            return Err(Error("effect texture limit exceeded".into()));
+        }
+        let texture = &*self.context.fit(texture);
+        let (device, queue) = (&self.context.device, &self.context.queue);
+        let (handle, made) = self.effects.give(device, queue, texture);
+        self.held.insert(handle, made);
+        Ok(handle)
+    }
+
+    fn replace_effect_texture(&mut self, handle: u32, texture: &Texture) -> Result<()> {
+        texture.validate()?;
+        let texture = &*self.context.fit(texture);
+        let (device, queue) = (&self.context.device, &self.context.queue);
+        let slot = self.held.get_mut(&handle);
+        let slot = slot.ok_or_else(|| Error("unknown effect texture".into()))?;
+        *slot = self.effects.make(device, queue, texture);
+        Ok(())
+    }
+
+    fn update_effect_texture(
+        &mut self,
+        handle: u32,
+        texture: &Texture,
+        rows: std::ops::Range<u32>,
+    ) -> Result<()> {
+        let slot = self.held.get(&handle);
+        let slot = slot.ok_or_else(|| Error("unknown effect texture".into()))?;
+        if slot.write_rows(&self.context.queue, texture, rows)? {
+            return Ok(());
+        }
+        self.replace_effect_texture(handle, texture)
+    }
+
+    fn unload_effect_texture(&mut self, handle: u32) -> Result<()> {
+        let gone = self.held.remove(&handle);
+        gone.map(|_| ())
+            .ok_or_else(|| Error("unknown effect texture".into()))
+    }
 }
 
 impl Uploader {
+    /// What was given through [`TextureTaker`], for
+    /// [`Renderer3d::adopt_effects`]; the numbers stay.
+    pub fn take_effects(&mut self) -> HeldEffects {
+        HeldEffects(std::mem::take(&mut self.held))
+    }
+
     pub fn picture(&mut self, picture: &Arc<Picture>, colors: bool) -> Result<HeldPicture> {
         let key = (picture.id(), colors);
         let made = match self.made.get(&key) {
@@ -1585,7 +1686,15 @@ impl Renderer3d {
             made: known
                 .filter_map(|(key, known)| Some((*key, known.upgrade()?)))
                 .collect(),
+            skins: self.skinner.pipeline(),
+            effects: self.effect_gpu.texture_uploader(),
+            held: BTreeMap::new(),
         }
+    }
+
+    /// Take in textures of an [`Uploader`], after [`Self::start_over`].
+    pub fn adopt_effects(&mut self, held: HeldEffects) {
+        self.effect_gpu.adopt(held.0);
     }
 
     /// Meshes find a picture of an [`Uploader`] as long as it is held.
@@ -1617,11 +1726,15 @@ impl Renderer3d {
             None,
             [None; 2],
         )?;
-        self.meshes = MeshPool::new(mesh);
+        let meshes = std::mem::replace(&mut self.meshes, MeshPool::new(mesh));
         self.surface_pipelines.clear();
         self.custom_pipelines = None;
         self.geometries = Default::default();
-        self.effect_gpu.forget_scene();
+        let textures = self.effect_gpu.forget_scene();
+        // To let go of thousands of buffers takes a while.
+        let gone = (meshes, textures);
+        let thread = std::thread::Builder::new().name("axiom-farewell".into());
+        let _ = thread.spawn(move || drop(gone));
         self.effect_frame = EffectFrame::default();
         self.post_settings = PostSettings::default();
         self.lighting = Lighting::default();
@@ -1635,6 +1748,22 @@ impl Renderer3d {
         self.extension_specs.clear();
         self.extensions.clear();
         self.set_shadows(ShadowSettings::default())
+    }
+
+    /// Shadow maps of the size that is set, before a frame draws into them.
+    /// Settings may change several times until then.
+    fn fit_shadows(&mut self) {
+        let resolution = self.shadows.resolution;
+        if self.shadows.enabled && self.shadow_map.resize(&self.gpu.device, resolution) {
+            self.camera_group = camera_group(
+                &self.gpu.device,
+                &self.camera_layout,
+                &self.camera,
+                &self.shadow_map,
+                &self.environment_maps,
+                &self.lamps,
+            );
+        }
     }
 
     /// Fill the window with one colour, while there is nothing else to show.
@@ -1672,6 +1801,9 @@ impl Renderer3d {
         self.pipelines.all().for_each(Building::begin);
         self.shadow_map.cutout.begin();
         self.effect_gpu.begin_rest();
+        if self.can_skin() {
+            self.skinner.pipeline().begin(&self.gpu.device);
+        }
         let textures = self.effect_gpu.texture_layout();
         self.screen
             .pipeline(&self.gpu.device, self.gpu.config.format, textures);
@@ -1775,17 +1907,6 @@ impl Renderer3d {
         settings.validate()?;
         let most = self.gpu.device.limits().max_texture_dimension_2d;
         let resolution = settings.resolution.min(most);
-        // Maps nobody draws into may stay as they are.
-        if settings.enabled && self.shadow_map.resize(&self.gpu.device, resolution) {
-            self.camera_group = camera_group(
-                &self.gpu.device,
-                &self.camera_layout,
-                &self.camera,
-                &self.shadow_map,
-                &self.environment_maps,
-                &self.lamps,
-            );
-        }
         self.shadows = ShadowSettings {
             resolution,
             ..settings
@@ -2256,6 +2377,7 @@ impl Renderer3d {
             impl FnOnce(&wgpu::Device, &wgpu::Queue, &mut wgpu::CommandEncoder, &wgpu::TextureView),
         >,
     ) -> Result<()> {
+        self.fit_shadows();
         let skins = self.encode_skins();
         let wardrobe = Wardrobe {
             builtin: &self.pipelines,

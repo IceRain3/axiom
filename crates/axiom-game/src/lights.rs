@@ -54,11 +54,12 @@ pub fn cone_degrees(spot_angle: f32) -> (f32, f32) {
 impl Game {
     /// The lights that shine now.
     pub fn live_lights(&self, lights: &[SceneLight]) -> Vec<LiveLight> {
+        let places = self.places();
         lights
             .iter()
             .filter_map(|light| {
                 let look = self.look(light.node)?.light.filter(|look| look.on)?;
-                let matrix = self.node_world(light.node)?;
+                let matrix = places.world(light.node)?;
                 Some(LiveLight {
                     kind: light.kind,
                     shadows: light.shadows,

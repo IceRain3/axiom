@@ -6,13 +6,13 @@
 //! asking for it. So the bones of all meshes go to the card in one write,
 //! copies of one mesh have their vertices side by side in one buffer
 //! ([`Page`]), and one call works them all out.
-use super::{Renderer3d, Vertex};
+use super::{Renderer3d, Uploader, Vertex};
 use crate::visibility::Bounds;
 use axiom_core::{Error, Result};
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3, Vec3A};
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use wgpu::util::DeviceExt;
 
 /// Bones of a mesh and how its vertices hang on them.
@@ -141,7 +141,7 @@ pub struct SharedBones {
 
 #[derive(Default)]
 pub(super) struct Skinner {
-    pipeline: Option<(wgpu::ComputePipeline, wgpu::BindGroupLayout)>,
+    pipeline: SkinPipeline,
     /// Some mesh waits for its vertices.
     waiting: bool,
     known: HashMap<u64, Weak<Unposed>>,
@@ -159,12 +159,131 @@ pub(super) struct Skinner {
     groups: HashMap<u64, wgpu::BindGroup>,
 }
 
-impl Skinner {
-    fn pipeline(
-        &mut self,
+/// Bones a thread gave the card ([`Uploader::skin`]).
+pub struct HeldSkin {
+    id: u64,
+    unposed: Arc<Unposed>,
+}
+
+impl Uploader {
+    /// What [`Renderer3d::bind_skin`] gives the card.
+    pub fn skin(
+        &self,
+        vertices: &[axiom_assets::Vertex],
+        binding: &SkinBinding<'_>,
+    ) -> Result<HeldSkin> {
+        // The scene cannot do without.
+        self.skins.get(&self.context.device);
+        Ok(HeldSkin {
+            id: binding.id,
+            unposed: Arc::new(Unposed::new(&self.context.device, vertices, binding)?),
+        })
+    }
+}
+
+impl Unposed {
+    fn new(
         device: &wgpu::Device,
-    ) -> &(wgpu::ComputePipeline, wgpu::BindGroupLayout) {
-        self.pipeline.get_or_insert_with(|| {
+        vertices: &[axiom_assets::Vertex],
+        binding: &SkinBinding<'_>,
+    ) -> Result<Self> {
+        let count = vertices.len();
+        let fits = |joint: u16, weight: f32| weight == 0.0 || usize::from(joint) < binding.joints;
+        let mut influences = binding.influences.iter();
+        if binding.influences.len() != count
+            || binding.boxes.len() != binding.joints
+            || binding.shapes.iter().any(|shape| shape.len() != count)
+            || !influences.all(|(joints, weights)| {
+                joints
+                    .iter()
+                    .zip(weights)
+                    .all(|(j, w)| w.is_finite() && fits(*j, *w))
+            })
+        {
+            return Err(Error("the bones do not belong to the mesh".into()));
+        }
+        let bound: Vec<Bound> = vertices
+            .iter()
+            .zip(binding.influences)
+            .map(|(vertex, (joints, weights))| Bound {
+                position: vertex.position,
+                joints_low: [joints[0], joints[1]],
+                normal: vertex.normal,
+                joints_high: [joints[2], joints[3]],
+                weights: *weights,
+            })
+            .collect();
+        let bound = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Axiom unposed vertices"),
+            contents: bytemuck::cast_slice(&bound),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
+        let wide = |v: [f32; 3]| [v[0], v[1], v[2], 0.0];
+        let deltas = binding.shapes.iter().flatten();
+        let mut deltas: Vec<Delta> = deltas
+            .map(|(position, normal)| Delta {
+                position: wide(*position),
+                normal: wide(*normal),
+            })
+            .collect();
+        let bytes = std::mem::size_of_val(deltas.as_slice()) as u64;
+        let most = u64::from(device.limits().max_storage_buffer_binding_size);
+        if bytes > most {
+            return Err(Error(format!(
+                "the {} shapes of the mesh take {} MiB on the graphics card of at most {}: use fewer of them or a simpler mesh",
+                binding.shapes.len(),
+                bytes >> 20,
+                most >> 20
+            )));
+        }
+        let far = |shape: &Vec<([f32; 3], [f32; 3])>| {
+            let ways = shape.iter().map(|(by, _)| Vec3::from_array(*by).length());
+            ways.fold(0.0, f32::max)
+        };
+        let reach = binding.shapes.iter().map(far).collect();
+        // The card wants something to look at even when there are none.
+        deltas.resize(deltas.len().max(1), Delta::zeroed());
+        let deltas = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Axiom shapes"),
+            contents: bytemuck::cast_slice(&deltas),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
+        let own: Vec<Vertex> = vertices.iter().map(Vertex::from).collect();
+        let whole = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Axiom unposed mesh"),
+            contents: bytemuck::cast_slice(&own),
+            usage: wgpu::BufferUsages::COPY_SRC,
+        });
+        Ok(Self {
+            bound,
+            whole,
+            deltas,
+            reach,
+            joints: binding.joints,
+            vertices: count as u32,
+            boxes: binding
+                .boxes
+                .iter()
+                .enumerate()
+                .filter_map(|(bone, around)| {
+                    let (min, max) = (*around)?;
+                    let (middle, half) = ((min + max) * 0.5, (max - min) * 0.5);
+                    Some((bone, middle.into(), half.into()))
+                })
+                .collect(),
+            pages: Mutex::default(),
+        })
+    }
+}
+
+/// What works the vertices out: compiled once, by whoever needs it first.
+#[derive(Clone, Default)]
+pub(super) struct SkinPipeline(Arc<OnceLock<(wgpu::ComputePipeline, wgpu::BindGroupLayout)>>);
+
+impl SkinPipeline {
+    /// Compiled now, or waited for.
+    pub fn get(&self, device: &wgpu::Device) -> &(wgpu::ComputePipeline, wgpu::BindGroupLayout) {
+        self.0.get_or_init(|| {
             let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("Axiom bones"),
                 source: wgpu::ShaderSource::Wgsl(include_str!("../skin.wgsl").into()),
@@ -205,6 +324,25 @@ impl Skinner {
             });
             (pipeline, layout)
         })
+    }
+
+    /// Have a thread compile it, that no frame waits for it.
+    pub fn begin(&self, device: &wgpu::Device) {
+        if self.0.get().is_some() {
+            return;
+        }
+        let (own, device) = (self.clone(), device.clone());
+        let thread = std::thread::Builder::new().name("axiom-shaders".into());
+        // Without a thread the first frame with bones compiles it.
+        let _ = thread.spawn(move || {
+            own.get(&device);
+        });
+    }
+}
+
+impl Skinner {
+    pub fn pipeline(&self) -> SkinPipeline {
+        self.pipeline.clone()
     }
 
     /// A place for one more copy of a mesh.
@@ -273,97 +411,17 @@ impl Renderer3d {
         vertices: &[axiom_assets::Vertex],
         binding: &SkinBinding<'_>,
     ) -> Result<()> {
-        let count = vertices.len();
-        let fits = |joint: u16, weight: f32| weight == 0.0 || usize::from(joint) < binding.joints;
-        let mut influences = binding.influences.iter();
-        if binding.influences.len() != count
-            || binding.boxes.len() != binding.joints
-            || binding.shapes.iter().any(|shape| shape.len() != count)
-            || !influences.all(|(joints, weights)| {
-                joints
-                    .iter()
-                    .zip(weights)
-                    .all(|(j, w)| w.is_finite() && fits(*j, *w))
-            })
-        {
-            return Err(Error("the bones do not belong to the mesh".into()));
-        }
-        let device = &self.gpu.device;
-        let bound: Vec<Bound> = vertices
-            .iter()
-            .zip(binding.influences)
-            .map(|(vertex, (joints, weights))| Bound {
-                position: vertex.position,
-                joints_low: [joints[0], joints[1]],
-                normal: vertex.normal,
-                joints_high: [joints[2], joints[3]],
-                weights: *weights,
-            })
-            .collect();
-        let bound = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Axiom unposed vertices"),
-            contents: bytemuck::cast_slice(&bound),
-            usage: wgpu::BufferUsages::STORAGE,
-        });
-        let wide = |v: [f32; 3]| [v[0], v[1], v[2], 0.0];
-        let deltas = binding.shapes.iter().flatten();
-        let mut deltas: Vec<Delta> = deltas
-            .map(|(position, normal)| Delta {
-                position: wide(*position),
-                normal: wide(*normal),
-            })
-            .collect();
-        let bytes = std::mem::size_of_val(deltas.as_slice()) as u64;
-        let most = u64::from(device.limits().max_storage_buffer_binding_size);
-        if bytes > most {
-            return Err(Error(format!(
-                "the {} shapes of the mesh take {} MiB on the graphics card of at most {}: use fewer of them or a simpler mesh",
-                binding.shapes.len(),
-                bytes >> 20,
-                most >> 20
-            )));
-        }
-        let far = |shape: &Vec<([f32; 3], [f32; 3])>| {
-            let ways = shape.iter().map(|(by, _)| Vec3::from_array(*by).length());
-            ways.fold(0.0, f32::max)
-        };
-        let reach = binding.shapes.iter().map(far).collect();
-        // The card wants something to look at even when there are none.
-        deltas.resize(deltas.len().max(1), Delta::zeroed());
-        let deltas = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Axiom shapes"),
-            contents: bytemuck::cast_slice(&deltas),
-            usage: wgpu::BufferUsages::STORAGE,
-        });
-        let own: Vec<Vertex> = vertices.iter().map(Vertex::from).collect();
-        let whole = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Axiom unposed mesh"),
-            contents: bytemuck::cast_slice(&own),
-            usage: wgpu::BufferUsages::COPY_SRC,
-        });
-        let unposed = Arc::new(Unposed {
-            bound,
-            whole,
-            deltas,
-            reach,
-            joints: binding.joints,
-            vertices: count as u32,
-            boxes: binding
-                .boxes
-                .iter()
-                .enumerate()
-                .filter_map(|(bone, around)| {
-                    let (min, max) = (*around)?;
-                    let (middle, half) = ((min + max) * 0.5, (max - min) * 0.5);
-                    Some((bone, middle.into(), half.into()))
-                })
-                .collect(),
-            pages: Mutex::default(),
-        });
+        let unposed = Arc::new(Unposed::new(&self.gpu.device, vertices, binding)?);
         let known = &mut self.skinner.known;
         known.retain(|_, unposed| unposed.strong_count() > 0);
         known.insert(binding.id, Arc::downgrade(&unposed));
         self.hang(handle, unposed)
+    }
+
+    /// [`Self::bind_known_skin`] finds it as long as it is held.
+    pub fn adopt_skin(&mut self, held: &HeldSkin) {
+        let unposed = Arc::downgrade(&held.unposed);
+        self.skinner.known.insert(held.id, unposed);
     }
 
     /// [`Renderer3d::bind_skin`] with what another mesh was given under the
@@ -559,7 +617,6 @@ impl Renderer3d {
         let last = calls.last().map_or(0, |call| call.2);
         jobs.resize(last + JOBS_MOST, Job::zeroed());
         mixes.resize(mixes.len().max(1), Mix::zeroed());
-        self.skinner.pipeline(device);
         let Skinner {
             pipeline,
             bones,
@@ -569,7 +626,7 @@ impl Renderer3d {
             groups,
             ..
         } = &mut self.skinner;
-        let (pipeline, layout) = pipeline.as_ref().expect("made above");
+        let (pipeline, layout) = pipeline.get(device);
         let others = room(
             device,
             bones_buffer,

@@ -471,6 +471,12 @@ impl GameRuntime {
         self.change(|game| game.set_window(size, fullscreen));
     }
 
+    /// See [`Game::interface_at`].
+    pub fn interface_at(&mut self, screen: [f32; 2]) -> Option<crate::Interface> {
+        let services = self.app.engine_mut().services_mut();
+        services.get_mut::<Game>()?.interface_at(screen)
+    }
+
     /// See [`Game::edit_text`].
     pub fn edit_text(&mut self, edit: &crate::ui_edit::TextEdit) {
         if let Some(game) = self.app.engine_mut().services_mut().get_mut::<Game>() {

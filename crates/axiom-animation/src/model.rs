@@ -1563,6 +1563,7 @@ impl Clock {
 /// node's world matrix. World matrices come from whatever drives the scene
 /// (the editor's authored pose, an animator, a running game).
 #[cfg(feature = "skin")]
+#[derive(Clone)]
 pub struct Deformer {
     rest: Arc<Rest>,
     /// The influences used when they are not all (see

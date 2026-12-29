@@ -282,8 +282,9 @@ impl MeshPainter {
         // Bones are on their way between two ticks where the card moves them.
         if renderer.can_skin() || worn.stamp != stamp {
             mesh.set_shapes(game.shapes(node));
+            let places = game.places();
             mesh.show_of(&mut self.character, renderer, *handle, |id| {
-                game.node_world(id)
+                places.world(id)
             })?;
             worn.stamp = stamp;
         }

@@ -4754,7 +4754,7 @@ impl EffectTextures {
     /// Returns a message for each image that could not be loaded (once).
     pub fn sync<'a>(
         &mut self,
-        renderer: &mut axiom_render::gpu3d::Renderer3d,
+        renderer: &mut dyn axiom_render::gpu3d::TextureTaker,
         root: &std::path::Path,
         components: &'a EffectComponents,
         others: impl IntoIterator<Item = &'a str>,

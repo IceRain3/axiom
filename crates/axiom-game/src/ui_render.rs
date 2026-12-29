@@ -38,6 +38,8 @@ pub struct FontAtlas {
     row: u32,
     /// The texture changed since the last upload.
     dirty: bool,
+    /// Rows of the texture that changed since then.
+    rows: std::ops::Range<u32>,
 }
 
 impl Default for FontAtlas {
@@ -83,6 +85,7 @@ impl FontAtlas {
             cursor: [1, 1],
             row: 0,
             dirty: true,
+            rows: 0..ATLAS,
         }
     }
 
@@ -154,7 +157,7 @@ impl FontAtlas {
                 });
                 self.cursor[0] += width + 1;
                 self.row = self.row.max(height);
-                self.dirty = true;
+                self.touch(y0..y0 + height);
                 Glyph {
                     cell: [x0, y0, width, height],
                     offset: [bounds.min.x, bounds.min.y],
@@ -171,7 +174,7 @@ impl FontAtlas {
         self.glyphs.clear();
         self.cursor = [1, 1];
         self.row = 0;
-        self.dirty = true;
+        self.touch(0..ATLAS);
     }
 
     /// Glyph boxes of one line of text in its own units (top-left at
@@ -249,7 +252,18 @@ impl FontAtlas {
 
     /// Whether the atlas changed since the last call.
     pub(crate) fn take_dirty(&mut self) -> bool {
+        self.rows = 0..0;
         std::mem::take(&mut self.dirty)
+    }
+
+    fn touch(&mut self, rows: std::ops::Range<u32>) {
+        let all = &mut self.rows;
+        *all = if all.start >= all.end {
+            rows
+        } else {
+            all.start.min(rows.start)..all.end.max(rows.end)
+        };
+        self.dirty = true;
     }
 
     /// Forget every glyph (the atlas is full).
@@ -258,7 +272,7 @@ impl FontAtlas {
     }
 
     pub(crate) fn mark_dirty(&mut self) {
-        self.dirty = true;
+        self.touch(0..ATLAS);
     }
 }
 
@@ -350,13 +364,22 @@ impl Fonts {
         changed
     }
 
+    /// Wait for the fonts that are being read. True: some came.
+    pub fn settle(&mut self) -> bool {
+        let jobs = self.slots.iter().filter_map(|slot| slot.job.as_ref());
+        jobs.for_each(Job::settle);
+        self.poll()
+    }
+
     /// Put the letters that are new on the graphics card.
-    pub fn upload(&mut self, renderer: &mut Renderer3d) -> Result<()> {
+    pub fn upload(&mut self, renderer: &mut dyn axiom_render::gpu3d::TextureTaker) -> Result<()> {
         for slot in &mut self.slots {
+            let rows = slot.atlas.rows.clone();
             if slot.atlas.take_dirty() {
                 match slot.handle {
+                    // A new letter is some rows, not four megabytes.
                     Some(handle) => {
-                        renderer.replace_effect_texture(handle, slot.atlas.texture())?
+                        renderer.update_effect_texture(handle, slot.atlas.texture(), rows)?
                     }
                     None => {
                         let handle = renderer.upload_effect_texture(slot.atlas.texture())?;

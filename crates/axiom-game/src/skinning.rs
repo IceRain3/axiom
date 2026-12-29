@@ -89,6 +89,53 @@ impl Character {
     }
 }
 
+/// A mesh with bones before any pose: one for all copies of a number.
+#[cfg(feature = "render")]
+pub struct UnposedMesh {
+    deformer: Deformer,
+    shapes: Option<Arc<MeshShapes>>,
+}
+
+#[cfg(feature = "render")]
+impl UnposedMesh {
+    pub fn id(&self) -> u64 {
+        self.deformer.id()
+    }
+
+    /// Its vertices and how they hang on the bones, as the card wants it.
+    pub fn with<T>(
+        &self,
+        give: impl FnOnce(&[axiom_assets::Vertex], &axiom_render::gpu3d::SkinBinding<'_>) -> T,
+    ) -> T {
+        let (vertices, influences) = self.deformer.bound();
+        let influences: Vec<_> = influences.iter().map(|i| (i.joints, i.weights)).collect();
+        let binding = axiom_render::gpu3d::SkinBinding {
+            influences: &influences,
+            joints: self.deformer.joint_count(),
+            boxes: self.deformer.joint_boxes(),
+            shapes: self.dense_shapes(),
+            id: self.deformer.id(),
+        };
+        give(vertices, &binding)
+    }
+
+    /// The shapes for the graphics card: every vertex in each.
+    fn dense_shapes(&self) -> Vec<Vec<([f32; 3], [f32; 3])>> {
+        let count = self.deformer.bound().0.len();
+        let shapes = self.shapes.iter().flat_map(|own| &own.shapes);
+        shapes
+            .map(|shape| {
+                let mut all = vec![([0.0; 3], [0.0; 3]); count];
+                for (at, vertex) in shape.vertices.iter().enumerate() {
+                    let normal = shape.normals.get(at).copied().unwrap_or_default();
+                    all[*vertex as usize] = (shape.positions[at], normal);
+                }
+                all
+            })
+            .collect()
+    }
+}
+
 pub struct SkinnedMesh {
     pub node: u32,
     /// Bone node of each skin joint.
@@ -313,16 +360,8 @@ impl SkinnedMesh {
             self.bound = Some(handle);
         }
         if self.bound != Some(handle) {
-            let (vertices, influences) = self.deformer.bound();
-            let influences: Vec<_> = influences.iter().map(|i| (i.joints, i.weights)).collect();
-            let binding = axiom_render::gpu3d::SkinBinding {
-                influences: &influences,
-                joints: self.deformer.joint_count(),
-                boxes: self.deformer.joint_boxes(),
-                shapes: self.dense_shapes(),
-                id: self.deformer.id(),
-            };
-            renderer.bind_skin(handle, vertices, &binding)?;
+            self.unposed()
+                .with(|vertices, binding| renderer.bind_skin(handle, vertices, binding))?;
             self.bound = Some(handle);
         }
         let binds = self.deformer.inverse_binds();
@@ -344,21 +383,13 @@ impl SkinnedMesh {
         renderer.pose_with(handle, shared)
     }
 
-    /// The shapes for the graphics card: every vertex in each.
+    /// What the card needs of it whatever its pose, for a thread to give.
     #[cfg(feature = "render")]
-    fn dense_shapes(&self) -> Vec<Vec<([f32; 3], [f32; 3])>> {
-        let count = self.deformer.bound().0.len();
-        let shapes = self.shapes.iter().flat_map(|own| &own.shapes);
-        shapes
-            .map(|shape| {
-                let mut all = vec![([0.0; 3], [0.0; 3]); count];
-                for (at, vertex) in shape.vertices.iter().enumerate() {
-                    let normal = shape.normals.get(at).copied().unwrap_or_default();
-                    all[*vertex as usize] = (shape.positions[at], normal);
-                }
-                all
-            })
-            .collect()
+    pub fn unposed(&self) -> UnposedMesh {
+        UnposedMesh {
+            deformer: self.deformer.clone(),
+            shapes: self.shapes.clone(),
+        }
     }
 
     pub fn vertices(&self) -> &[axiom_assets::Vertex] {
@@ -734,6 +765,21 @@ mod tests {
                     .sum::<u64>()
             };
             assert!(green(&glows) > green(&before) * 5 / 4);
+            // Another scene whose meshes a thread gives the card.
+            if renderer.can_skin() {
+                let (uploader, unposed) = (renderer.uploader(), by_card.unposed());
+                let give = move || unposed.with(|mesh, bones| uploader.skin(mesh, bones));
+                let held = std::thread::spawn(give).join().unwrap().unwrap();
+                renderer.start_over().unwrap();
+                renderer.adopt_skin(&held);
+                let handle = renderer.upload_asset(&asset).unwrap();
+                assert!(renderer
+                    .bind_known_skin(handle, by_card.unposed().id())
+                    .unwrap());
+                by_card.reset();
+                assert!(by_card.show(&mut renderer, handle, world).unwrap());
+                assert!(draw(&mut renderer, handle, instance) == before);
+            }
         }
         // Shapes of another mesh are refused by name.
         std::fs::write(

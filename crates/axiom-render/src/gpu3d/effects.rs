@@ -14,6 +14,8 @@ use axiom_core::{Error, Result};
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3, Vec4};
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
 
 const COMMON: &str = include_str!("../effects_common.wgsl");
 const EFFECTS: &str = include_str!("../effects.wgsl");
@@ -129,8 +131,10 @@ struct GpuVisualEffect {
     last: VfxParams,
 }
 
-struct EffectTexture {
+pub(super) struct EffectTexture {
     group: wgpu::BindGroup,
+    texture: wgpu::Texture,
+    size: [u32; 2],
 }
 
 pub(super) struct EffectRenderer {
@@ -147,10 +151,9 @@ pub(super) struct EffectRenderer {
     camera_group: wgpu::BindGroup,
     projectors: wgpu::Buffer,
     projector_group: wgpu::BindGroup,
-    sampler: wgpu::Sampler,
     white: wgpu::BindGroup,
     textures: BTreeMap<u32, EffectTexture>,
-    next_texture: u32,
+    textures_of: EffectUploader,
     /// Alpha, additive and sprite vertices.
     vertices: [Option<(wgpu::Buffer, usize)>; 3],
     particles: Option<(wgpu::Buffer, usize)>,
@@ -339,7 +342,12 @@ impl EffectRenderer {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let white = texture_group(device, queue, &texture_layout, &sampler, &Texture::white());
+        let textures_of = EffectUploader {
+            layout: texture_layout.clone(),
+            sampler,
+            next: Arc::new(AtomicU32::new(1)),
+        };
+        let white = textures_of.make(device, queue, &Texture::white()).group;
         Self {
             camera_layout,
             depth_layout,
@@ -354,10 +362,9 @@ impl EffectRenderer {
             projectors,
             projector_group,
             white,
+            textures_of,
             texture_layout,
-            sampler,
             textures: BTreeMap::new(),
-            next_texture: 1,
             vertices: [None, None, None],
             particles: None,
             flares,
@@ -381,14 +388,18 @@ impl EffectRenderer {
         if self.textures.len() >= MAX_EFFECT_TEXTURES {
             return Err(Error("effect texture limit exceeded".into()));
         }
-        let group = texture_group(device, queue, &self.texture_layout, &self.sampler, texture);
-        let handle = self.next_texture;
-        self.next_texture = self
-            .next_texture
-            .checked_add(1)
-            .ok_or_else(|| Error("effect texture handles exhausted".into()))?;
-        self.textures.insert(handle, EffectTexture { group });
+        let (handle, made) = self.textures_of.give(device, queue, texture);
+        self.textures.insert(handle, made);
         Ok(handle)
+    }
+
+    pub(super) fn texture_uploader(&self) -> EffectUploader {
+        self.textures_of.clone()
+    }
+
+    /// Take in textures another thread gave the card.
+    pub(super) fn adopt(&mut self, made: BTreeMap<u32, EffectTexture>) {
+        self.textures.extend(made);
     }
 
     /// Replace an effect texture's image (video frames).
@@ -404,8 +415,26 @@ impl EffectRenderer {
             .textures
             .get_mut(&handle)
             .ok_or_else(|| Error("unknown effect texture".into()))?;
-        slot.group = texture_group(device, queue, &self.texture_layout, &self.sampler, texture);
+        // The same size takes the new picture as it is.
+        if slot.size == [texture.width, texture.height] {
+            write(queue, &slot.texture, texture, 0..texture.height);
+        } else {
+            *slot = self.textures_of.make(device, queue, texture);
+        }
         Ok(())
+    }
+
+    /// See [`EffectTexture::write_rows`].
+    pub(super) fn write_rows(
+        &self,
+        queue: &wgpu::Queue,
+        handle: u32,
+        texture: &Texture,
+        rows: std::ops::Range<u32>,
+    ) -> Result<bool> {
+        let slot = self.textures.get(&handle);
+        let slot = slot.ok_or_else(|| Error("unknown effect texture".into()))?;
+        slot.write_rows(queue, texture, rows)
     }
 
     /// The bind group of an effect texture (white when none or unknown).
@@ -439,10 +468,10 @@ impl EffectRenderer {
     }
 
     /// Let go of what a scene uploaded; the pipelines stay.
-    pub(super) fn forget_scene(&mut self) {
-        self.textures.clear();
+    pub(super) fn forget_scene(&mut self) -> BTreeMap<u32, EffectTexture> {
         self.effects.clear();
         self.time = 0.0;
+        std::mem::take(&mut self.textures)
     }
 
     /// Build no more than what is asked for, until [`Self::begin_rest`].
@@ -1238,58 +1267,117 @@ impl EffectRenderer {
     }
 }
 
-fn texture_group(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    layout: &wgpu::BindGroupLayout,
-    sampler: &wgpu::Sampler,
-    texture: &Texture,
-) -> wgpu::BindGroup {
-    let size = wgpu::Extent3d {
-        width: texture.width,
-        height: texture.height,
-        depth_or_array_layers: 1,
-    };
-    let gpu = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("Axiom effect texture"),
-        size,
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8UnormSrgb,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
-    });
+/// Rows of the pixels into a texture of their size.
+fn write(queue: &wgpu::Queue, into: &wgpu::Texture, texture: &Texture, rows: std::ops::Range<u32>) {
+    let long = texture.width as usize * 4;
     queue.write_texture(
         wgpu::TexelCopyTextureInfo {
-            texture: &gpu,
+            texture: into,
             mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
+            origin: wgpu::Origin3d {
+                x: 0,
+                y: rows.start,
+                z: 0,
+            },
             aspect: wgpu::TextureAspect::All,
         },
-        &texture.rgba,
+        &texture.rgba[rows.start as usize * long..rows.end as usize * long],
         wgpu::TexelCopyBufferLayout {
             offset: 0,
             bytes_per_row: Some(texture.width * 4),
-            rows_per_image: Some(texture.height),
+            rows_per_image: Some(rows.len() as u32),
         },
-        size,
+        wgpu::Extent3d {
+            width: texture.width,
+            height: rows.len() as u32,
+            depth_or_array_layers: 1,
+        },
     );
-    let view = gpu.create_view(&Default::default());
-    device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("Axiom effect texture"),
-        layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(&view),
+}
+
+impl EffectTexture {
+    /// Take some rows of the picture; false when it has another size.
+    pub(super) fn write_rows(
+        &self,
+        queue: &wgpu::Queue,
+        texture: &Texture,
+        rows: std::ops::Range<u32>,
+    ) -> Result<bool> {
+        if self.size != [texture.width, texture.height] {
+            return Ok(false);
+        }
+        texture.validate()?;
+        let rows = rows.start..rows.end.min(texture.height);
+        if !rows.is_empty() {
+            write(queue, &self.texture, texture, rows);
+        }
+        Ok(true)
+    }
+}
+
+/// Makes effect textures, on any thread: the numbers of them all are of one
+/// row.
+#[derive(Clone)]
+pub(super) struct EffectUploader {
+    layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    next: Arc<AtomicU32>,
+}
+
+impl EffectUploader {
+    pub fn give(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        texture: &Texture,
+    ) -> (u32, EffectTexture) {
+        let handle = self.next.fetch_add(1, Ordering::Relaxed);
+        (handle, self.make(device, queue, texture))
+    }
+
+    pub fn make(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        texture: &Texture,
+    ) -> EffectTexture {
+        let size = [texture.width, texture.height];
+        let gpu = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Axiom effect texture"),
+            size: wgpu::Extent3d {
+                width: texture.width,
+                height: texture.height,
+                depth_or_array_layers: 1,
             },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::Sampler(sampler),
-            },
-        ],
-    })
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        write(queue, &gpu, texture, 0..texture.height);
+        let view = gpu.create_view(&Default::default());
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Axiom effect texture"),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+        });
+        EffectTexture {
+            group,
+            texture: gpu,
+            size,
+        }
+    }
 }
 
 fn projector_uniform(projector: &crate::effects::ProjectorDraw) -> ProjectorUniform {

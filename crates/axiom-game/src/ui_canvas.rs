@@ -13,7 +13,7 @@ use crate::ui_widgets::{
 use axiom_assets::Texture;
 use axiom_core::{Error, Result};
 use axiom_render::effects::{EffectBlend, EffectVertex, ScreenBatch, ScreenVertex, SpriteBatch};
-use axiom_render::gpu3d::Renderer3d;
+use axiom_render::gpu3d::{Renderer3d, TextureTaker};
 use glam::{Mat4, Vec2, Vec3};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -219,7 +219,7 @@ impl CanvasPainter {
     /// The texture of a picture. Those of the first drawing are read at
     /// once; what scripts name later is read off the frame, and `None`
     /// until then.
-    fn image(&mut self, renderer: &mut Renderer3d, path: &str) -> Option<(u32, [u32; 2])> {
+    fn image(&mut self, renderer: &mut dyn TextureTaker, path: &str) -> Option<(u32, [u32; 2])> {
         if path.is_empty() {
             return None;
         }
@@ -250,7 +250,7 @@ impl CanvasPainter {
         self.images[path]
     }
 
-    fn take_image(&mut self, renderer: &mut Renderer3d, path: String, read: Result<Texture>) {
+    fn take_image(&mut self, renderer: &mut dyn TextureTaker, path: String, read: Result<Texture>) {
         let loaded = read.and_then(|texture| {
             let handle = renderer.upload_effect_texture(&texture)?;
             Ok((handle, [texture.width, texture.height]))
@@ -262,7 +262,7 @@ impl CanvasPainter {
     }
 
     /// Take in pictures that were read. True: something looks different.
-    fn poll_images(&mut self, renderer: &mut Renderer3d) -> bool {
+    fn poll_images(&mut self, renderer: &mut dyn TextureTaker) -> bool {
         let done: Vec<(String, Result<Texture>)> = self
             .reading
             .iter()
@@ -280,7 +280,7 @@ impl CanvasPainter {
     /// before it.
     fn picture(
         &mut self,
-        renderer: &mut Renderer3d,
+        renderer: &mut dyn TextureTaker,
         node: u32,
         path: &str,
     ) -> Option<(u32, [u32; 2])> {
@@ -343,6 +343,19 @@ impl CanvasPainter {
         }
     }
 
+    /// Read the fonts and pictures of a scene and draw its letters, on a
+    /// thread: its first frame then finds all of it on the card.
+    pub fn read_ahead(&mut self, taker: &mut dyn TextureTaker, scene: &CanvasScene) -> Result<()> {
+        if scene.layout.canvases.is_empty() {
+            return Ok(());
+        }
+        self.paint_all(taker, scene)?;
+        if self.fonts.settle() {
+            self.paint_all(taker, scene)?;
+        }
+        Ok(())
+    }
+
     /// Queue the canvases on the renderer (screen layer and sprites).
     pub fn draw(&mut self, renderer: &mut Renderer3d, scene: &CanvasScene) -> Result<()> {
         if scene.layout.canvases.is_empty() {
@@ -390,7 +403,7 @@ impl CanvasPainter {
     /// Paint the canvases anew, in batches.
     fn paint_all(
         &mut self,
-        renderer: &mut Renderer3d,
+        renderer: &mut dyn TextureTaker,
         scene: &CanvasScene,
     ) -> Result<(Vec<ScreenBatch>, Vec<SpriteBatch>)> {
         let (mut screen, mut sprites) = (Vec::<ScreenBatch>::new(), Vec::<SpriteBatch>::new());
@@ -460,7 +473,12 @@ impl CanvasPainter {
         Ok((screen, sprites))
     }
 
-    fn paint(&mut self, renderer: &mut Renderer3d, scene: &CanvasScene, painter: &mut Painter) {
+    fn paint(
+        &mut self,
+        renderer: &mut dyn TextureTaker,
+        scene: &CanvasScene,
+        painter: &mut Painter,
+    ) {
         let layout = scene.layout;
         let mut canvases: Vec<_> = layout.canvases.iter().collect();
         canvases.sort_by_key(|canvas| (canvas.settings.sort_order, canvas.node));
@@ -574,7 +592,7 @@ impl CanvasPainter {
     #[allow(clippy::too_many_arguments)]
     fn paint_rect(
         &mut self,
-        renderer: &mut Renderer3d,
+        renderer: &mut dyn TextureTaker,
         scene: &CanvasScene,
         painter: &mut Painter,
         rect: &UiRect,
@@ -1303,6 +1321,102 @@ mod tests {
                 assert_eq!(covered(at, 0.0, across), 0);
             }
         }
+    }
+
+    /// What a thread read and drew ahead is found by the first frame, in a
+    /// renderer that began anew; letters that come later join the others.
+    #[test]
+    fn an_interface_drawn_ahead_looks_like_one_drawn_at_once() {
+        use axiom_render::gpu3d::GpuContext;
+        let Ok(context) = pollster::block_on(GpuContext::headless()) else {
+            eprintln!("no GPU adapter; skipped");
+            return;
+        };
+        let root = std::env::temp_dir().join(format!("axiom-ahead-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("Red.ppm"),
+            b"P6 2 2 255\n\xff\0\0\xff\0\0\xff\0\0\xff\0\0",
+        )
+        .unwrap();
+        let rect = |y: f32| {
+            serde_json::json!({"anchor_min": [0.5, 0.5], "anchor_max": [0.5, 0.5],
+                "anchored_position": [0.0, y], "size_delta": [120.0, 40.0]})
+        };
+        let make = |text: &str| -> UiComponents {
+            serde_json::from_value(serde_json::json!({
+                "canvases": {"1": {}},
+                "rect_transforms": {"2": rect(30.0), "3": rect(-30.0)},
+                "texts": {"2": {"text": text, "font_size": 24.0}},
+                "images": {"3": {"sprite": "Red.ppm"}},
+            }))
+            .unwrap()
+        };
+        let node = |node, parent| crate::ui::UiNode {
+            node,
+            parent,
+            alive: true,
+        };
+        let nodes = [node(1, None), node(2, Some(1)), node(3, Some(1))];
+        let widgets = WidgetRuntime::default();
+        let parents = BTreeMap::from([(2, 1), (3, 1)]);
+        let format = axiom_render::gpu3d::wgpu::TextureFormat::Rgba8Unorm;
+        let mut renderer = pollster::block_on(Renderer3d::offscreen(&context, format)).unwrap();
+        let draw = |painter: &mut CanvasPainter, renderer: &mut Renderer3d, text: &str| {
+            let components = make(text);
+            let layout = crate::ui::layout(&components, &nodes, [160.0, 120.0]);
+            let scene = CanvasScene {
+                components: &components,
+                layout: &layout,
+                widgets: &widgets,
+                parents: &parents,
+                world: &|_| None,
+                stamp: None,
+            };
+            renderer.effects_mut().clear();
+            painter.draw(renderer, &scene).unwrap();
+            let mut target = None;
+            let camera = axiom_render::scene3d::Camera3d::default();
+            renderer
+                .render_to(&mut target, [160, 120], &[], &camera)
+                .unwrap();
+            context.read_pixels(target.unwrap().texture())
+        };
+        let mut plain = CanvasPainter::default();
+        plain.set_root(&root);
+        let want = draw(&mut plain, &mut renderer, "Hello");
+        let red = want.chunks(4).filter(|p| p[0] > 200 && p[1] < 60).count();
+        assert!(red > 3000, "the picture is there: {red}");
+        let later = draw(&mut plain, &mut renderer, "World");
+        assert_ne!(want, later);
+
+        let mut uploader = renderer.uploader();
+        let components = make("Hello");
+        let layout = crate::ui::layout(&components, &nodes, [160.0, 120.0]);
+        let (folder, others, texts) = (root.clone(), parents.clone(), widgets.clone());
+        let (mut ahead, held) = std::thread::spawn(move || {
+            let mut painter = CanvasPainter::default();
+            painter.set_root(&folder);
+            let scene = CanvasScene {
+                components: &components,
+                layout: &layout,
+                widgets: &texts,
+                parents: &others,
+                world: &|_| None,
+                stamp: None,
+            };
+            painter.read_ahead(&mut uploader, &scene).unwrap();
+            (painter, uploader.take_effects())
+        })
+        .join()
+        .unwrap();
+        renderer.start_over().unwrap();
+        renderer.adopt_effects(held);
+        // Nothing has to be read any more.
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(draw(&mut ahead, &mut renderer, "Hello") == want);
+        assert!(draw(&mut ahead, &mut renderer, "World") == later);
+        assert_eq!(ahead.take_errors(), Vec::<String>::new());
     }
 
     #[test]

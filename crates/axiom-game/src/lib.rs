@@ -332,6 +332,27 @@ pub struct RenderObject<'a> {
     pub front: bool,
 }
 
+/// Where the objects are shown now ([`Game::places`]).
+pub struct Places<'a> {
+    stage: &'a Stage,
+    matrices: stage::Matrices,
+}
+
+impl Places<'_> {
+    pub fn world(&self, node: u32) -> Option<Mat4> {
+        self.matrices.get(self.stage.live(node)?).copied()
+    }
+}
+
+/// The interface of a game at one moment, for a thread that draws it.
+pub struct Interface {
+    pub components: ui::UiComponents,
+    pub layout: ui::UiLayout,
+    pub widgets: ui_widgets::WidgetRuntime,
+    /// Where the canvases are.
+    pub worlds: BTreeMap<u32, glam::Mat4>,
+}
+
 /// Trusted additive setup for the actual playable world, before its reset
 /// checkpoint is created. Node IDs are translated to runtime entity IDs.
 pub struct GameSetup<'a> {
@@ -2663,6 +2684,22 @@ impl Game {
         self.stage.widgets.focused.is_some()
     }
 
+    /// The interface as a screen of this size will show it first.
+    pub fn interface_at(&mut self, screen: [f32; 2]) -> Option<Interface> {
+        self.stage.screen = screen;
+        self.step_ui();
+        let components = self.stage.ui.as_deref()?.clone();
+        let layout = self.stage.ui_layout.clone();
+        let canvases = layout.canvases.iter().map(|canvas| canvas.node);
+        let worlds = self.node_worlds(canvases).into_iter().collect();
+        Some(Interface {
+            components,
+            layout,
+            widgets: self.stage.widgets.clone(),
+            worlds,
+        })
+    }
+
     /// The UI layout of the last step (empty without canvases).
     pub fn ui_layout(&self) -> &ui::UiLayout {
         &self.stage.ui_layout
@@ -3139,6 +3176,14 @@ impl Game {
     /// The current world matrix of an object in the game.
     pub fn node_world(&self, node: u32) -> Option<Mat4> {
         self.stage.shown().get(self.stage.live(node)?).copied()
+    }
+
+    /// [`Self::node_world`] for many objects: all are looked up once.
+    pub fn places(&self) -> Places<'_> {
+        Places {
+            stage: &self.stage,
+            matrices: self.stage.shown(),
+        }
     }
 
     /// Put `camera` where camera object `node` is now: it follows its

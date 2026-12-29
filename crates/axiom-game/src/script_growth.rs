@@ -1203,7 +1203,7 @@ pub(crate) fn finish_builds(engine: &Engine, cell: &Cell) -> Outcome<()> {
         }
         let wanted = Wanted::Scene(path.clone());
         let Some((root, calls)) = host.spawn(&wanted, scene.0.at, None, None)? else {
-            let over = host.stage.over_limit(&path);
+            let over = host.stage.over_limit(path);
             let why = over.map_or("no room for more objects".into(), |over| {
                 format!(
                     "the game has {} {} of at most {}, the scene brings {} more",
