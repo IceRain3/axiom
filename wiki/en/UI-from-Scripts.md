@@ -123,6 +123,10 @@ fn on_enable(ctx) {
 
 While nothing is selected the keys belong to the game alone. After that a click on a button takes the selection there, and a click past everything drops it. The space bar or the lower gamepad button presses what is selected. A slider takes the arrows along itself. The actions for this are set in the **Standalone Input Module** component. When a script with `on_move(ctx, event)` is on the selected object, it moves the selection instead.
 
+## A dropdown
+
+An open list has the room to the edge of the screen, downwards or upwards. When the options do not fit, scroll with the wheel, the bar on the right or the arrows; it opens at the chosen one. It looks like its element: font, size and colour of the letters are those of the caption, the background is the colour of the image. A half clear background becomes solid in the list, so that the letters can be read.
+
 ## An input field
 
 The arrows, Home, End, Delete, selecting with Shift and the mouse, Ctrl+A, C, X and V, and whole words with Ctrl all work. A password is not copied. A click puts the caret, Enter ends typing, and in a field of several lines starts a new one.

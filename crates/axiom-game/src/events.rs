@@ -903,6 +903,12 @@ impl EventRuntime {
     /// The UI hit for the next step: the topmost UI object under the
     /// pointer with its distance (0: on the screen, before the scene), and
     /// the canvases with Graphic Raycasters.
+    /// Lines the wheel turned since the last step, for somebody who takes
+    /// them away from everybody else.
+    pub(crate) fn take_scroll(&mut self) -> f32 {
+        std::mem::take(&mut self.scroll)
+    }
+
     pub fn set_ui_hit(&mut self, hit: Option<(u32, f32)>, canvases: BTreeSet<u32>) {
         self.ui_hit = hit;
         self.ui_canvases = canvases;

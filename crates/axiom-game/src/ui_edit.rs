@@ -368,6 +368,7 @@ impl WidgetRuntime {
     pub(crate) fn nudge(
         &mut self,
         components: &UiComponents,
+        layout: &UiLayout,
         node: u32,
         direction: [i8; 2],
     ) -> bool {
@@ -381,6 +382,7 @@ impl WidgetRuntime {
                     (now + 1).min(last)
                 };
                 self.set_dropdown(components, node, to);
+                self.show_chosen(components, layout);
             }
             return true;
         }

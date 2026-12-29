@@ -7,8 +7,8 @@ use crate::jobs::Job;
 use crate::ui::{RenderMode, UiComponents, UiLayout, UiRect};
 use crate::ui_render::{FontAtlas, Fonts};
 use crate::ui_widgets::{
-    dropdown_list, FillMethod, HorizontalOverflow, ImageType, ShadowSettings, TextSettings,
-    VerticalOverflow, WidgetRuntime,
+    FillMethod, HorizontalOverflow, ImageType, ShadowSettings, TextSettings, VerticalOverflow,
+    WidgetRuntime,
 };
 use axiom_assets::Texture;
 use axiom_core::{Error, Result};
@@ -755,83 +755,91 @@ impl CanvasPainter {
         }
     }
 
+    /// The list has the look of its dropdown: the colour of its picture, and
+    /// the font, size and colour of its caption.
     fn paint_dropdown(&mut self, scene: &CanvasScene, painter: &mut Painter, node: u32) {
-        let Some(list) = dropdown_list(scene.components, scene.layout, node) else {
+        let components = scene.components;
+        let Some(list) = scene.widgets.dropdown_list(components, scene.layout) else {
             return;
         };
-        let Some(dropdown) = scene.components.dropdowns.get(&node) else {
+        let Some(dropdown) = components.dropdowns.get(&node) else {
             return;
         };
-        let value = scene
-            .widgets
-            .dropdowns
-            .get(&node)
-            .copied()
-            .unwrap_or(dropdown.value) as usize;
-        let screen = |rect: [f32; 4]| Frame {
+        let value = scene.widgets.dropdowns.get(&node).copied();
+        let value = value.unwrap_or(dropdown.value) as usize;
+        let caption = dropdown.caption_text;
+        let text = caption.and_then(|id| components.texts.get(&id));
+        let text = TextSettings {
+            alignment: crate::ui_widgets::TextAnchor::MiddleLeft,
+            horizontal_overflow: HorizontalOverflow::Overflow,
+            vertical_overflow: VerticalOverflow::Overflow,
+            ..text.cloned().unwrap_or_default()
+        };
+        let [r, g, b, _] = text.color;
+        let ink = [r, g, b, 1.0];
+        let paper = components.images.get(&node).map(|image| image.color);
+        let paper = match paper.filter(|color| color[3] >= 0.5) {
+            Some([r, g, b, _]) => [r, g, b, 1.0],
+            // It has none of its own: one the letters are seen on.
+            None if r * 0.3 + g * 0.6 + b * 0.1 > 0.5 => [0.12, 0.12, 0.12, 1.0],
+            None => [1.0; 4],
+        };
+        // Letters begin where those of the caption do.
+        let left = |id: u32| Some(scene.layout.rects.get(&id)?.screen_bounds()?[0]);
+        let own = caption.and_then(left).map(|at| at - list.frame[0]);
+        let own = own.filter(|at| (0.0..list.frame[2] * 0.5).contains(at));
+        let indent = own.unwrap_or(10.0 * list.scale);
+        let frame = |rect: [f32; 4]| Frame {
             origin: Vec3::new(rect[0], rect[1], 0.0),
             right: Vec3::new(rect[2], 0.0, 0.0),
             down: Vec3::new(0.0, rect[3], 0.0),
-            size: [rect[2], rect[3]],
+            size: [rect[2] / list.scale, rect[3] / list.scale],
         };
-        let everywhere = Some([0.0, 0.0, scene.layout.screen[0], scene.layout.screen[1]]);
-        let border = screen(list.frame);
-        painter.quad(
-            &border,
-            [0.0, 0.0, list.frame[2], list.frame[3]],
-            [[0.0; 2]; 2],
-            [0.55, 0.55, 0.55, 1.0],
-            None,
-            everywhere,
-        );
+        let everywhere = [0.0, 0.0, scene.layout.screen[0], scene.layout.screen[1]];
+        let fill = |painter: &mut Painter, rect: [f32; 4], color: [f32; 4], clip: [f32; 4]| {
+            let own = frame(rect);
+            let whole = [0.0, 0.0, own.size[0], own.size[1]];
+            painter.quad(&own, whole, [[0.0; 2]; 2], color, None, Some(clip));
+        };
+        let faint = |alpha: f32| [r, g, b, alpha];
+        fill(painter, list.frame, paper, everywhere);
+        fill(painter, list.frame, faint(0.5), everywhere);
         let inner = [
             list.frame[0] + 1.0,
             list.frame[1] + 1.0,
-            list.frame[2] - 2.0,
-            list.frame[3] - 2.0,
+            (list.frame[2] - 2.0).max(0.0),
+            (list.frame[3] - 2.0).max(0.0),
         ];
-        let inner_frame = screen(inner);
-        painter.quad(
-            &inner_frame,
-            [0.0, 0.0, inner[2], inner[3]],
-            [[0.0; 2]; 2],
-            [1.0; 4],
-            None,
-            everywhere,
-        );
-        let slot = self.fonts.slot("");
-        let atlas = self.fonts.atlas(slot);
-        for (index, item) in list.items.iter().enumerate() {
-            let size = (item[3] * 0.55).max(8.0);
-            let frame = screen(*item);
-            if index == value {
-                painter.quad(
-                    &frame,
-                    [1.0, 1.0, item[2] - 2.0, item[3] - 2.0],
-                    [[0.0; 2]; 2],
-                    [0.8, 0.88, 1.0, 1.0],
-                    None,
-                    everywhere,
-                );
+        fill(painter, inner, paper, everywhere);
+        let slot = self.fonts.slot(&text.font);
+        for (index, rect) in &list.items {
+            if *index == value {
+                fill(painter, *rect, faint(0.18), inner);
             }
-            let label = dropdown.options.get(index).cloned().unwrap_or_default();
-            let line = atlas.measure(&label, size)[1];
-            let top = (item[3] - line) / 2.0;
-            match atlas.glyph_boxes(&label, [10.0 * list.scale, top], size, size, true) {
-                Some(boxes) => {
-                    for (rect, uv) in boxes {
-                        painter.quad(
-                            &frame,
-                            rect,
-                            uv,
-                            [0.2, 0.2, 0.2, 1.0],
-                            Some(ATLAS),
-                            Some(*item),
-                        );
-                    }
-                }
-                None => painter.full = true,
-            }
+            let label = dropdown.options.get(*index).map_or("", String::as_str);
+            let room = [
+                rect[0] + indent,
+                rect[1],
+                (rect[2] - indent).max(1.0),
+                rect[3],
+            ];
+            let clip = intersect(Some(inner), *rect);
+            let atlas = (self.fonts.atlas(slot), ATLAS - slot as u32);
+            let own = frame(room);
+            paint_text(
+                painter,
+                atlas,
+                &own,
+                &text,
+                (label, None),
+                ink,
+                Some(clip),
+                list.scale,
+            );
+        }
+        if let Some(bar) = &list.bar {
+            fill(painter, bar.track, faint(0.1), inner);
+            fill(painter, bar.handle, faint(0.45), inner);
         }
     }
 }

@@ -2953,7 +2953,13 @@ impl Game {
                     }
                 }
             }
-            runtime.set_ui_hit(hit, canvases);
+            // An open list is over everything.
+            let widgets = &self.stage.widgets;
+            let over = pointer
+                .inside
+                .then(|| widgets.over_list(components, &self.stage.ui_layout, pointer.position));
+            let over = over.flatten().map(|node| (node, 0.0));
+            runtime.set_ui_hit(over.or(hit), canvases);
         }
         // Presses count once per sampled input, however many steps run.
         let fresh = input.is_some_and(|input| self.event_input_tick != Some(input.tick()));
@@ -2997,6 +3003,13 @@ impl Game {
                     pointer.position,
                 );
             }
+            let (widgets, layout) = (&mut self.stage.widgets, &self.stage.ui_layout);
+            if widgets.open_dropdown.is_some() {
+                let over = widgets.over_list(components, layout, pointer.position);
+                let lines = over.map_or(0.0, |_| runtime.take_scroll());
+                let held = (pointer.buttons[0] || pressed).then_some(pointer.position);
+                widgets.scroll_list(components, layout, lines, held);
+            }
         }
         let scene = StageEvents {
             stage: &self.stage,
@@ -3024,7 +3037,9 @@ impl Game {
             // takes the moves goes its own way.
             if let Some((node, direction)) = runtime.take_move() {
                 let widgets = &mut self.stage.widgets;
-                if widgets.focused.is_none() && !widgets.nudge(components, node, direction) {
+                if widgets.focused.is_none()
+                    && !widgets.nudge(components, &self.stage.ui_layout, node, direction)
+                {
                     let layout = &self.stage.ui_layout;
                     if let Some(next) = widgets.next_control(components, layout, node, direction) {
                         runtime.request_select(Some(next));

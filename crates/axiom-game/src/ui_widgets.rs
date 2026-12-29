@@ -901,6 +901,10 @@ pub struct WidgetRuntime {
     pub dropdowns: BTreeMap<u32, u32>,
     /// The dropdown whose list is open.
     pub open_dropdown: Option<u32>,
+    /// How many options of the open list are above its upper edge.
+    pub(crate) list_scroll: f32,
+    /// Where the bar of the list is held, from the upper end of its handle.
+    list_grab: Option<f32>,
     /// Input Field texts.
     pub inputs: BTreeMap<u32, String>,
     /// The Input Field being typed into.
@@ -1308,11 +1312,14 @@ impl WidgetRuntime {
                     self.set_toggle(components, node, !on);
                 }
                 if components.dropdowns.contains_key(&node) {
-                    self.open_dropdown = if self.open_dropdown == Some(node) {
-                        None
-                    } else {
-                        Some(node)
-                    };
+                    let list = self.dropdown_list(components, layout);
+                    if self.open_dropdown != Some(node) {
+                        self.open_list(components, layout, node);
+                    } else if data.kind == Submit
+                        || !list.is_some_and(|list| inside(list.frame, data.position))
+                    {
+                        self.open_dropdown = None;
+                    }
                 }
                 if components.input_fields.contains_key(&node) {
                     self.focus(components, node);
@@ -1595,8 +1602,73 @@ impl WidgetRuntime {
         let _ = components;
     }
 
-    /// A click on an open dropdown's list (screen pixels): picks an option
-    /// or closes the list. Returns whether the click was taken.
+    /// The open list, if there is one.
+    pub fn dropdown_list(
+        &self,
+        components: &UiComponents,
+        layout: &UiLayout,
+    ) -> Option<DropdownList> {
+        dropdown_list(components, layout, self.open_dropdown?, self.list_scroll)
+    }
+
+    /// Open a list with the chosen option in its middle.
+    fn open_list(&mut self, components: &UiComponents, layout: &UiLayout, node: u32) {
+        self.open_dropdown = Some(node);
+        (self.list_scroll, self.list_grab) = (0.0, None);
+        if let Some(list) = self.dropdown_list(components, layout) {
+            let value = self.dropdowns.get(&node).copied().unwrap_or(0) as f32;
+            self.list_scroll = (value + 0.5 - list.shown * 0.5).clamp(0.0, list.room);
+        }
+    }
+
+    /// Keep the chosen option of the open list in sight.
+    pub(crate) fn show_chosen(&mut self, components: &UiComponents, layout: &UiLayout) {
+        let Some(list) = self.dropdown_list(components, layout) else {
+            return;
+        };
+        let value = self.dropdowns.get(&list.node).copied().unwrap_or(0) as f32;
+        let last = (value + 1.0 - list.shown).max(0.0);
+        self.list_scroll = self.list_scroll.clamp(last, value.max(last)).min(list.room);
+    }
+
+    /// Whether the pointer is over the open list.
+    pub(crate) fn over_list(
+        &self,
+        components: &UiComponents,
+        layout: &UiLayout,
+        point: [f32; 2],
+    ) -> Option<u32> {
+        let list = self.dropdown_list(components, layout)?;
+        inside(list.frame, point).then_some(list.node)
+    }
+
+    /// The wheel over the open list, and its bar while it is held.
+    pub(crate) fn scroll_list(
+        &mut self,
+        components: &UiComponents,
+        layout: &UiLayout,
+        lines: f32,
+        held: Option<[f32; 2]>,
+    ) {
+        if held.is_none() {
+            self.list_grab = None;
+        }
+        let Some(list) = self.dropdown_list(components, layout) else {
+            return;
+        };
+        let mut to = self.list_scroll.clamp(0.0, list.room) - lines;
+        if let (Some(grab), Some(point), Some(bar)) = (self.list_grab, held, list.bar) {
+            let way = (bar.track[3] - bar.handle[3]).max(1e-3);
+            to = (point[1] - grab - bar.track[1]) / way * list.room;
+        }
+        let to = to.clamp(0.0, list.room);
+        if to != self.list_scroll {
+            self.list_scroll = to;
+        }
+    }
+
+    /// A press while a list is open (screen pixels): picks an option, takes
+    /// the bar or closes the list. Returns whether the press was taken.
     pub fn dropdown_click(
         &mut self,
         components: &UiComponents,
@@ -1606,11 +1678,27 @@ impl WidgetRuntime {
         let Some(node) = self.open_dropdown else {
             return false;
         };
-        let item = dropdown_list(components, layout, node)
-            .and_then(|list| list.items.iter().position(|rect| inside(*rect, point)));
+        let list = self.dropdown_list(components, layout);
+        if let Some(bar) = list.as_ref().and_then(|list| list.bar) {
+            if inside(bar.track, point) {
+                let at = point[1] - bar.handle[1];
+                // Beside the handle: its middle goes there.
+                self.list_grab = Some(match inside(bar.handle, point) {
+                    true => at,
+                    false => bar.handle[3] * 0.5,
+                });
+                self.scroll_list(components, layout, 0.0, Some(point));
+                return true;
+            }
+        }
+        let list = list.filter(|list| inside(list.frame, point));
+        let item = list.and_then(|list| {
+            let mut items = list.items.into_iter();
+            items.find(|(_, rect)| inside(*rect, point))
+        });
         self.open_dropdown = None;
         match item {
-            Some(index) => {
+            Some((index, _)) => {
                 self.set_dropdown(components, node, index as u32);
                 true
             }
@@ -1882,14 +1970,30 @@ fn inside(rect: [f32; 4], point: [f32; 2]) -> bool {
 pub struct DropdownList {
     pub node: u32,
     pub frame: [f32; 4],
-    pub items: Vec<[f32; 4]>,
+    /// The options in sight: which one and where. Those at the edges may
+    /// reach beyond the frame.
+    pub items: Vec<(usize, [f32; 4])>,
+    /// When there are more than fit.
+    pub bar: Option<ListBar>,
+    /// Options that fit, and how far the list goes on, in options.
+    pub shown: f32,
+    pub room: f32,
     pub scale: f32,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ListBar {
+    pub track: [f32; 4],
+    pub handle: [f32; 4],
+}
+
+/// The list of a dropdown with `scroll` options above its upper edge: below
+/// it, or above where there is more room.
 pub fn dropdown_list(
     components: &UiComponents,
     layout: &UiLayout,
     node: u32,
+    scroll: f32,
 ) -> Option<DropdownList> {
     let dropdown = components.dropdowns.get(&node)?;
     let rect = layout.rects.get(&node)?;
@@ -1900,19 +2004,41 @@ pub fn dropdown_list(
         .find(|canvas| canvas.node == rect.canvas)
         .map_or(1.0, |canvas| canvas.scale);
     let item = h.max(20.0 * scale);
-    let count = dropdown.options.len().min(12);
-    let mut top = y + h;
-    // Open upwards when it would leave the screen.
-    if top + item * count as f32 > layout.screen[1] && y - item * count as f32 >= 0.0 {
-        top = y - item * count as f32;
-    }
-    let items = (0..count)
-        .map(|index| [x, top + item * index as f32, w, item])
+    let count = dropdown.options.len();
+    let whole = item * count as f32;
+    let (below, above) = (layout.screen[1] - y - h, y);
+    let down = whole <= below || (whole > above && below >= above);
+    // At least one, however little room there is.
+    let height = whole.min(if down { below } else { above }.max(item));
+    let top = if down { y + h } else { y - height };
+    let shown = height / item;
+    let room = (count as f32 - shown).max(0.0);
+    let scroll = scroll.clamp(0.0, room);
+    let frame = [x, top, w, height];
+    let bar = (room > 0.001).then(|| {
+        let wide = (12.0 * scale).min(w * 0.5);
+        let track = [x + w - wide, top, wide, height];
+        let long = (height * shown / count as f32).max((20.0 * scale).min(height * 0.5));
+        let at = top + (height - long) * scroll / room;
+        ListBar {
+            track,
+            handle: [track[0], at, wide, long],
+        }
+    });
+    let wide = bar.map_or(w, |bar| w - bar.track[2]);
+    let first = scroll.floor() as usize;
+    let items = (first..count)
+        .map(|index| (index, top + item * (index as f32 - scroll)))
+        .take_while(|(_, at)| *at < top + height - 0.01)
+        .map(|(index, at)| (index, [x, at, wide, item]))
         .collect();
     Some(DropdownList {
         node,
-        frame: [x, top, w, item * count as f32],
+        frame,
         items,
+        bar,
+        shown,
+        room,
         scale,
     })
 }
@@ -2108,9 +2234,10 @@ mod tests {
         let mut runtime = WidgetRuntime::new(&ui);
         runtime.event(&ui, &base, 30, &event(EventKind::PointerClick, [0.0; 2]));
         assert_eq!(runtime.open_dropdown, Some(30));
-        let list = dropdown_list(&ui, &base, 30).unwrap();
+        let list = dropdown_list(&ui, &base, 30, 0.0).unwrap();
         assert_eq!(list.items.len(), 3);
-        let third = list.items[2];
+        assert!(list.bar.is_none());
+        let third = list.items[2].1;
         assert!(runtime.dropdown_click(&ui, &base, [third[0] + 2.0, third[1] + 2.0]));
         assert_eq!(runtime.dropdowns[&30], 2);
         assert_eq!(runtime.text_of(&ui, 31).as_deref(), Some("Option C"));
@@ -2122,6 +2249,71 @@ mod tests {
         assert_eq!(runtime.scrolls[&40], [0.0, 200.0]);
         let driven = runtime.drive(&ui);
         assert_eq!(driven.rect_transforms[&41].anchored_position, [0.0, 0.0]);
+    }
+
+    /// Thirty options in a view that has room for some of them.
+    #[test]
+    fn long_lists_scroll_to_every_option() {
+        let mut ui = components();
+        let place = json!({"anchor_min": [0.0, 1.0], "anchor_max": [0.0, 1.0], "pivot": [0.0, 1.0], "anchored_position": [100.0, -100.0], "size_delta": [160.0, 30.0]});
+        ui.rect_transforms
+            .insert(30, serde_json::from_value(place).unwrap());
+        ui.dropdowns.insert(
+            30,
+            DropdownSettings {
+                options: (0..30).map(|at| at.to_string()).collect(),
+                value: 20,
+                ..Default::default()
+            },
+        );
+        let base = layout(&ui, &nodes(&[(1, None), (30, Some(1))]), [800.0, 445.0]);
+        let mut runtime = WidgetRuntime::new(&ui);
+        let click = event(EventKind::PointerClick, [110.0, 110.0]);
+        runtime.event(&ui, &base, 30, &click);
+        // 315 pixels below, ten options and a half, the chosen one in the
+        // middle.
+        let list = runtime.dropdown_list(&ui, &base).unwrap();
+        assert_eq!(list.frame, [100.0, 130.0, 160.0, 315.0]);
+        assert!(list.items.iter().any(|(index, _)| *index == 20));
+        assert!((11..=12).contains(&list.items.len()));
+        // The wheel goes to both ends and no further.
+        runtime.scroll_list(&ui, &base, 100.0, None);
+        let first = runtime.dropdown_list(&ui, &base).unwrap().items[0];
+        assert_eq!(first, (0, [100.0, 130.0, 148.0, 30.0]));
+        runtime.scroll_list(&ui, &base, -100.0, None);
+        let list = runtime.dropdown_list(&ui, &base).unwrap();
+        let (last, rect) = *list.items.last().unwrap();
+        assert_eq!((last, rect[1] + rect[3]), (29, 445.0));
+        // The bar, held by its handle and beside it.
+        let bar = list.bar.unwrap();
+        let grab = [bar.handle[0] + 2.0, bar.handle[1] + 5.0];
+        assert!(runtime.dropdown_click(&ui, &base, grab));
+        assert_eq!(runtime.open_dropdown, Some(30));
+        assert_eq!(runtime.list_scroll, list.room, "it stays where it is");
+        runtime.scroll_list(&ui, &base, 0.0, Some([0.0, 135.0]));
+        assert_eq!(runtime.list_scroll, 0.0);
+        runtime.scroll_list(&ui, &base, 0.0, None);
+        assert!(runtime.dropdown_click(&ui, &base, [grab[0], 287.5]));
+        assert!((runtime.list_scroll - list.room * 0.5).abs() < 0.01);
+        // The release of that click is not one on the dropdown.
+        runtime.event(&ui, &base, 30, &event(EventKind::PointerClick, grab));
+        assert_eq!(runtime.open_dropdown, Some(30));
+        // Arrows take the list along.
+        for (up, wanted) in [(-1, 29), (1, 0)] {
+            for _ in 0..40 {
+                runtime.nudge(&ui, &base, 30, [0, up]);
+            }
+            let list = runtime.dropdown_list(&ui, &base).unwrap();
+            assert_eq!(runtime.dropdowns[&30], wanted);
+            let (_, rect) = *list
+                .items
+                .iter()
+                .find(|(i, _)| *i == wanted as usize)
+                .unwrap();
+            assert!(rect[1] >= 129.9 && rect[1] + rect[3] <= 445.1, "{rect:?}");
+        }
+        assert!(runtime.dropdown_click(&ui, &base, [110.0, 200.0]));
+        assert_eq!((runtime.open_dropdown, runtime.dropdowns[&30]), (None, 2));
     }
 
     #[test]
