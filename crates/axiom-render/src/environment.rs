@@ -187,15 +187,23 @@ fn places(size: u32) -> impl Iterator<Item = (usize, f32, f32)> {
 
 /// All levels side by side.
 fn in_parallel(level: impl Fn(u32, Option<f32>) -> Vec<u8> + Sync) -> Vec<Vec<u8>> {
-    use rayon::prelude::*;
     let sharp = (0..SPECULAR_LEVELS).map(|level| {
         let roughness = level as f32 / (SPECULAR_LEVELS - 1) as f32;
         ((SPECULAR_SIZE >> level).max(1), Some(roughness))
     });
     let levels: Vec<_> = sharp.chain([(DIFFUSE_SIZE, None)]).collect();
-    (levels.into_par_iter())
-        .map(|(size, roughness)| level(size, roughness))
-        .collect()
+    let level = &level;
+    std::thread::scope(|scope| {
+        let baking: Vec<_> = (levels.into_iter())
+            .map(|(size, roughness)| scope.spawn(move || level(size, roughness)))
+            .collect();
+        (baking.into_iter())
+            .map(|baked| match baked.join() {
+                Ok(pixels) => pixels,
+                Err(panic) => std::panic::resume_unwind(panic),
+            })
+            .collect()
+    })
 }
 
 impl Default for EnvironmentSettings {

@@ -190,6 +190,7 @@ impl Camera3d {
 
     /// The same with the depth the other way round, 1 at the near plane, as
     /// things are drawn: numbers are finest near 0, which far things need.
+    #[cfg(feature = "gpu")]
     pub(crate) fn drawn(&self, aspect: f32) -> Result<Mat4> {
         self.projected(aspect, self.far, self.near)
     }

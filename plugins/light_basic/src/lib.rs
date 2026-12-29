@@ -116,19 +116,17 @@ fn section(object: &Value) -> Ui {
             &action("shadows"),
         )],
     ));
-    if sun {
-        if light["shadows"].as_bool().unwrap_or(false) {
-            rows.push(Ui::property(
-                "Дальность теней",
-                [Ui::slider(
-                    "",
-                    number(light, "shadow_distance", 80.0),
-                    5.0,
-                    300.0,
-                    &action("shadow_distance"),
-                )],
-            ));
-        }
+    if sun && light["shadows"].as_bool().unwrap_or(false) {
+        rows.push(Ui::property(
+            "Дальность теней",
+            [Ui::slider(
+                "",
+                number(light, "shadow_distance", 80.0),
+                5.0,
+                300.0,
+                &action("shadow_distance"),
+            )],
+        ));
     }
     if object.pointer("/light/ignored").and_then(Value::as_bool) == Some(true) {
         rows.push(Ui::hint(if sun {

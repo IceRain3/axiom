@@ -687,6 +687,7 @@ pub fn projector_matrix(
 }
 
 /// One thing of a frame that lets through what is behind it.
+#[cfg(any(feature = "gpu", test))]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Layer {
     /// Transparent meshes, by their numbers.
@@ -699,6 +700,7 @@ pub(crate) enum Layer {
     VisualEffect(u32),
 }
 
+#[cfg(any(feature = "gpu", test))]
 impl Layer {
     /// Itself and what comes right after it as one; None: they are apart.
     fn join(self, next: Self) -> Option<Self> {
@@ -719,6 +721,7 @@ impl Layer {
 /// then far things first. `far`: how far a place is, squared;
 /// `glass`: the same of the transparent meshes
 /// are, far ones first; `effects`: where the Visual Effects are.
+#[cfg(any(feature = "gpu", test))]
 pub(crate) fn layers(
     frame: &EffectFrame,
     far: impl Fn(Vec3) -> f32,
