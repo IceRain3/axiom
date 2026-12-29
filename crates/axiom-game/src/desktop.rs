@@ -471,6 +471,8 @@ pub struct DesktopSettings {
     pub environment: EnvironmentSettings,
     /// Until the game says another one.
     pub fog: axiom_core::fog::Fog,
+    /// Samples of each pixel at the edges, unless the player chose others.
+    pub antialiasing: u32,
     pub shadows: ShadowSettings,
     pub normal_mapping: bool,
     pub controls: DesktopControls,
@@ -546,6 +548,7 @@ impl Default for DesktopSettings {
             post: PostSettings::default(),
             environment: EnvironmentSettings::default(),
             fog: Default::default(),
+            antialiasing: 0,
             shadows: ShadowSettings::default(),
             normal_mapping: true,
             controls: DesktopControls::default(),
@@ -1406,11 +1409,17 @@ impl DesktopGame {
         }
         renderer.set_vsync(self.chosen.vsync.unwrap_or(true));
         renderer.set_texture_quality(self.chosen.textures());
+        renderer.set_samples(self.samples());
         renderer.warm();
         self.loading = Some(Instant::now());
         self.guard.restart();
         self.monitor_seen = None;
         Ok(renderer)
+    }
+
+    fn samples(&self) -> u32 {
+        let chosen = self.chosen.antialiasing;
+        chosen.unwrap_or(self.settings.antialiasing)
     }
 
     /// Show objects that joined the game and let go of those that left.
@@ -1670,6 +1679,8 @@ impl DesktopGame {
         }
         if let Some(renderer) = &mut self.renderer {
             renderer.set_texture_quality(new.textures());
+            let own = self.settings.antialiasing;
+            renderer.set_samples(new.antialiasing.unwrap_or(own));
         }
         if let (Some(renderer), true) = (&mut self.renderer, old.vsync != new.vsync) {
             renderer.set_vsync(new.vsync.unwrap_or(true));

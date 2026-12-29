@@ -169,6 +169,7 @@ Functions: `go_to(where)`, `stop()`.
 | `ctx.fps_limit` | RW | frames a second at most, 10…1000; `0` is no limit |
 | `ctx.fps` | R | the frames a second there really are, the average of half a second |
 | `ctx.shadow_quality` | RW | shadows of the sun: `0` none, `1` low, `2` as usual, `3` high |
+| `ctx.antialiasing` | RW | smooth edges (MSAA): `0` none, `2`, `4`, `8` samples for each pixel. Until the player chooses it is as in the scene: the **Lighting** window, **Quality**, 4 at first. What the graphics card cannot do is replaced by less |
 | `ctx.texture_quality` | RW | pictures of materials far away and at an angle: `0` as they are, they shimmer; `1` smaller copies; `2` as usual, sharp at an angle too; `3` the best |
 | `ctx.shadow_distance` | RW | how far shadows reach, 5…1000 m; `()` is as the light of the scene has it |
 | `ctx.date` | R | the local date and time: `#{year, month, day, hour, minute, second, weekday}`, Monday is 1 |

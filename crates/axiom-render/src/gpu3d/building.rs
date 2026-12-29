@@ -93,6 +93,8 @@ pub(super) struct Recipe {
     pub depth: Option<wgpu::DepthStencilState>,
     /// Its target, none when it only decides about the depth.
     pub fragment: Option<(&'static str, Option<wgpu::ColorTargetState>)>,
+    /// Of each pixel of its target.
+    pub samples: u32,
 }
 
 impl Recipe {
@@ -128,7 +130,10 @@ impl Recipe {
                 ..Default::default()
             },
             depth_stencil: self.depth.clone(),
-            multisample: wgpu::MultisampleState::default(),
+            multisample: wgpu::MultisampleState {
+                count: self.samples,
+                ..Default::default()
+            },
             fragment: self
                 .fragment
                 .as_ref()

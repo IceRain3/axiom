@@ -12,6 +12,7 @@ mod environment;
 mod lamps;
 mod mips;
 mod post;
+mod samples;
 mod screen;
 mod shadow;
 mod skin;
@@ -20,6 +21,8 @@ mod timing;
 use self::environment::EnvironmentMaps;
 pub use self::mips::TEXTURE_QUALITY;
 use self::post::{PostProcess, HDR_FORMAT};
+pub use self::samples::SAMPLES;
+use self::samples::{Samples, Targets};
 use self::shadow::ShadowMap;
 pub use self::skin::{HeldSkin, SharedBones, SkinBinding};
 use self::timing::GpuTimer;
@@ -904,8 +907,11 @@ impl Kind {
 }
 
 /// The mesh pipelines of one shader, each kind for direct and for HDR
-/// output. Built when somebody wants them.
-struct MeshPipelines([[Building; 2]; 5]);
+/// output, for each number of samples. Built when somebody wants them.
+struct MeshPipelines {
+    all: [[[Building; 4]; 2]; 5],
+    samples: Samples,
+}
 
 impl MeshPipelines {
     fn new(
@@ -913,11 +919,12 @@ impl MeshPipelines {
         layout: &wgpu::PipelineLayout,
         format: wgpu::TextureFormat,
         entries: [&'static str; 2],
+        samples: &Samples,
     ) -> Self {
-        Self(Kind::ALL.map(|kind| {
+        let all = Kind::ALL.map(|kind| {
             [(format, entries[0]), (HDR_FORMAT, entries[1])].map(|(format, entry)| {
                 let through = matches!(kind, Kind::ThroughFront | Kind::ThroughBack);
-                Building::new(Recipe {
+                let recipe = Recipe {
                     label: "Axiom 3D pipeline",
                     module: module.clone(),
                     layout: layout.clone(),
@@ -940,17 +947,34 @@ impl MeshPipelines {
                             write_mask: wgpu::ColorWrites::ALL,
                         }),
                     )),
+                    samples: 1,
+                };
+                SAMPLES.map(|samples| {
+                    Building::new(Recipe {
+                        samples,
+                        ..recipe.clone()
+                    })
                 })
             })
-        }))
+        });
+        Self {
+            all,
+            samples: samples.clone(),
+        }
     }
 
     fn of(&self, kind: Kind, hdr: bool) -> &Building {
-        &self.0[kind as usize][usize::from(hdr)]
+        &self.all[kind as usize][usize::from(hdr)][self.samples.index()]
+    }
+
+    /// Those for the number of samples there is now.
+    fn now(&self) -> impl Iterator<Item = &Building> {
+        let at = self.samples.index();
+        self.all.iter().flatten().map(move |samples| &samples[at])
     }
 
     fn all(&self) -> impl Iterator<Item = &Building> {
-        self.0.iter().flatten()
+        self.all.iter().flatten().flatten()
     }
 
     /// The first error of a pipeline that has been built.
@@ -1171,6 +1195,10 @@ pub struct Renderer3d {
     gpu: GpuSurface,
     depth: wgpu::TextureView,
     pipelines: MeshPipelines,
+    samples: Samples,
+    /// Those the card has.
+    able: Vec<u32>,
+    targets: Targets,
     pipeline_layout: wgpu::PipelineLayout,
     material_layout: wgpu::BindGroupLayout,
     camera_layout: wgpu::BindGroupLayout,
@@ -1476,12 +1504,16 @@ impl Renderer3d {
             bind_group_layouts: &[&camera_layout, &material_layout],
             push_constant_ranges: &[],
         });
+        let samples = Samples::default();
         let pipelines = MeshPipelines::new(
             Module::new(device, "Axiom 3D shader", BUILTIN),
             &pipeline_layout,
             gpu.config.format,
             ["fs_main", "fs_hdr"],
+            &samples,
         );
+        let formats = [gpu.config.format, HDR_FORMAT];
+        let able = samples::able(&gpu.context.adapter, device, &formats);
         // What nearly every scene needs first.
         pipelines.of(Kind::Plain, false).begin();
         let instances = instance_buffer(device, 1024);
@@ -1537,6 +1569,9 @@ impl Renderer3d {
             instances,
             camera,
             camera_group,
+            samples,
+            able,
+            targets: Default::default(),
             visible: Vec::new(),
             kinds: Vec::new(),
             see_through: Vec::new(),
@@ -1643,6 +1678,7 @@ impl Renderer3d {
             &self.pipeline_layout,
             self.gpu.config.format,
             ["fs_custom_main", "fs_custom_hdr"],
+            &self.samples,
         ));
         let worn = Worn {
             pipelines: pipelines.clone(),
@@ -1848,7 +1884,8 @@ impl Renderer3d {
         } else {
             self.gpu.config.format
         };
-        self.effect_gpu.pipelines(&self.gpu.device, format);
+        let samples = self.samples.get();
+        self.effect_gpu.pipelines(&self.gpu.device, format, samples);
         for pipelines in self.surface_pipelines.values() {
             let begun = pipelines.all().filter(|pipeline| pipeline.pending());
             begun.for_each(Building::hurry);
@@ -1857,7 +1894,7 @@ impl Renderer3d {
 
     /// The first picture has been drawn: compile what others may need.
     pub fn compile_rest(&mut self) {
-        self.pipelines.all().for_each(Building::begin);
+        self.pipelines.now().for_each(Building::begin);
         self.shadow_map.cutout.begin();
         self.effect_gpu.begin_rest();
         if self.can_skin() {
@@ -2176,6 +2213,22 @@ impl Renderer3d {
     /// ([`crate::scene3d::IN_FRONT`]); `None` draws it like all the rest.
     pub fn set_front_view(&mut self, fov_degrees: Option<f32>) {
         self.front_view = fov_degrees.map(|fov| fov.clamp(1.0, 179.0));
+    }
+
+    /// Smooth edges: how many samples each pixel has, 1, 2, 4 or 8. The most
+    /// the graphics card can of those up to `count`; what it is now.
+    pub fn set_samples(&mut self, count: u32) -> u32 {
+        let fits = self.able.iter().filter(|own| **own <= count.max(1));
+        let count = fits.max().copied().unwrap_or(1);
+        if self.samples.get() != count {
+            self.samples.set(count);
+            self.targets.clear();
+        }
+        count
+    }
+
+    pub fn samples(&self) -> u32 {
+        self.samples.get()
     }
 
     /// How finely the pictures of materials are sampled: 0 as they are, 1
@@ -2684,6 +2737,17 @@ impl Renderer3d {
             .as_deref()
             .filter(|_| self.post_settings.enabled);
         let color_view = post.map_or(view, PostProcess::scene_view);
+        let scene_format = post.map_or(self.gpu.config.format, |_| HDR_FORMAT);
+        // The scene is drawn there, and is then one colour for each pixel.
+        let samples = self.samples.get();
+        let mut targets = std::mem::take(&mut self.targets);
+        let (drawn, tested) = match samples > 1 {
+            true => {
+                let target = targets.of(&self.gpu.device, samples, size, scene_format);
+                (target.color.clone(), target.depth.clone())
+            }
+            false => (color_view.clone(), depth.clone()),
+        };
         let mut encoder = self
             .gpu
             .device
@@ -2715,7 +2779,7 @@ impl Renderer3d {
                         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                             label: Some("Axiom opaque pass"),
                             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                                view: color_view,
+                                view: &drawn,
                                 resolve_target: None,
                                 ops: wgpu::Operations {
                                     load: wgpu::LoadOp::Clear(wgpu::Color {
@@ -2729,7 +2793,7 @@ impl Renderer3d {
                             })],
                             depth_stencil_attachment: Some(
                                 wgpu::RenderPassDepthStencilAttachment {
-                                    view: depth,
+                                    view: &tested,
                                     depth_ops: Some(wgpu::Operations {
                                         load: wgpu::LoadOp::Clear(1.0),
                                         // Effects test against it later.
@@ -2770,18 +2834,20 @@ impl Renderer3d {
                     if let Some(timer) = self.timer.as_ref().filter(|_| measure) {
                         timer.resolve(&mut encoder);
                     }
-                    let format = if post.is_some() {
-                        HDR_FORMAT
-                    } else {
-                        self.gpu.config.format
-                    };
+                    if samples > 1 && self.effect_gpu.reads_depth(&self.effect_frame) {
+                        targets.take_depth(&self.gpu.device, &mut encoder, depth);
+                    }
                     effect_draw_calls = self.effect_gpu.encode(
                         &self.gpu.device,
                         &self.gpu.queue,
                         &mut encoder,
-                        color_view,
-                        format,
-                        depth,
+                        effects::EffectTarget {
+                            color: &drawn,
+                            format: scene_format,
+                            tested: &tested,
+                            depth,
+                            samples,
+                        },
                         viewport,
                         camera,
                         view_projection,
@@ -2795,7 +2861,7 @@ impl Renderer3d {
                             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                                 label: Some("Axiom transparent meshes"),
                                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                                    view: color_view,
+                                    view: &drawn,
                                     resolve_target: None,
                                     ops: wgpu::Operations {
                                         load: wgpu::LoadOp::Load,
@@ -2804,7 +2870,7 @@ impl Renderer3d {
                                 })],
                                 depth_stencil_attachment: Some(
                                     wgpu::RenderPassDepthStencilAttachment {
-                                        view: depth,
+                                        view: &tested,
                                         depth_ops: Some(wgpu::Operations {
                                             load: wgpu::LoadOp::Load,
                                             store: wgpu::StoreOp::Store,
@@ -2836,6 +2902,9 @@ impl Renderer3d {
                             }
                         },
                     )?;
+                    if samples > 1 {
+                        targets.finish(&mut encoder, color_view);
+                    }
                 }
                 FramePass::BloomExtract
                 | FramePass::BloomHorizontal
@@ -2885,6 +2954,7 @@ impl Renderer3d {
                 }
             }
         }
+        self.targets = targets;
         self.gpu
             .queue
             .submit(skins.into_iter().chain([encoder.finish()]));
@@ -3515,7 +3585,13 @@ mod tests {
         let broken = broken.unwrap().named("Shaders/Broken.wgsl");
         let module = Module::new(&renderer.gpu.device, "broken", BUILTIN);
         let entries = ["fs_nobody", "fs_nobody"];
-        let pipelines = MeshPipelines::new(module, &renderer.pipeline_layout, format, entries);
+        let pipelines = MeshPipelines::new(
+            module,
+            &renderer.pipeline_layout,
+            format,
+            entries,
+            &renderer.samples,
+        );
         let worn = Worn {
             pipelines: Arc::new(pipelines),
             name: broken.name().map(str::to_owned),
@@ -4261,6 +4337,74 @@ mod tests {
         }
     }
 
+    /// Edges are made of colours between with several samples, before the sky
+    /// and the background, with and without post-processing; what looks at
+    /// the depth works as with one.
+    #[test]
+    fn several_samples_make_edges_smooth() {
+        let Ok(context) = pollster::block_on(GpuContext::headless()) else {
+            eprintln!("no GPU adapter; skipped");
+            return;
+        };
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let mut renderer = pollster::block_on(Renderer3d::offscreen(&context, format)).unwrap();
+        assert_eq!((renderer.samples(), renderer.set_samples(0)), (1, 1));
+        assert_eq!(renderer.set_samples(4), 4, "every card has these");
+        assert!((4..=8).contains(&renderer.set_samples(100)));
+        let camera = Camera3d {
+            eye: [0.0; 3],
+            target: [0.0, 0.0, -1.0],
+            ..Default::default()
+        };
+        let turn = glam::Quat::from_rotation_z(0.3);
+        let size = Vec3::new(2.0, 2.0, 0.01);
+        let place = Vec3::new(0.0, 0.0, -4.0);
+        let card = Instance3d {
+            model: Mat4::from_scale_rotation_translation(size, turn, place).to_cols_array_2d(),
+            color: [1.0, 1.0, 1.0, crate::scene3d::UNLIT],
+            values: [0.0; 4],
+            glow: [0.0; 4],
+        };
+        let mut target = None;
+        let mut draw = |renderer: &mut Renderer3d| {
+            renderer
+                .render_to(&mut target, [64, 64], &[(0, &[card])], &camera)
+                .unwrap();
+            read_pixels(&context, target.as_ref().unwrap())
+        };
+        renderer.set_background([0.0; 3]).unwrap();
+        for post in [false, true] {
+            renderer
+                .set_post_settings(PostSettings {
+                    enabled: post,
+                    bloom: false,
+                    ..Default::default()
+                })
+                .unwrap();
+            for sky in [false, true] {
+                renderer.effects_mut().sky = sky.then_some(crate::effects::SkyDraw {
+                    top: [0.0; 3],
+                    horizon: [0.0; 3],
+                    bottom: [0.0; 3],
+                    tint: [1.0; 3],
+                    exposure: 1.0,
+                    rotation: 0.0,
+                    texture: None,
+                });
+                let mut between = |samples: u32| {
+                    assert_eq!(renderer.set_samples(samples), samples);
+                    let all = draw(&mut renderer);
+                    let most = all.iter().map(|pixel| pixel[0]).max().unwrap();
+                    let edge = |pixel: &&[u8; 4]| pixel[0] > 30 && pixel[0] < most - 30;
+                    assert!(most > 100, "post {post} sky {sky}: {most}");
+                    all.iter().filter(edge).count()
+                };
+                assert_eq!(between(1), 0, "post {post} sky {sky}");
+                assert!(between(4) > 40, "post {post} sky {sky}");
+            }
+        }
+    }
+
     #[test]
     fn light_uniform_matches_wgsl_layout() {
         assert_eq!(std::mem::size_of::<LightUniform>(), 64);
@@ -4726,6 +4870,7 @@ mod tests {
                 bias: Default::default(),
             }),
             fragment: None,
+            samples: 1,
         };
         let good = "@vertex fn main() -> @builtin(position) vec4<f32> { return vec4<f32>(); }";
         let pairs: Vec<_> = (0..8)

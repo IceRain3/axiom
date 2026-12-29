@@ -118,6 +118,7 @@ impl ShadowMap {
         let recipe = |cutout: bool| {
             let layouts = [&camera_layout, materials];
             Recipe {
+                samples: 1,
                 label: "Axiom shadow depth pipeline",
                 module: module.clone(),
                 layout: device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {

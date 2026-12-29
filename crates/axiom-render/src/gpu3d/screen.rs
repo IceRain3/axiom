@@ -65,6 +65,7 @@ impl ScreenRenderer {
             push_constant_ranges: &[],
         });
         let pipeline = Building::begun(Recipe {
+            samples: 1,
             label: "Axiom screen pipeline",
             module: Module::new(
                 device,

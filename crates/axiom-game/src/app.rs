@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Properties of `ctx` that are here.
-pub(crate) const APP_KEYS: [&str; 11] = [
+pub(crate) const APP_KEYS: [&str; 12] = [
     "fullscreen",
     "window_size",
     "vsync",
@@ -18,6 +18,7 @@ pub(crate) const APP_KEYS: [&str; 11] = [
     "shadow_quality",
     "shadow_distance",
     "texture_quality",
+    "antialiasing",
     "master_volume",
     "date",
     "unix_time",
@@ -47,6 +48,9 @@ pub struct AppChoices {
     /// 0 none, 1 smaller copies far away, 2 as usual, 3 the finest.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub texture_quality: Option<u32>,
+    /// Samples of each pixel at the edges: 0 none, 2, 4 or 8.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub antialiasing: Option<u32>,
     /// Of all sounds, 0 to 1.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub master_volume: Option<f32>,
@@ -77,6 +81,11 @@ const FPS: std::ops::RangeInclusive<u32> = 10..=1000;
 const QUALITY: std::ops::RangeInclusive<u32> = 0..=3;
 const DISTANCE: std::ops::RangeInclusive<f32> = 5.0..=1000.0;
 
+/// Whether there are so many samples of a pixel.
+pub fn smooth(samples: &u32) -> bool {
+    [0, 2, 4, 8].contains(samples)
+}
+
 impl AppChoices {
     /// Without what no script could have chosen: the file may be anything.
     fn sane(mut self) -> Self {
@@ -86,6 +95,7 @@ impl AppChoices {
         self.shadow_quality = self.shadow_quality.filter(|level| QUALITY.contains(level));
         self.shadow_distance = self.shadow_distance.filter(|far| DISTANCE.contains(far));
         self.texture_quality = self.texture_quality.filter(|level| QUALITY.contains(level));
+        self.antialiasing = self.antialiasing.filter(smooth);
         let loud = |volume: &f32| (0.0..=1.0).contains(volume);
         self.master_volume = self.master_volume.filter(loud);
         self.group_volumes
@@ -149,6 +159,8 @@ impl AppChoices {
 /// The application as a running game sees it.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct App {
+    /// Of the scene, while nothing is chosen.
+    pub antialiasing: u32,
     pub chosen: AppChoices,
     /// Volumes of the project, by group and for all ([`MASTER`]).
     pub volumes: BTreeMap<String, f32>,
@@ -170,6 +182,7 @@ impl Default for App {
             volumes: BTreeMap::new(),
             window: [1280, 720],
             fullscreen: false,
+            antialiasing: 4,
             fps: 0.0,
             counted: (0, 0.0),
             fixed_clock: false,
@@ -247,6 +260,10 @@ impl App {
             "fps" => Dynamic::from(self.fps),
             "shadow_quality" => Dynamic::from(INT::from(self.chosen.shadow_quality.unwrap_or(2))),
             "texture_quality" => Dynamic::from(INT::from(self.chosen.texture_quality.unwrap_or(2))),
+            "antialiasing" => {
+                let samples = self.chosen.antialiasing.unwrap_or(self.antialiasing);
+                Dynamic::from(INT::from(samples))
+            }
             "shadow_distance" => self
                 .chosen
                 .shadow_distance
@@ -294,6 +311,10 @@ impl App {
             "texture_quality" => {
                 let level = whole("0 (none), 1, 2 or 3", &|value| QUALITY.contains(&value))?;
                 self.chosen.texture_quality = Some(level);
+            }
+            "antialiasing" => {
+                let samples = whole("0 (none), 2, 4 or 8", &|value| smooth(&value))?;
+                self.chosen.antialiasing = Some(samples);
             }
             "shadow_distance" => {
                 self.chosen.shadow_distance = if value.is_unit() {
@@ -404,6 +425,8 @@ mod tests {
                 ctx.state.now = [ctx.fullscreen, ctx.vsync, ctx.fps_limit, ctx.shadow_quality, ctx.shadow_distance, ctx.window_size];
                 ctx.state.was.push(ctx.texture_quality); ctx.texture_quality = 0;
                 ctx.state.now.push(ctx.texture_quality);
+                ctx.state.was.push(ctx.antialiasing); ctx.antialiasing = 8;
+                ctx.state.now.push(ctx.antialiasing);
                 ctx.state.why = "";
                 ctx.state.loud = [ctx.master_volume, ctx.group_volume("music")];
                 ctx.master_volume = 0.5; ctx.set_group_volume("music", 0.25);
@@ -411,7 +434,7 @@ mod tests {
                 for change in [|c| c.master_volume = 2, |c| c.set_group_volume("music", -1), |c| c.set_group_volume(" ", 1)] {
                     try { change.call(ctx); } catch (error) { ctx.state.why += error + "; "; }
                 }
-                for change in [|c| c.fps_limit = 5, |c| c.texture_quality = 4, |c| c.shadow_quality = 1.5, |c| c.shadow_distance = 2,
+                for change in [|c| c.fps_limit = 5, |c| c.texture_quality = 4, |c| c.antialiasing = 3, |c| c.shadow_quality = 1.5, |c| c.shadow_distance = 2,
                     |c| c.window_size = [10, 10], |c| c.window_size = [800], |c| c.vsync = 1, |c| c.fps = 60] {
                     try { change.call(ctx); } catch (error) { ctx.state.why += error + "; "; }
                 }
@@ -427,10 +450,10 @@ mod tests {
         );
         game.set_wait_for_background(true);
         steps(&mut game, 2);
-        assert_eq!(text(&game, 1, "was"), "[false, true, 0, 2, (), 2]");
+        assert_eq!(text(&game, 1, "was"), "[false, true, 0, 2, (), 2, 4]");
         assert_eq!(
             text(&game, 1, "now"),
-            "[true, false, 144, 3, 200.0, [1600.0, 900.0], 0]"
+            "[true, false, 144, 3, 200.0, [1600.0, 900.0], 0, 8]"
         );
         let why = text(&game, 1, "why");
         assert_eq!(text(&game, 1, "loud"), "[1.0, 1.0, 0.5, 0.25, 1.0]");
@@ -444,6 +467,7 @@ mod tests {
             "shadow_quality",
             "shadow_distance",
             "texture_quality",
+            "antialiasing",
             "window_size",
             "vsync",
         ] {

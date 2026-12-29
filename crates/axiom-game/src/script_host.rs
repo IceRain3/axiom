@@ -361,6 +361,7 @@ pub const CTX_KEYS: &[&str] = &[
     "shadow_quality",
     "master_volume",
     "texture_quality",
+    "antialiasing",
     "shadow_distance",
     "date",
     "unix_time",

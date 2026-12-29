@@ -2880,10 +2880,10 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
         "environment":{"type":"object","properties":{"enabled":{"type":"boolean"},"intensity":{"type":"number"},"rotation_degrees":{"type":"number"}}},
         "post":{"type":"object","properties":{"enabled":{"type":"boolean"},"bloom":{"type":"boolean"},"exposure_ev":{"type":"number"},"threshold":{"type":"number"},"strength":{"type":"number"}}},
         "fog":{"type":"object","properties":{"enabled":{"type":"boolean"},"kind":{"enum":["linear","exponential","exponential_squared"]},"color":{"type":"array"},"density":{"type":"number"},"start":{"type":"number"},"end":{"type":"number"}}},
-        "shadows":{"type":"boolean"},"local_lights":{"type":"boolean"},"normal_mapping":{"type":"boolean"}}});
+        "shadows":{"type":"boolean"},"local_lights":{"type":"boolean"},"normal_mapping":{"type":"boolean"},"antialiasing":{"enum":[0,2,4,8]}}});
     context.read_command(
         "lighting",
-        "Scene lighting: the sun (directional: direction toward the light, linear color 0..1, intensity 0..32), environment, post-processing (exposure, bloom), fog (meshes and particles go over into its linear color with the distance: linear from start to end metres, exponential kinds by density 0..1), shadows, local lights and normal mapping.",
+        "Scene lighting: the sun (directional: direction toward the light, linear color 0..1, intensity 0..32), environment, post-processing (exposure, bloom), fog (meshes and particles go over into its linear color with the distance: linear from start to end metres, exponential kinds by density 0..1), shadows, local lights, normal mapping and antialiasing (samples of each pixel at the edges).",
         json!({"type":"object","additionalProperties":false}),
         lighting_schema.clone(),
         |services, _| {

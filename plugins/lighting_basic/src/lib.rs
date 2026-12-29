@@ -12,6 +12,7 @@ const FOGS: [(&str, &str); 3] = [
     ("exponential", "Экспоненциальный"),
     ("exponential_squared", "Экспоненциальный, квадрат"),
 ];
+const SMOOTH: [(u64, &str); 4] = [(0, "Нет"), (2, "2 точки"), (4, "4 точки"), (8, "8 точек")];
 const KINDS: [(&str, &str, &str); 3] = [
     ("directional", "Directional Light", "солнце"),
     ("point", "Point Light", "лампа"),
@@ -59,7 +60,8 @@ fn defaults() -> Value {
         "fog": {"enabled": false, "kind": "exponential", "color": [0.5, 0.5, 0.5], "density": 0.01, "start": 0.0, "end": 300.0},
         "shadows": true,
         "local_lights": true,
-        "normal_mapping": true
+        "normal_mapping": true,
+        "antialiasing": 4
     })
 }
 
@@ -267,6 +269,14 @@ fn panel(overview: &Value) -> Ui {
         flag(settings, "/normal_mapping"),
         "normal_mapping",
     )];
+    let samples = settings["antialiasing"].as_u64().unwrap_or(4);
+    let shown = SMOOTH.iter().find(|(count, _)| *count == samples);
+    let shown = shown.map_or(SMOOTH[2].1, |(_, label)| label);
+    quality.push(Ui::property(
+        "Сглаживание краёв",
+        [Ui::select("", shown, SMOOTH.map(|(_, label)| label.to_owned()), "antialiasing")
+            .with_hint("MSAA: сколько точек у каждого пикселя на краях. Больше — ровнее и медленнее; если видеокарта столько не умеет, берётся меньше")],
+    ));
     if !from_objects {
         quality.push(toggle(
             "Локальные огни сцены",
@@ -330,6 +340,11 @@ fn apply(settings: &mut Value, action: &str, value: &Value) -> PluginResult<()> 
         "fog_density" => ("/fog/density", json!(as_number()?.clamp(0.0, 1.0))),
         "fog_start" => ("/fog/start", json!(as_number()?.max(0.0))),
         "fog_end" => ("/fog/end", json!(as_number()?.max(0.0))),
+        "antialiasing" => {
+            let known = SMOOTH.iter().find(|(_, label)| value == label);
+            let known = known.ok_or_else(|| PluginError::invalid("unknown antialiasing"))?;
+            ("/antialiasing", json!(known.0))
+        }
         "fog_kind" => {
             let known = FOGS.iter().find(|(_, label)| value == label);
             let known = known.ok_or_else(|| PluginError::invalid("unknown kind of fog"))?;
@@ -462,6 +477,9 @@ mod tests {
         assert_eq!(foggy["settings"]["fog"]["kind"], "linear");
         assert_eq!(foggy["settings"]["fog"]["end"], 80.0);
         assert!(apply(&mut foggy["settings"], "fog_kind", &json!("x")).is_err());
+        apply(&mut foggy["settings"], "antialiasing", &json!("8 точек")).unwrap();
+        assert_eq!(foggy["settings"]["antialiasing"], 8);
+        assert!(render(&mut plugin, foggy).contains("8 точек"));
     }
 
     #[test]

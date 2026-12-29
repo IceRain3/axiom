@@ -131,6 +131,9 @@ impl GpuContext {
             Some(_) => adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
             None => wgpu::Features::empty(),
         };
+        // Other numbers of samples than the four every card has.
+        let formats = wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
+        let required_features = required_features | adapter.features() & formats;
         // Pictures as large as this card takes them, not as every one does.
         let side = adapter.limits().max_texture_dimension_2d;
         let usual = wgpu::Limits::default();

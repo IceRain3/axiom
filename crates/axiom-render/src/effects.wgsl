@@ -129,12 +129,15 @@ fn fs_projector(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
 // The sky where nothing was drawn. The projector uniform carries it:
 // view_projection columns are the top, horizon and ground colours (w:
 // exposure, rotation, panorama flag); color is the tint.
+// As far as can be: only where there is nothing else.
+@vertex
+fn vs_sky(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
+    let uv = vec2<f32>(f32((index << 1u) & 2u), f32(index & 2u));
+    return vec4<f32>(uv * 2.0 - vec2<f32>(1.0), 1.0, 1.0);
+}
+
 @fragment
 fn fs_sky(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
-    let depth = textureLoad(scene_depth, vec2<i32>(frag.xy), 0).x;
-    if depth < 1.0 {
-        discard;
-    }
     let local = (frag.xy - camera.viewport.xy) / camera.viewport.zw;
     let far = camera.inverse_view_projection * vec4<f32>(local.x * 2.0 - 1.0, 1.0 - local.y * 2.0, 1.0, 1.0);
     let d = normalize(far.xyz / far.w - camera.eye.xyz);

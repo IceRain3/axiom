@@ -1975,6 +1975,9 @@ impl Viewport {
             );
             self.renderer
                 .set_texture_quality(self.app_choices.textures());
+            let samples = self.app_choices.antialiasing;
+            let own = session.shown_project().visual.samples();
+            self.renderer.set_samples(samples.unwrap_or(own));
             let lit = (lit.0, self.app_choices.shadows(lit.1));
             if self.live_lighting.as_ref() != Some(&lit) {
                 self.renderer.set_lighting(lit.0.directional)?;
@@ -2161,6 +2164,7 @@ impl Viewport {
         self.base_post = visual.post;
         self.renderer.set_environment(visual.environment)?;
         self.renderer.set_fog(visual.fog)?;
+        self.renderer.set_samples(visual.samples());
         self.renderer.set_normal_mapping(visual.normal_mapping);
         self.renderer.set_shadows(lights.shadows)?;
         self.lighting = Some(settings);

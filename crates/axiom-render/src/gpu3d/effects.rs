@@ -107,6 +107,7 @@ const PARTICLE_BYTES: u64 = 32;
 
 pub(super) struct Pipelines {
     format: wgpu::TextureFormat,
+    samples: u32,
     alpha: Building,
     additive: Building,
     vfx_alpha: Building,
@@ -218,6 +219,17 @@ impl Pipelines {
             later.begin();
         }
     }
+}
+
+/// Where effects are drawn.
+pub(super) struct EffectTarget<'a> {
+    pub color: &'a wgpu::TextureView,
+    pub format: wgpu::TextureFormat,
+    /// The depth of the scene with as many samples, to be behind it.
+    pub tested: &'a wgpu::TextureView,
+    /// The same with one sample, to look at.
+    pub depth: &'a wgpu::TextureView,
+    pub samples: u32,
 }
 
 impl EffectRenderer {
@@ -512,8 +524,10 @@ impl EffectRenderer {
         &mut self,
         device: &wgpu::Device,
         format: wgpu::TextureFormat,
+        samples: u32,
     ) -> &Pipelines {
-        if let Some(index) = self.pipelines.iter().position(|set| set.format == format) {
+        let known = |set: &Pipelines| (set.format, set.samples) == (format, samples);
+        if let Some(index) = self.pipelines.iter().position(known) {
             return &self.pipelines[index];
         }
         let [effects_source, vfx_source, _, sprites_source, particles_source] = shader_sources();
@@ -639,10 +653,12 @@ impl EffectRenderer {
                         write_mask: wgpu::ColorWrites::ALL,
                     }),
                 )),
+                samples,
             })
         };
         let set = Pipelines {
             format,
+            samples,
             alpha: pipeline(
                 "Axiom effects (alpha)",
                 &camera_only,
@@ -727,11 +743,18 @@ impl EffectRenderer {
                 "Axiom sky",
                 &projector_layout,
                 &effects,
-                "vs_fullscreen",
+                "vs_sky",
                 &[],
                 "fs_sky",
                 wgpu::BlendState::REPLACE,
-                None,
+                // Behind everything, for each sample.
+                Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: false,
+                    depth_compare: wgpu::CompareFunction::LessEqual,
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
             ),
             grid: pipeline(
                 "Axiom grid",
@@ -899,15 +922,18 @@ impl EffectRenderer {
                 .any(|id| self.effects.contains_key(id))
     }
 
+    /// Whether something of the frame looks at the depth of the scene.
+    pub(super) fn reads_depth(&self, frame: &EffectFrame) -> bool {
+        frame.grid.is_some() || !frame.projectors.is_empty() || !frame.flares.is_empty()
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn encode(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
-        target: &wgpu::TextureView,
-        format: wgpu::TextureFormat,
-        depth: &wgpu::TextureView,
+        target: EffectTarget<'_>,
         viewport: [u32; 4],
         camera: &Camera3d,
         view_projection: Mat4,
@@ -921,6 +947,13 @@ impl EffectRenderer {
             see_through(encoder);
             return Ok(0);
         }
+        let EffectTarget {
+            color: target,
+            format,
+            tested,
+            depth,
+            samples,
+        } = target;
         let [x, y, width, height] = viewport;
         let eye = Vec3::from_array(camera.eye);
         let [right, up] = camera.axes();
@@ -1058,11 +1091,11 @@ impl EffectRenderer {
             queue.write_buffer(&self.flares, 0, bytemuck::cast_slice(&self.flare_upload));
         }
         let flare_vertices = self.flare_upload.len() as u32;
-        self.pipelines(device, format);
+        self.pipelines(device, format, samples);
         let pipelines = self
             .pipelines
             .iter()
-            .find(|set| set.format == format)
+            .find(|set| (set.format, set.samples) == (format, samples))
             .expect("effect pipelines");
         let mut draws = 0;
         let color = |load| wgpu::RenderPassColorAttachment {
@@ -1082,7 +1115,11 @@ impl EffectRenderer {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Axiom sky"),
                 color_attachments: &[Some(color(wgpu::LoadOp::Load))],
-                depth_stencil_attachment: None,
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: tested,
+                    depth_ops: None,
+                    stencil_ops: None,
+                }),
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
@@ -1171,7 +1208,7 @@ impl EffectRenderer {
                 label: Some("Axiom transparent effects"),
                 color_attachments: &[Some(color(wgpu::LoadOp::Load))],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: depth,
+                    view: tested,
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Load,
                         store: wgpu::StoreOp::Store,

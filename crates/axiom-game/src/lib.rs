@@ -408,6 +408,7 @@ struct SceneSetup {
     inactive: BTreeSet<u32>,
     tags: BTreeMap<u32, String>,
     fog: axiom_core::fog::Fog,
+    antialiasing: Option<u32>,
     looks: BTreeMap<u32, Look>,
     /// Text Meshes' texts.
     texts: BTreeMap<u32, String>,
@@ -440,6 +441,18 @@ impl GameSetup<'_> {
     pub fn set_fog(&mut self, fog: axiom_core::fog::Fog) -> Result<()> {
         fog.validate()?;
         self.scene_setup.fog = fog;
+        Ok(())
+    }
+
+    /// Samples of each pixel at the edges while the player chose nothing
+    /// (`ctx.antialiasing`): 0, 2, 4 or 8.
+    pub fn set_antialiasing(&mut self, samples: u32) -> Result<()> {
+        if !app::smooth(&samples) {
+            return Err(Error(format!(
+                "antialiasing is 0, 2, 4 or 8 samples, not {samples}"
+            )));
+        }
+        self.scene_setup.antialiasing = Some(samples);
         Ok(())
     }
 
@@ -1388,6 +1401,9 @@ impl Game {
             dt: FIXED_DT as f32,
             ..Stage::default()
         };
+        if let Some(samples) = scene_setup.antialiasing {
+            stage.app.antialiasing = samples;
+        }
         stage.nav_sources = scene_setup.nav_sources;
         stage.index_objects();
         stage.set_looks(scene_setup.looks);

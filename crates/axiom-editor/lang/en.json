@@ -1580,5 +1580,10 @@
   "Начало, м": "Start, m",
   "Конец, м": "End, m",
   "Густота": "Density",
-  "Линейный — от одного расстояния до другого; экспоненциальный — везде одной густоты; квадрат — рядом чисто, дальше сразу густо": "Linear: from one distance to another; exponential: the same density everywhere; squared: clear nearby, then thick at once"
+  "Линейный — от одного расстояния до другого; экспоненциальный — везде одной густоты; квадрат — рядом чисто, дальше сразу густо": "Linear: from one distance to another; exponential: the same density everywhere; squared: clear nearby, then thick at once",
+  "2 точки": "2 samples",
+  "4 точки": "4 samples",
+  "8 точек": "8 samples",
+  "Сглаживание краёв": "Smooth edges",
+  "MSAA: сколько точек у каждого пикселя на краях. Больше — ровнее и медленнее; если видеокарта столько не умеет, берётся меньше": "MSAA: how many samples each pixel at an edge has. More is smoother and slower; when the graphics card cannot do so many, fewer are taken"
 }

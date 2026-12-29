@@ -20,6 +20,13 @@ pub struct LightingSettings {
     /// Point and spot lights of the rig.
     pub local_lights: bool,
     pub normal_mapping: bool,
+    /// Samples of each pixel at the edges: 0, 2, 4 or 8.
+    #[serde(default = "usual")]
+    pub antialiasing: u32,
+}
+
+fn usual() -> u32 {
+    crate::ANTIALIASING
 }
 
 impl LightingSettings {
@@ -27,6 +34,12 @@ impl LightingSettings {
         self.directional.validate()?;
         self.environment.validate()?;
         self.fog.validate()?;
+        if !axiom_game::app::smooth(&self.antialiasing) {
+            return Err(axiom_core::Error(format!(
+                "antialiasing is 0, 2, 4 or 8 samples, not {}",
+                self.antialiasing
+            )));
+        }
         self.post.validate()
     }
 }
@@ -41,6 +54,7 @@ impl Project {
             shadows: self.visual.shadows,
             local_lights: self.visual.local_enabled,
             normal_mapping: self.visual.normal_mapping,
+            antialiasing: self.visual.samples(),
         }
     }
 
@@ -56,6 +70,7 @@ impl Project {
         visual.shadows = settings.shadows;
         visual.local_enabled = settings.local_lights;
         visual.normal_mapping = settings.normal_mapping;
+        visual.antialiasing = Some(settings.antialiasing).filter(|own| *own != usual());
         Ok(candidate)
     }
 }

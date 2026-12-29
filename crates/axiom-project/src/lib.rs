@@ -131,9 +131,19 @@ pub struct Visual {
     pub normal_mapping: bool,
     #[serde(default, skip_serializing_if = "axiom_core::fog::Fog::is_default")]
     pub fog: axiom_core::fog::Fog,
+    /// Samples of each pixel at the edges; None: 4.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub antialiasing: Option<u32>,
 }
 
+/// Smooth edges of scenes that say nothing.
+pub const ANTIALIASING: u32 = 4;
+
 impl Visual {
+    pub fn samples(&self) -> u32 {
+        self.antialiasing.unwrap_or(ANTIALIASING)
+    }
+
     pub fn validate(&self, assets: &BTreeMap<String, bool>) -> Result<()> {
         self.lighting.validate()?;
         self.post.validate()?;
@@ -398,6 +408,12 @@ impl Project {
         self.visual.post.validate()?;
         self.visual.environment.validate()?;
         self.visual.fog.validate()?;
+        if !axiom_game::app::smooth(&self.visual.samples()) {
+            return Err(Error(format!(
+                "antialiasing is 0, 2, 4 or 8 samples, not {}",
+                self.visual.samples()
+            )));
+        }
         for (path, material) in &self.visual.materials {
             if path.is_empty()
                 || path.len() > 256
@@ -703,6 +719,7 @@ impl Project {
             setup.set_pools(self.pools.clone())?;
             setup.set_objects(self.inactive.clone(), self.tags.clone())?;
             setup.set_fog(self.visual.fog)?;
+            setup.set_antialiasing(self.visual.samples())?;
             let mut looks = self.looks();
             for (node, known) in &shapes {
                 let set = self.meshes.shapes.get(node).cloned();
@@ -844,6 +861,7 @@ impl Project {
             post: self.visual.post,
             environment: self.visual.environment,
             fog: self.visual.fog,
+            antialiasing: self.visual.samples(),
             shadows: lights.shadows,
             normal_mapping: self.visual.normal_mapping,
             controls: Default::default(),

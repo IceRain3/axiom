@@ -790,8 +790,8 @@ mod tests {
         };
         // The material is still being read: the object's own look.
         let [left, right] = draw(&mut painter, &mut renderer, &mesh);
-        let alike = (left.iter().zip(&right)).all(|(a, b)| a.abs_diff(*b) < 3);
-        assert!(left[1] > 20 && alike, "{left:?} {right:?}");
+        let same = |a: &[u8; 3], b: &[u8; 3]| a.iter().zip(b).all(|(a, b)| a.abs_diff(*b) < 3);
+        assert!(left[1] > 20 && same(&left, &right), "{left:?} {right:?}");
         let end = Instant::now() + Duration::from_secs(20);
         while painter.loading() {
             assert!(Instant::now() < end);
@@ -831,7 +831,7 @@ mod tests {
             "{errors:?}"
         );
         let [left, right] = draw(&mut painter, &mut renderer, &mesh);
-        assert_eq!(left, right);
+        assert!(same(&left, &right), "{left:?} {right:?}");
         // An asset given by a script, in a material given by a script.
         let mut look = (0, [1.0; 4]);
         let game = figures(1);
