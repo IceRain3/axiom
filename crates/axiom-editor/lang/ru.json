@@ -485,5 +485,6 @@
   "fog must be a map like #{ density: 0.02 }, not {}": "fog — это карта вроде #{ density: 0.02 }, а не {}",
   "antialiasing is 0, 2, 4 or 8 samples, not {}": "сглаживание — 0, 2, 4 или 8 точек, а не {}",
   "at most {} directional lights shine at once, the brightest ones; the scene has {}: switch some off": "одновременно светят не больше {} направленных источников, самые яркие; в сцене их {}: выключите лишние",
-  "at most {} directional lights shine at once, these are {}: switch some off": "одновременно светят не больше {} направленных источников, а их {}: выключите лишние"
+  "at most {} directional lights shine at once, these are {}: switch some off": "одновременно светят не больше {} направленных источников, а их {}: выключите лишние",
+  "{} shadow maps of lamps are drawn at once, one for a spot light and six for a point light: {} lamps have no shadows now, turn them off where they do not matter": "одновременно рисуется {} карт теней от ламп, одна на прожектор и шесть на точечную лампу: сейчас без теней остались {} ламп, выключите тени там, где они не важны"
 }

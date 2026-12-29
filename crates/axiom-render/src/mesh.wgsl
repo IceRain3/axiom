@@ -40,6 +40,9 @@ struct Camera {
 @group(0) @binding(6) var<storage, read> lamps: array<LocalLight>;
 // For each cell the place of its first lamp here and their number.
 @group(0) @binding(7) var<storage, read> lamp_cells: array<u32>;
+// Maps of the lamps with shadows, and what each is seen with.
+@group(0) @binding(8) var lamp_depth: texture_depth_2d_array;
+@group(0) @binding(9) var<storage, read> lamp_views: array<mat4x4<f32>>;
 @group(1) @binding(0) var base_color: texture_2d<f32>;
 @group(1) @binding(1) var base_sampler: sampler;
 struct Material {
@@ -169,6 +172,52 @@ fn shadow_visibility(world: vec3<f32>, nl: f32) -> f32 {
         return mix(visibility / 9.0, 1.0, lit);
     }
     return 1.0;
+}
+
+// How much of a lamp's light comes to a place; `way` leads from the lamp to it
+// (axiom_render::lamp_shadows).
+fn lamp_visibility(source: LocalLight, world: vec3<f32>, normal: vec3<f32>, way: vec3<f32>) -> f32 {
+    if source.cone.z < 0.5 {
+        return 1.0;
+    }
+    var map = i32(source.cone.z) - 1;
+    // What a texel covers there; at the edge of a wide cone more.
+    var spread = 1.0;
+    if source.cone.x < 0.5 {
+        let long = abs(way);
+        if long.x >= long.y && long.x >= long.z {
+            map += select(0, 1, way.x < 0.0);
+        } else if long.y >= long.z {
+            map += 2 + select(0, 1, way.y < 0.0);
+        } else {
+            map += 4 + select(0, 1, way.z < 0.0);
+        }
+    } else {
+        let outer = max(source.cone.y, 0.05);
+        spread = sqrt(1.0 - outer * outer) / outer;
+    }
+    let texel = 1.0 / f32(textureDimensions(lamp_depth).x);
+    let far = length(way);
+    let lean = 1.0 - max(dot(normal, -way / max(far, 1e-4)), 0.0);
+    // A place on a surface is asked for a little above it.
+    let above = world + normal * far * spread * texel * (3.0 + 5.0 * lean);
+    let clip = lamp_views[map] * vec4<f32>(above, 1.0);
+    if clip.w <= 0.0 {
+        return 1.0;
+    }
+    let p = clip.xyz / clip.w;
+    let uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+    if p.z > 1.0 || any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) {
+        return 1.0;
+    }
+    var visibility = 0.0;
+    for (var y = -1; y <= 1; y += 1) {
+        for (var x = -1; x <= 1; x += 1) {
+            let place = uv + vec2<f32>(f32(x), f32(y)) * texel;
+            visibility += textureSampleCompareLevel(lamp_depth, shadow_sampler, place, map, p.z);
+        }
+    }
+    return visibility / 9.0;
 }
 
 fn pbr_direct(albedo: vec3<f32>, n: vec3<f32>, l: vec3<f32>, v: vec3<f32>, radiance: vec3<f32>) -> vec3<f32> {
@@ -405,7 +454,10 @@ fn shaded(in: VertexOut, hdr: bool) -> vec4<f32> {
         let distance_squared = dot(delta, delta);
         if distance_squared < source.position_range.w * source.position_range.w {
             let l = safe_normalize(delta);
-            let radiance = local_radiance(source, l, distance_squared);
+            var radiance = local_radiance(source, l, distance_squared);
+            if flag != 4.0 && flag != 5.0 {
+                radiance *= lamp_visibility(source, in.world, geometric_normal, -delta);
+            }
             if pbr {
                 linear += pbr_direct_surface(albedo, n, l, view, radiance, metallic, roughness);
             } else {

@@ -8,6 +8,7 @@ pub mod gpu;
 #[cfg(feature = "gpu")]
 pub mod gpu3d;
 pub mod graph;
+pub mod lamp_shadows;
 pub mod lighting;
 pub mod postprocess;
 pub mod shadows;

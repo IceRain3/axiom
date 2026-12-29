@@ -726,6 +726,8 @@ pub struct DesktopGame {
     /// The view and projection of the last frame.
     view: Option<glam::Mat4>,
     slots: Slots,
+    /// That there are too many lamps with shadows.
+    lamps_told: bool,
     batch_keys: std::collections::HashMap<u32, (Option<String>, String, bool)>,
     /// Skinned objects: batch key and deformation; the game tick they
     /// were last deformed at.
@@ -970,6 +972,7 @@ impl DesktopGame {
             batches,
             batch_keys: Default::default(),
             slots: Default::default(),
+            lamps_told: false,
             view: None,
             skins,
             skin_stamp: None,
@@ -2641,6 +2644,10 @@ impl DesktopGame {
             renderer.set_post_settings(post)?;
         }
         renderer.render_batches(&batches, &camera)?;
+        let dark = renderer.lamps_without_shadows();
+        if dark > 0 && !std::mem::replace(&mut self.lamps_told, true) {
+            eprintln!("{}", axiom_render::lamp_shadows::told(dark));
+        }
         self.runtime.set_ready_materials(ready);
         self.runtime.set_view(self.view);
         let game = self.runtime.game();

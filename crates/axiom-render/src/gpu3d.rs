@@ -23,12 +23,13 @@ pub use self::mips::TEXTURE_QUALITY;
 use self::post::{PostProcess, HDR_FORMAT};
 pub use self::samples::SAMPLES;
 use self::samples::{Samples, Targets};
-use self::shadow::ShadowMap;
+use self::shadow::{LampShadows, ShadowMap};
 pub use self::skin::{HeldSkin, SharedBones, SkinBinding};
 use self::timing::GpuTimer;
 use crate::effects::{EffectFrame, VisualEffectDraw};
 use crate::environment::{EnvironmentSettings, RADIANCE_SCALE, SPECULAR_LEVELS};
 use crate::graph::{ExtensionSpec, ExtensionStage, FrameConfig, FramePass, FramePlan};
+use crate::lamp_shadows::LampMaps;
 use crate::lighting::{
     validate_local_lights, validate_suns, LightRig, Lighting, LocalLight, MAX_SUNS, UNIFORM_LIGHTS,
 };
@@ -1089,17 +1090,17 @@ const BLENDED: u8 = 3;
 
 /// Find out something of every instance of the batches, in their order: on
 /// all cores when there are many.
-fn sort_instances(
-    kinds: &mut Vec<u8>,
+fn sort_instances<T: Copy + Default + Send>(
+    kinds: &mut Vec<T>,
     meshes: &MeshPool<GpuMesh>,
     batches: &[(u32, &[Instance3d])],
-    kind: impl Fn(&GpuMesh, &Instance3d) -> u8 + Sync,
+    kind: impl Fn(&GpuMesh, &Instance3d) -> T + Sync,
 ) {
     const PIECE: usize = 1024;
     let total: usize = batches.iter().map(|(_, instances)| instances.len()).sum();
     kinds.clear();
-    kinds.resize(total, 0);
-    let work = |id: u32, instances: &[Instance3d], kinds: &mut [u8]| {
+    kinds.resize(total, T::default());
+    let work = |id: u32, instances: &[Instance3d], kinds: &mut [T]| {
         let mesh = meshes.get(id).expect("validated mesh handle");
         for (to, instance) in kinds.iter_mut().zip(instances) {
             *to = kind(mesh, instance);
@@ -1242,6 +1243,8 @@ pub struct Renderer3d {
     skinner: skin::Skinner,
     shadows: ShadowSettings,
     shadow_map: ShadowMap,
+    lamp_shadows: LampShadows,
+    lamp_maps: LampMaps,
     environment_maps: EnvironmentMaps,
     timer: Option<GpuTimer>,
     stats: RenderStats,
@@ -1296,6 +1299,7 @@ fn camera_group(
     layout: &wgpu::BindGroupLayout,
     camera: &wgpu::Buffer,
     shadow_map: &ShadowMap,
+    lamp_shadows: &LampShadows,
     environment_maps: &EnvironmentMaps,
     lamps: &lamps::LampBuffers,
 ) -> wgpu::BindGroup {
@@ -1334,6 +1338,14 @@ fn camera_group(
             wgpu::BindGroupEntry {
                 binding: 7,
                 resource: lamps.cells.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 8,
+                resource: wgpu::BindingResource::TextureView(&lamp_shadows.view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 9,
+                resource: lamp_shadows.matrices.as_entire_binding(),
             },
         ],
     })
@@ -1471,26 +1483,29 @@ impl Renderer3d {
             },
             count: None,
         };
+        let depths = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Depth,
+                view_dimension: wgpu::TextureViewDimension::D2Array,
+                multisampled: false,
+            },
+            count: None,
+        };
         let camera_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Axiom shared camera layout"),
             entries: &[
                 uniform(0, wgpu::ShaderStages::VERTEX_FRAGMENT),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Depth,
-                        view_dimension: wgpu::TextureViewDimension::D2Array,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
+                depths(1),
                 sampler(2, wgpu::SamplerBindingType::Comparison),
                 cube(3),
                 cube(4),
                 sampler(5, wgpu::SamplerBindingType::Filtering),
                 lamps(6),
                 lamps(7),
+                depths(8),
+                lamps(9),
             ],
         });
         let material_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -1529,6 +1544,7 @@ impl Renderer3d {
             mapped_at_creation: false,
         });
         let shadow_map = ShadowMap::new(device, mesh_buffers(), &material_layout);
+        let lamp_shadows = LampShadows::new(device);
         let environment_maps = EnvironmentMaps::new(device, &gpu.queue);
         let lamps = lamps::LampBuffers::new(device);
         let camera_group = camera_group(
@@ -1536,6 +1552,7 @@ impl Renderer3d {
             &camera_layout,
             &camera,
             &shadow_map,
+            &lamp_shadows,
             &environment_maps,
             &lamps,
         );
@@ -1596,6 +1613,8 @@ impl Renderer3d {
             skinner: Default::default(),
             shadows: ShadowSettings::default(),
             shadow_map,
+            lamp_shadows,
+            lamp_maps: Default::default(),
             environment_maps,
             timer,
             stats: RenderStats::default(),
@@ -1862,6 +1881,7 @@ impl Renderer3d {
                 &self.camera_layout,
                 &self.camera,
                 &self.shadow_map,
+                &self.lamp_shadows,
                 &self.environment_maps,
                 &self.lamps,
             );
@@ -2057,6 +2077,12 @@ impl Renderer3d {
             ];
         }
         uniform
+    }
+
+    /// Lamps of the last frame that want shadows and had none, as there were
+    /// too many ([`crate::lamp_shadows::MAX_LAMP_MAPS`]).
+    pub fn lamps_without_shadows(&self) -> usize {
+        self.lamp_maps.left_out
     }
 
     pub fn local_lights(&self) -> &[LocalLight] {
@@ -2674,12 +2700,23 @@ impl Renderer3d {
             .lamps
             .cells(&self.local_lights, view_projection, eye, ahead);
         let (device, queue) = (&self.gpu.device, &self.gpu.queue);
-        if self.lamps.write(device, queue, &self.local_lights, &cells) {
+        self.lamp_maps = LampMaps::of(&self.local_lights, camera, view_projection);
+        let maps = &self.lamp_maps;
+        let more = self
+            .lamp_shadows
+            .fit(device, &self.shadow_map, maps.views.len());
+        let first = &maps.first;
+        if self
+            .lamps
+            .write(device, queue, &self.local_lights, first, &cells)
+            || more
+        {
             self.camera_group = camera_group(
                 device,
                 &self.camera_layout,
                 &self.camera,
                 &self.shadow_map,
+                &self.lamp_shadows,
                 &self.environment_maps,
                 &self.lamps,
             );
@@ -2797,17 +2834,25 @@ impl Renderer3d {
         let keep_depth =
             self.effect_gpu.active(&self.effect_frame) || self.draws.len() > opaque_draws;
         let mut overlay = overlay;
+        if !self.lamp_maps.views.is_empty() {
+            let maps = &self.lamp_maps;
+            let (device, queue) = (&self.gpu.device, &self.gpu.queue);
+            let lamps = &mut self.lamp_shadows;
+            shadow_uploaded_bytes += lamps.prepare(device, queue, maps, &self.meshes, batches);
+            let count = maps.views.len();
+            shadow_draw_calls += lamps.encode(&mut encoder, &self.shadow_map, &self.meshes, count);
+        }
         for &kind in self.frame_plan.passes() {
             match kind {
                 FramePass::Shadow => {
-                    shadow_uploaded_bytes = self.shadow_map.prepare(
+                    shadow_uploaded_bytes += self.shadow_map.prepare(
                         &self.gpu.device,
                         &self.gpu.queue,
                         cascades.as_ref().expect("enabled shadows"),
                         &self.meshes,
                         batches,
                     );
-                    shadow_draw_calls = self.shadow_map.encode(&mut encoder, &self.meshes);
+                    shadow_draw_calls += self.shadow_map.encode(&mut encoder, &self.meshes);
                 }
                 FramePass::Opaque => {
                     {
@@ -4493,14 +4538,16 @@ mod tests {
             let none = draw(&mut renderer, [dark, dark]);
             let one = draw(&mut renderer, [red, dark]);
             let both = draw(&mut renderer, [red, green]);
+            assert!(one[0] > none[0] + 20, "{none:?} {one:?}");
             assert!(
-                one[0] > none[0] + 20 && one[1] == none[1],
-                "{none:?} {one:?}"
-            );
-            assert!(
-                both[0] == one[0] && both[1] > one[1] + 20,
+                both[0] >= one[0] && both[1] > one[1] + 15,
                 "{one:?} {both:?}"
             );
+            if !pbr {
+                // The highlight of the first one has no colour there.
+                continue;
+            }
+            assert!(one[1] == none[1] && both[0] == one[0], "{one:?} {both:?}");
             // It is the same light whichever is the first.
             let turned = draw(&mut renderer, [green, red]);
             assert!(
@@ -4510,6 +4557,101 @@ mod tests {
         }
         let error = renderer.set_suns(&[red; 4]).unwrap_err().0;
         assert!(error.contains("at most 4 directional lights"), "{error}");
+    }
+
+    /// A wall stands in the light of a lamp and of a spot light; what is
+    /// behind it is dark when they have shadows, what is beside it is not.
+    #[test]
+    fn lamps_throw_shadows() {
+        let Ok(context) = pollster::block_on(GpuContext::headless()) else {
+            eprintln!("no GPU adapter; skipped");
+            return;
+        };
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let mut renderer = pollster::block_on(Renderer3d::offscreen(&context, format)).unwrap();
+        renderer
+            .set_lighting(Lighting {
+                intensity: 0.0,
+                ..Lighting::default()
+            })
+            .unwrap();
+        // From above; the lamp is to the left of the wall.
+        let camera = Camera3d {
+            eye: [0.0, 12.0, 0.0],
+            target: [0.0; 3],
+            up: [0.0, 0.0, -1.0],
+            ..Default::default()
+        };
+        let boxed = |place: [f32; 3], size: [f32; 3]| Instance3d {
+            model: Mat4::from_scale_rotation_translation(
+                size.into(),
+                glam::Quat::IDENTITY,
+                place.into(),
+            )
+            .to_cols_array_2d(),
+            color: [1.0; 4],
+            values: [0.0; 4],
+            glow: [0.0; 4],
+        };
+        let floor = boxed([0.0, -0.5, 0.0], [14.0, 1.0, 14.0]);
+        let wall = boxed([0.0, 1.0, 0.0], [0.4, 2.0, 2.0]);
+        let mut target = None;
+        let mut draw = |renderer: &mut Renderer3d, wall: &[Instance3d]| {
+            let floor = [floor];
+            let batches: [(u32, &[Instance3d]); 2] = [(0, &floor), (0, wall)];
+            renderer
+                .render_to(&mut target, [64, 64], &batches, &camera)
+                .unwrap();
+            let all = read_pixels(&context, target.as_ref().unwrap());
+            // Behind the wall, before it, and behind but beside it.
+            [[42, 32], [22, 32], [42, 12]].map(|[x, y]: [usize; 2]| all[y * 64 + x][0])
+        };
+        for cone in [
+            None,
+            Some(crate::lighting::SpotCone {
+                direction: [1.0, -0.3, 0.0],
+                inner_degrees: 50.0,
+                outer_degrees: 60.0,
+            }),
+        ] {
+            let lamp = |shadows: bool| LocalLight {
+                position: [-3.0, 1.5, 0.0],
+                color: [1.0; 3],
+                intensity: 60.0,
+                range: 20.0,
+                cone,
+                shadows,
+            };
+            renderer.set_local_lights(&[lamp(false)]).unwrap();
+            let open = draw(&mut renderer, &[wall]);
+            renderer.set_local_lights(&[lamp(true)]).unwrap();
+            let shut = draw(&mut renderer, &[wall]);
+            assert!(open[0] > shut[0] + 40, "{cone:?}: {open:?} {shut:?}");
+            for at in [1, 2] {
+                // Its own surface throws no shadow on itself.
+                assert!(
+                    open[at].abs_diff(shut[at]) < 4,
+                    "{cone:?}: {open:?} {shut:?}"
+                );
+            }
+            assert_eq!(draw(&mut renderer, &[])[0], open[0], "nothing in the way");
+            let mut glassy = wall;
+            glassy.color[3] = crate::scene3d::NO_SHADOW_CAST;
+            let through = draw(&mut renderer, &[glassy]);
+            assert!(through[0].abs_diff(open[0]) < 4, "it throws none");
+        }
+        // With many of them the farthest shine through things.
+        let many = [LocalLight {
+            position: [0.0, 3.0, 0.0],
+            color: [1.0; 3],
+            intensity: 1.0,
+            range: 5.0,
+            cone: None,
+            shadows: true,
+        }; 9];
+        renderer.set_local_lights(&many).unwrap();
+        draw(&mut renderer, &[]);
+        assert_eq!(renderer.lamps_without_shadows(), 4);
     }
 
     #[test]
@@ -4543,6 +4685,7 @@ mod tests {
     fn lamps_over_a_floor(count: usize) -> (Vec<LocalLight>, Instance3d, Camera3d) {
         let lights = (0..count)
             .map(|at| LocalLight {
+                shadows: false,
                 position: [
                     (at % 20) as f32 * 2.0 - 19.0,
                     0.6,

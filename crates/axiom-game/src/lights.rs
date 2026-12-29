@@ -187,6 +187,7 @@ pub fn view_light_rig(
                         outer_degrees,
                     }
                 }),
+                shadows: light.shadows,
             })
             // One that is lost far outside of the world lights nothing.
             .filter(|light| light.validate().is_ok())

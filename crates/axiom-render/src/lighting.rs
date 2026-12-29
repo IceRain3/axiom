@@ -69,6 +69,9 @@ pub struct LocalLight {
     /// None selects an omnidirectional point light.
     #[serde(default)]
     pub cone: Option<SpotCone>,
+    /// Things in its light throw shadows ([`crate::lamp_shadows`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shadows: bool,
 }
 
 impl LocalLight {
@@ -202,6 +205,7 @@ mod tests {
     #[test]
     fn rejects_invalid_local_lights_and_limits() {
         let light = LocalLight {
+            shadows: false,
             position: [0.0; 3],
             color: [1.0; 3],
             intensity: 10.0,

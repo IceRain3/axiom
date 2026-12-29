@@ -198,6 +198,7 @@ impl Lights {
                         intensity: light.intensity,
                         range: light.range,
                         cone,
+                        shadows: light.shadows,
                     });
                 }
                 _ => resolved.ignored.push(node.id),

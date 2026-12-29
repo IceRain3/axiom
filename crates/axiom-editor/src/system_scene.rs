@@ -770,6 +770,8 @@ struct Viewport {
     live_lighting: Option<(axiom_render::lighting::LightRig, ShadowSettings)>,
     /// What scripts of the running game chose (`ctx.shadow_quality`).
     app_choices: axiom_game::app::AppChoices,
+    /// That there are too many lamps with shadows, in this game.
+    lamps_told: bool,
     /// The main camera's angle for what is drawn over the world.
     front_fov: Option<f32>,
     /// The scene the running game goes on to once it is ready.
@@ -904,6 +906,7 @@ impl Viewport {
             lighting: None,
             live_lighting: None,
             app_choices: Default::default(),
+            lamps_told: false,
             front_fov: None,
             coming: None,
             save_files: None,
@@ -1527,6 +1530,7 @@ impl Viewport {
     }
 
     fn stop_preview(&mut self, session: &ProjectSession) {
+        self.lamps_told = false;
         self.preview = None;
         self.coming = None;
         self.save_files = None;
@@ -1986,6 +1990,11 @@ impl Viewport {
                 self.renderer.set_shadows(lit.1)?;
                 self.live_lighting = Some(lit);
             }
+        }
+        let dark = self.renderer.lamps_without_shadows();
+        if dark > 0 && !std::mem::replace(&mut self.lamps_told, true) {
+            let text = axiom_render::lamp_shadows::told(dark);
+            session.log(LogLevel::Warning, "play", text, None, None);
         }
         self.renderer.set_time(game.shown_time() as f32);
         self.renderer.set_game_values(game.game_values());

@@ -172,9 +172,16 @@ impl LampBuffers {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         lights: &[LocalLight],
+        // Of each its first shadow map, counted from one.
+        maps: &[u32],
         cells: &Cells,
     ) -> bool {
-        let lamps: Vec<LightUniform> = lights.iter().map(|&light| light.into()).collect();
+        let uniform = |(light, map): (&LocalLight, &u32)| {
+            let mut uniform = LightUniform::from(*light);
+            uniform.cone[2] = *map as f32;
+            uniform
+        };
+        let lamps: Vec<LightUniform> = lights.iter().zip(maps).map(uniform).collect();
         let lamps: &[u8] = bytemuck::cast_slice(&lamps);
         let words: &[u8] = bytemuck::cast_slice(&cells.words);
         let mut grown = false;
@@ -251,6 +258,7 @@ mod tests {
             let view = camera.view_projection(1.7).unwrap();
             let lights: Vec<LocalLight> = (0..300)
                 .map(|_| LocalLight {
+                    shadows: false,
                     position: std::array::from_fn(|axis| {
                         (random(&mut seed) - 0.5) * [90.0, 20.0, 120.0][axis]
                     }),

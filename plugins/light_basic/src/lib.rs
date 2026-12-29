@@ -107,15 +107,16 @@ fn section(object: &Value) -> Ui {
             )],
         ));
     }
+    // Of every kind; how far they reach is a matter of the sun alone.
+    rows.push(Ui::property(
+        "Тени",
+        [Ui::checkbox(
+            "",
+            light["shadows"].as_bool().unwrap_or(false),
+            &action("shadows"),
+        )],
+    ));
     if sun {
-        rows.push(Ui::property(
-            "Тени",
-            [Ui::checkbox(
-                "",
-                light["shadows"].as_bool().unwrap_or(false),
-                &action("shadows"),
-            )],
-        ));
         if light["shadows"].as_bool().unwrap_or(false) {
             rows.push(Ui::property(
                 "Дальность теней",
@@ -133,12 +134,12 @@ fn section(object: &Value) -> Ui {
         rows.push(Ui::hint(if sun {
             "Не светит: направленных источников больше 4, светят самые яркие."
         } else {
-            "Не используется: в сцене больше 8 точечных и прожекторов."
+            "Не светит: точечных источников и прожекторов больше 4096."
         }));
     }
     rows.push(Ui::hint(match kind {
-        "point" => "Светит во все стороны; жёлтые круги в сцене — дальность. Теней не отбрасывает: они есть только у направленного света.",
-        "spot" => "Светит конусом вдоль оси −Z объекта; поверните объект (E). Теней не отбрасывает: они есть только у направленного света.",
+        "point" => "Светит во все стороны; жёлтые круги в сцене — дальность. Тени рисуются в шесть сторон: это дорого, включайте их у немногих ламп.",
+        "spot" => "Светит конусом вдоль оси −Z объекта; поверните объект (E). Тень прожектора вшестеро дешевле, чем у точечного света.",
         _ => "Светит вдоль оси −Z объекта: поверните объект (E), чтобы сменить время суток. Тени видны вокруг камеры до «Дальности теней» в метрах; чем она меньше, тем они резче.",
     }));
     Ui::component(
@@ -338,7 +339,7 @@ mod tests {
         assert!(sun.contains("shadows/7") && !sun.contains("range/7"));
         let spot = section(&object("spot")).to_string_lossy();
         assert!(spot.contains("range/7") && spot.contains("spot_angle/7"));
-        assert!(!spot.contains("shadows/7"));
+        assert!(spot.contains("shadows/7") && !spot.contains("shadow_distance/7"));
         let point = section(&object("point")).to_string_lossy();
         assert!(point.contains("range/7") && !point.contains("spot_angle/7"));
         assert_eq!(section(&json!({"id": 7, "light": null})), Ui::column([]));
