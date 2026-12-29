@@ -9,18 +9,8 @@ pub(super) fn levels(width: u32, height: u32) -> u32 {
     u32::BITS - width.max(height).leading_zeros()
 }
 
-/// How often a picture is looked at where it is seen at a flat angle.
-pub(super) fn looks(quality: u32) -> u16 {
-    match quality {
-        0 | 1 => 1,
-        2 => 8,
-        _ => 16,
-    }
-}
-
 /// The sampler of materials: 0 takes the picture as it is, 1 its smaller
-/// copies, 2 and 3 look at it from the angle it is seen at. Without
-/// `anisotropy` the shader does that itself (`picture` in mesh.wgsl).
+/// copies, 2 and 3 look at it from the angle it is seen at.
 pub(super) fn sampler(device: &wgpu::Device, quality: u32, anisotropy: bool) -> wgpu::Sampler {
     let mips = if quality == 0 {
         wgpu::FilterMode::Nearest
@@ -35,7 +25,11 @@ pub(super) fn sampler(device: &wgpu::Device, quality: u32, anisotropy: bool) -> 
         min_filter: wgpu::FilterMode::Linear,
         mipmap_filter: mips,
         lod_max_clamp: if quality == 0 { 0.0 } else { 32.0 },
-        anisotropy_clamp: if anisotropy { looks(quality) } else { 1 },
+        anisotropy_clamp: match quality {
+            2 if anisotropy => 8,
+            3.. if anisotropy => 16,
+            _ => 1,
+        },
         ..Default::default()
     })
 }

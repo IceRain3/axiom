@@ -23,9 +23,7 @@ struct Camera {
     game_values: array<vec4<f32>, 4>,
     // For what is drawn over the world: its own angle, all of it nearer.
     front_projection: mat4x4<f32>,
-    // The fog: its colour and kind, then density, start and end. Then how
-    // often `picture` looks at one that is seen at a flat angle: 1 when the
-    // sampler does that by itself.
+    // The fog: its colour and kind, then density, start and end.
     fog: vec4<f32>,
     fog_shape: vec4<f32>,
     // Suns after the first (local_count.y): the way there with the
@@ -315,38 +313,10 @@ fn ambient_pbr_surface(albedo: vec3<f32>, n: vec3<f32>, v: vec3<f32>, metallic: 
         * camera.environment.y;
 }
 
-// A picture of the material where it is seen. Direct3D 12 has samplers that
-// look along the surface too, but they cannot be asked for: here it is done by
-// hand, with several looks in a row along the longer side.
+// A picture of the material where it is seen; the sampler looks along surfaces
+// at flat angles as the texture quality says.
 fn picture(image: texture_2d<f32>, uv: vec2<f32>) -> vec4<f32> {
-    if camera.fog_shape.w < 1.5 {
-        return textureSample(image, base_sampler, uv);
-    }
-    return picture_along(image, uv, dpdx(uv), dpdy(uv));
-}
-
-// The same where the place on the picture is known to change by `x` and `y`
-// from pixel to pixel.
-fn picture_along(image: texture_2d<f32>, uv: vec2<f32>, x: vec2<f32>, y: vec2<f32>) -> vec4<f32> {
-    if camera.fog_shape.w < 1.5 {
-        return textureSampleGrad(image, base_sampler, uv, x, y);
-    }
-    let size = vec2<f32>(textureDimensions(image));
-    let wide = length(x * size);
-    let high = length(y * size);
-    let along = select(y, x, wide > high);
-    let across = select(x, y, wide > high);
-    // Pictures that are seen from near need one look.
-    let long = max(wide, high);
-    let short = max(min(wide, high), 1.0);
-    let looks = clamp(ceil(long / short - 0.01), 1.0, camera.fog_shape.w);
-    let step = along / looks;
-    var sum = vec4<f32>(0.0);
-    for (var at = 0.0; at < looks; at += 1.0) {
-        let place = uv + step * (at + 0.5 - looks * 0.5);
-        sum += textureSampleGrad(image, base_sampler, place, step, across);
-    }
-    return sum / looks;
+    return textureSample(image, base_sampler, uv);
 }
 
 // Derivative tangent frame, including mirrored UV handedness.
@@ -373,7 +343,7 @@ fn mapped_normal(in: VertexOut, n: vec3<f32>) -> vec3<f32> {
     let t = tangent * inverseSqrt(len2);
     let cross_b = cross(n, t);
     let b = cross_b * select(-1.0, 1.0, dot(cross_b, raw_b) >= 0.0);
-    let texel = picture_along(normal_texture, in.uv, ux, uy).rgb * 2.0 - 1.0;
+    let texel = textureSampleGrad(normal_texture, base_sampler, in.uv, ux, uy).rgb * 2.0 - 1.0;
     let strength = material.parameters.w;
     let result = t * texel.x * strength + b * texel.y * strength * material.emissive.w + n * max(texel.z, 0.0);
     if dot(result, result) < 1e-8 {

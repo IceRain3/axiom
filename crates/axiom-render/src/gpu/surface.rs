@@ -162,7 +162,7 @@ impl GpuContext {
         Ok((context, surface))
     }
 
-    fn is_software(&self) -> bool {
+    pub(crate) fn is_software(&self) -> bool {
         self.adapter.get_info().device_type == wgpu::DeviceType::Cpu
     }
 
