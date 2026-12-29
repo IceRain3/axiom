@@ -79,7 +79,7 @@ pub fn instantiate(
         .project()
         .stage_instantiate(&prefab, path, parent, at)?;
     adopt_mesh_settings(&mut candidate, session.project(), session.root())?;
-    candidate.validate_assets(session.root())?;
+    session.check(&candidate)?;
     session.commit_prefab(candidate, true)?;
     session.select(Some(root))?;
     Ok(root)
@@ -135,7 +135,7 @@ pub fn apply(session: &mut ProjectSession, id: u32) -> Result<String> {
     let prefab = session.project().export_prefab(root)?;
     prefab.save(session.root(), &path)?;
     let candidate = session.project().stage_update_instances(&path, &prefab)?;
-    candidate.validate_assets(session.root())?;
+    session.check(&candidate)?;
     session.commit_prefab(candidate, true)?;
     session.files_changed();
     Ok(path)
@@ -146,7 +146,7 @@ pub fn revert(session: &mut ProjectSession, id: u32) -> Result<()> {
     let (root, path) = instance(session, id)?;
     let prefab = Prefab::load(session.root(), &path)?;
     let candidate = session.project().stage_revert_instance(root, &prefab)?;
-    candidate.validate_assets(session.root())?;
+    session.check(&candidate)?;
     session.commit_prefab(candidate, true)
 }
 

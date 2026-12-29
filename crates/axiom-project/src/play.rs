@@ -95,8 +95,8 @@ mod checked {
 pub struct Playable {
     pub project: Project,
     pub warnings: Vec<String>,
-    /// Those of the warnings that are of prefabs with files that are missing
-    /// or broken: they are left out. Nobody should ship that.
+    /// Those of the warnings that are of files that are missing or broken,
+    /// also of prefabs: what needs them is left out. Nobody should ship that.
     pub broken: Vec<String>,
 }
 
@@ -193,7 +193,18 @@ impl Project {
     /// inactive instances. Hosts (the editor's Play and built games) run
     /// this one.
     pub fn for_play(&self, root: &Path) -> Result<Playable> {
-        let mut playable = self.with_prefabs(root)?;
+        let mut playable = match self.lacks_files(root) {
+            // The game goes on without them, as it does without prefabs.
+            true => {
+                let lost = self.lost_files(root);
+                let mut playable = self.without_lost(&lost)?.with_prefabs(root)?;
+                let told: Vec<String> = lost.into_iter().map(|own| own.error).collect();
+                playable.warnings.splice(0..0, told.iter().cloned());
+                playable.broken.splice(0..0, told);
+                playable
+            }
+            false => self.with_prefabs(root)?,
+        };
         if let Some(fit) = playable.project.for_game() {
             playable.project = fit;
         }

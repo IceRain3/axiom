@@ -46,6 +46,18 @@ pub(crate) enum Look<'a> {
     Material(&'a SurfaceMaterial),
 }
 
+impl Look<'_> {
+    fn lacks_files(&self, root: &Path) -> bool {
+        match self {
+            Self::Own(_) => false,
+            Self::Material(material) => {
+                material.load_textures(root).is_err()
+                    || axiom_render::shader::surface_shader(root, material).is_err()
+            }
+        }
+    }
+}
+
 struct Upload {
     handle: u32,
     asset: Arc<Asset>,
@@ -62,6 +74,9 @@ pub(crate) type Uploaded = (u32, [f32; 4], Bounds);
 #[derive(Default)]
 pub(crate) struct Uploads {
     slots: BTreeMap<String, Upload>,
+    /// What is wrong with materials that lost a picture or a shader: what
+    /// wears them has their numbers alone.
+    pub lost: Vec<String>,
 }
 
 /// Whether two materials differ only in numbers (colour, roughness, …) that
@@ -78,6 +93,7 @@ fn same_files(a: &SurfaceMaterial, b: &SurfaceMaterial) -> bool {
 impl Uploads {
     /// Start a pass over everything the scene shows.
     pub fn begin(&mut self) {
+        self.lost.clear();
         for upload in self.slots.values_mut() {
             upload.used = false;
         }
@@ -125,6 +141,10 @@ impl Uploads {
             self.forget(card, slot);
             let upload = match Upload::new(card, root, asset, look) {
                 Ok(upload) => upload,
+                Err(error) if look.lacks_files(root) => {
+                    self.lost.push(error.0);
+                    Upload::bare(card, root, asset, look)?
+                }
                 // Room for a scene full of other meshes.
                 Err(_) if self.slots.values().any(|upload| !upload.used) => {
                     self.finish(card);
@@ -189,6 +209,27 @@ impl Upload {
             material,
             used: true,
         })
+    }
+
+    /// With the numbers of a material that lost its files, until they are
+    /// back.
+    fn bare(card: &mut impl Card, root: &Path, asset: &Arc<Asset>, look: Look<'_>) -> Result<Self> {
+        let Look::Material(material) = look else {
+            return Self::new(card, root, asset, look);
+        };
+        let numbers = SurfaceMaterial {
+            custom_shader: None,
+            albedo: None,
+            normal: None,
+            metallic_map: None,
+            roughness_map: None,
+            ..material.clone()
+        };
+        let mut upload = Self::new(card, root, asset, Look::Material(&numbers))?;
+        let files = material.dependencies().map(|path| root.join(path));
+        let stamps = Stamps::take(files.collect());
+        upload.material = Some((material.clone(), stamps));
+        Ok(upload)
     }
 
     /// Whether it can take this look without a new upload.

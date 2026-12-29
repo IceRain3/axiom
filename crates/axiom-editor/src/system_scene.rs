@@ -941,6 +941,18 @@ impl Viewport {
         self.uploads.clear(&mut self.renderer);
     }
 
+    /// None: the file is gone or broken, which the notice tells; what needs
+    /// it does not show.
+    fn asset_or_tell(&mut self, root: &Path, path: &str) -> Option<Arc<axiom_assets::Asset>> {
+        match self.assets.asset(root, path) {
+            Ok(asset) => Some(asset),
+            Err(error) => {
+                self.notice = format!("{path}: {error}");
+                None
+            }
+        }
+    }
+
     /// Upload the meshes and materials that are new or changed, drop those
     /// no longer shown, then build instances.
     fn refresh(&mut self, session: &ProjectSession) -> Result<()> {
@@ -954,6 +966,7 @@ impl Viewport {
         self.assets.begin();
         self.skin_files.begin();
         self.uploads.begin();
+        self.notice.clear();
         let mut skins = std::mem::take(&mut self.skins);
         // Vertices and pictures the game or a video wrote are not the
         // asset's any more.
@@ -969,7 +982,9 @@ impl Viewport {
         self.variants.clear();
         let root = session.root();
         for (path, settings) in &project.visual.materials {
-            let asset = self.assets.asset(root, path)?;
+            let Some(asset) = self.asset_or_tell(root, path) else {
+                continue;
+            };
             let (mesh, _) = self.uploads.get(
                 &mut self.renderer,
                 root,
@@ -989,7 +1004,9 @@ impl Viewport {
             if self.variants.contains_key(&key) {
                 continue;
             }
-            let asset = self.assets.asset(root, path)?;
+            let Some(asset) = self.asset_or_tell(root, path) else {
+                continue;
+            };
             let (mesh, _) = self.uploads.get(
                 &mut self.renderer,
                 root,
@@ -1006,7 +1023,6 @@ impl Viewport {
             None => Look::Own(project.visual.materials.get(path).copied()),
         };
         // Skinned objects get their own deformable copy of the mesh.
-        self.notice.clear();
         let nodes: Vec<axiom_game::skinning::SkinNode<'_>> = project
             .scene
             .nodes
@@ -1024,7 +1040,9 @@ impl Viewport {
             let Some(path) = node.asset.as_deref() else {
                 continue;
             };
-            let asset = self.assets.asset(root, path)?;
+            let Some(asset) = self.asset_or_tell(root, path) else {
+                continue;
+            };
             if !asset.material.deforms() || project.empty_nodes.contains(&node.id) {
                 continue;
             }
@@ -1089,7 +1107,9 @@ impl Viewport {
             let Some(path) = asset_of(id) else {
                 continue;
             };
-            let asset = self.assets.asset(root, path)?;
+            let Some(asset) = self.asset_or_tell(root, path) else {
+                continue;
+            };
             let ((handle, tint, _), _) = self.uploads.get(
                 &mut self.renderer,
                 root,
@@ -1114,7 +1134,9 @@ impl Viewport {
             let Some(path) = asset_of(id) else {
                 continue;
             };
-            let asset = self.assets.asset(root, path)?;
+            let Some(asset) = self.asset_or_tell(root, path) else {
+                continue;
+            };
             let settings = project.visual.materials.get(path).copied();
             let (mesh, _) = self.uploads.get(
                 &mut self.renderer,
@@ -1126,6 +1148,9 @@ impl Viewport {
             self.video_meshes.insert(id, mesh);
         }
         self.uploads.finish(&mut self.renderer);
+        if let Some(lost) = self.uploads.lost.first() {
+            self.notice = lost.clone();
+        }
         self.skin_files.finish();
         self.assets.finish();
         // New meshes show their video's current frame again.
@@ -1283,11 +1308,10 @@ impl Viewport {
                 (node.asset.as_deref(), project.surfaces.for_node(node.id))
             {
                 let key = project.surfaces.key(path, node.id);
-                let variant = *self
-                    .variants
-                    .get(key.as_ref())
-                    .ok_or_else(|| Error("material variant not uploaded".into()))?;
-                self.node_surfaces.insert(node.id, variant);
+                // Without one its mesh is gone.
+                if let Some(variant) = self.variants.get(key.as_ref()) {
+                    self.node_surfaces.insert(node.id, *variant);
+                }
             }
             if inactive {
                 continue;
@@ -1363,10 +1387,14 @@ impl Viewport {
                 *variant
             } else {
                 match node.asset.as_deref() {
-                    Some(path) => *self
-                        .meshes
-                        .get(path)
-                        .ok_or_else(|| Error("mesh not uploaded".into()))?,
+                    Some(path) => match self.meshes.get(path) {
+                        Some(mesh) => *mesh,
+                        // Its file is gone: a box to take hold of.
+                        None => {
+                            self.objects.push((node.id, *matrix, Bounds::CUBE));
+                            continue;
+                        }
+                    },
                     None => (0, [0.76, 0.79, 0.84, 1.0], Bounds::CUBE),
                 }
             };
@@ -5021,6 +5049,121 @@ mod tests {
         let keys = PhysicalKeys::take(&context).unwrap();
         assert_eq!(keys.changed, [(KeyCode::ShiftRight, false)]);
         assert!(keys.held.is_empty());
+    }
+
+    /// Files that are gone do not take the scene with them: it opens, is
+    /// changed, saved and played, and is whole again once they are back.
+    #[test]
+    fn a_scene_that_lost_files_opens() {
+        let root = std::env::temp_dir().join(format!("axiom-lost-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let write = |name: &str, text: &str| std::fs::write(root.join(name), text).unwrap();
+        let files = [
+            (
+                "Go.rhai",
+                "fn fields() { #{ speed: 1.0 } } fn update(ctx) { ctx.x += 1.0; }",
+            ),
+            (
+                "Tri.obj",
+                "v 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvn 0 0 1\nf 1/1/1 2/1/1 3/1/1\n",
+            ),
+            (
+                "Tri.json",
+                r#"{"mesh":"Tri.obj","texture":"dot.ppm","tint":[1,1,1,1]}"#,
+            ),
+            ("paint.ppm", "P6 1 1 255 abc"),
+            ("dot.ppm", "P6 1 1 255 abc"),
+        ];
+        files.iter().for_each(|(name, text)| write(name, text));
+        let mut session = ProjectSession::new(&root).unwrap();
+        for _ in 0..3 {
+            session.add_cube().unwrap();
+        }
+        let ids: Vec<u32> = (session.project().scene.nodes.iter())
+            .map(|node| node.id)
+            .collect();
+        let mut project = session.project().clone();
+        project = project
+            .stage_script(ids[0], Some("Go.rhai".into()))
+            .unwrap();
+        let list = project.scripts.get_mut(&ids[0]).unwrap();
+        list[0]
+            .fields
+            .insert("speed".into(), serde_json::json!(7.5));
+        for (at, mesh) in [(1, "Tri.json"), (2, "__axiom_builtin__/cube.json")] {
+            project.scene.nodes[at].asset = Some(mesh.into());
+            let looks = &mut project.visual.materials;
+            looks.insert(mesh.into(), Default::default());
+        }
+        let paint = axiom_assets::surfaces::SurfaceMaterial {
+            albedo: Some("paint.ppm".into()),
+            tint: [0.0, 1.0, 0.0, 1.0],
+            ..Default::default()
+        };
+        project.surfaces.materials.insert("Paint".into(), paint);
+        project.surfaces.assignments.insert(ids[2], "Paint".into());
+        let file = root.join("Main.ascene");
+        let assets = project.validate_assets(&root).unwrap();
+        project.save(&file, &assets).unwrap();
+
+        for name in ["Go.rhai", "Tri.json", "paint.ppm"] {
+            std::fs::remove_file(root.join(name)).unwrap();
+        }
+        session.open(&file, &root).unwrap();
+        let told: Vec<String> = session.console().map(|entry| entry.text.clone()).collect();
+        for name in ["Go.rhai", "Tri.json", "paint.ppm"] {
+            assert!(told.iter().any(|text| text.contains(name)), "{told:?}");
+        }
+        // What it knew stays: nothing is taken out by saving.
+        session.add_cube().unwrap();
+        session.save().unwrap();
+        session.open(&file, &root).unwrap();
+        let kept = session.project();
+        assert_eq!(kept.scripts, project.scripts);
+        assert_eq!(kept.scene.nodes[1].asset.as_deref(), Some("Tri.json"));
+        assert_eq!(kept.surfaces, project.surfaces);
+        // Nothing else may get lost.
+        let mut worse = kept.clone();
+        worse = worse
+            .stage_script(ids[1], Some("Never.rhai".into()))
+            .unwrap();
+        let error = session.check(&worse).unwrap_err();
+        assert!(error.0.contains("Never.rhai"), "{error}");
+        // A game goes on without.
+        session.prepare_play().unwrap();
+        let input = axiom_project::ProjectSettings::default();
+        let input = input.compile_input().unwrap();
+        let shown = session.shown_project();
+        let mut game = shown.start_project_game(&root, &input).unwrap();
+        game.advance(1.0 / 60.0).unwrap();
+        assert!(shown.scripts.is_empty() && shown.scene.nodes[1].asset.is_none());
+        session.open(&file, &root).unwrap();
+
+        if let Ok(context) = pollster::block_on(GpuContext::headless()) {
+            let mut viewport = Viewport::new(&context, wgpu::TextureFormat::Rgba8Unorm).unwrap();
+            viewport.sync(&session);
+            assert_eq!(viewport.error, "");
+            assert!(!viewport.notice.is_empty());
+            let there = |viewport: &Viewport, id: u32| {
+                let mut objects = viewport.objects.iter();
+                objects.any(|(own, ..)| *own == id)
+            };
+            // It can be picked, and what lost its picture has its colour.
+            assert!(ids.iter().all(|id| there(&viewport, *id)));
+            assert_eq!(viewport.node_surfaces[&ids[2]].1, [0.0, 1.0, 0.0, 1.0]);
+            files.iter().for_each(|(name, text)| write(name, text));
+            session.open(&file, &root).unwrap();
+            viewport.sync(&session);
+            assert_eq!(
+                (viewport.error.as_str(), viewport.notice.as_str()),
+                ("", "")
+            );
+        } else {
+            eprintln!("no GPU adapter; the view is skipped");
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// A model imported again is shown again where it was placed: its size,

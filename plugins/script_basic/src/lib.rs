@@ -221,7 +221,7 @@ fn component_ui(context: &Value, component: &Value, count: usize) -> Ui {
             );
         }
         None => children.push(Ui::label(format!(
-            "Не удалось прочитать: {}",
+            "⚠ Скрипт пропал или не читается: {}",
             component["error"].as_str().unwrap_or("?")
         ))),
     }

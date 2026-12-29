@@ -419,7 +419,7 @@ fn relocate(
         std::fs::rename(settings(from), settings(&to)).map_err(io)?;
     }
     if let Some(candidate) = &candidate {
-        if let Err(error) = candidate.validate_assets(&root) {
+        if let Err(error) = session.check(candidate) {
             let _ = std::fs::rename(&target, &source);
             session.files_changed();
             return Err(Error(format!(

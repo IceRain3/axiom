@@ -632,7 +632,7 @@ impl ProjectSession {
         let content = kind == axiom_project::EffectKind::Terrain;
         if content {
             self.make_terrain(&mut candidate, id)?;
-            candidate.validate_assets(&self.root)?;
+            self.check(&candidate)?;
             self.files_changed();
         }
         self.publish(candidate, content)
@@ -674,7 +674,7 @@ impl ProjectSession {
         }
         let content = kind == axiom_project::EffectKind::Terrain;
         if content {
-            candidate.validate_assets(&self.root)?;
+            self.check(&candidate)?;
             self.files_changed();
         }
         self.publish(candidate, content)
@@ -1033,7 +1033,7 @@ impl ProjectSession {
                 candidate.meshes.without_renderer.remove(&id);
             }
         }
-        candidate.validate_assets(&self.root)?;
+        self.check(&candidate)?;
         self.publish(candidate, true)
     }
 
@@ -1064,7 +1064,7 @@ impl ProjectSession {
         if candidate.meshes == self.project.meshes {
             return Ok(());
         }
-        candidate.validate_assets(&self.root)?;
+        self.check(&candidate)?;
         self.publish(candidate, true)
     }
 
@@ -1089,7 +1089,7 @@ impl ProjectSession {
         if candidate.meshes == self.project.meshes {
             return Ok(());
         }
-        candidate.validate_assets(&self.root)?;
+        self.check(&candidate)?;
         self.publish(candidate, true)
     }
 
@@ -1158,7 +1158,7 @@ impl ProjectSession {
                 other => return Err(Error(format!("unknown mesh component {other}"))),
             }
         }
-        candidate.validate_assets(&self.root)?;
+        self.check(&candidate)?;
         self.publish(candidate, true)
     }
 
@@ -1201,7 +1201,7 @@ impl ProjectSession {
             }
             other => return Err(Error(format!("unknown mesh component {other}"))),
         }
-        candidate.validate_assets(&self.root)?;
+        self.check(&candidate)?;
         self.publish(candidate, true)
     }
 
@@ -1917,7 +1917,7 @@ impl ProjectSession {
     /// Paste a clip; the pasted roots become the selection (one undo step).
     pub fn paste_objects(&mut self, clip: &ObjectClip, target: PasteTarget) -> Result<Vec<u32>> {
         let (candidate, roots) = self.project.stage_paste(clip, target)?;
-        candidate.validate_assets(&self.root)?;
+        self.check(&candidate)?;
         self.publish(candidate, true)?;
         self.selection = roots.clone();
         self.selected_file = None;
@@ -2985,7 +2985,7 @@ impl ProjectSession {
             name,
             axiom_assets::surfaces::SurfaceMaterial::default(),
         )?;
-        candidate.validate_assets(&self.root)?;
+        self.check(&candidate)?;
         self.commit_component(candidate)
     }
 
@@ -3000,7 +3000,7 @@ impl ProjectSession {
             }
             name => self.project.stage_assign_material(id, name)?,
         };
-        candidate.validate_assets(&self.root)?;
+        self.check(&candidate)?;
         self.commit_component(candidate)
     }
 
@@ -3021,7 +3021,7 @@ impl ProjectSession {
                 Err(error) => return Err(error),
             };
             if let Some(candidate) = &candidate {
-                candidate.validate_assets(&self.root)?;
+                self.check(candidate)?;
             } else {
                 material.load_textures(&self.root)?;
             }
@@ -3038,7 +3038,7 @@ impl ProjectSession {
         if candidate.surfaces == self.project.surfaces {
             return Ok(());
         }
-        candidate.validate_assets(&self.root)?;
+        self.check(&candidate)?;
         self.commit_component(candidate)
     }
 
@@ -3161,8 +3161,24 @@ impl ProjectSession {
         let project = Project::load(&path)?;
         // Material files may have changed since the scene was saved.
         let (project, material_errors) = project.refresh_material_files(&root);
-        project.validate_assets(&root)?;
-        self.replace(project, root, Some(path), material_errors)
+        // Files that are gone do not take the scene with them.
+        project.validate_but(&root, || project.lost_files(&root))?;
+        let lost = project.lost_files(&root);
+        self.replace(project, root, Some(path), material_errors)?;
+        for lost in lost {
+            let text = lost.error;
+            self.log(LogLevel::Error, "editor", text, Some(lost.path), None);
+        }
+        Ok(())
+    }
+
+    /// The files of a changed scene: all there and in order, but for those
+    /// the scene had lost before. What [`Project::save`] wants to know.
+    pub(crate) fn check(
+        &self,
+        candidate: &Project,
+    ) -> Result<std::collections::BTreeMap<String, bool>> {
+        candidate.validate_but(&self.root, || self.project.lost_files(&self.root))
     }
 
     /// Switch to a new, unsaved empty scene in the asset root `root`
@@ -3289,7 +3305,7 @@ impl ProjectSession {
         self.refuse_other_scene()?;
         self.save_clips()?;
         self.save_controllers()?;
-        let assets = self.project.validate_assets(&self.root)?;
+        let assets = self.check(&self.project)?;
         self.project.save(&path, &assets)?;
         self.saved_revision = self.revision;
         self.files_changed();
@@ -3312,7 +3328,7 @@ impl ProjectSession {
             .file_name()
             .ok_or_else(|| Error("missing project filename".into()))?;
         let path = parent.join(name);
-        let assets = self.project.validate_assets(&self.root)?;
+        let assets = self.check(&self.project)?;
         self.project.save(&path, &assets)?;
         self.path = Some(path);
         self.saved_revision = self.revision;
@@ -3634,7 +3650,7 @@ impl ProjectSession {
             .file_name()
             .ok_or_else(|| Error("missing project filename".into()))?;
         let path = parent.join(name);
-        let assets = self.project.validate_assets(&self.root)?;
+        let assets = self.check(&self.project)?;
         self.project.save_new(&path, &assets)?;
         self.path = Some(path);
         self.saved_revision = self.revision;

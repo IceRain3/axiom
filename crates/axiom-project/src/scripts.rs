@@ -359,7 +359,7 @@ impl Project {
     }
 
     /// An object as errors tell of it: its prefab and its name.
-    fn whereabouts(&self, node: u32) -> String {
+    pub(crate) fn whereabouts(&self, node: u32) -> String {
         let nodes = self.nodes_by_id();
         let name = nodes.get(&node).map_or("", |own| own.name.as_str());
         let mut up = Some(node);

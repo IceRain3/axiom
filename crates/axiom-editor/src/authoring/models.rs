@@ -220,7 +220,7 @@ fn renew_placed(session: &mut ProjectSession, path: &str, old: Old) -> Result<()
         session.show_again();
         return Ok(());
     }
-    candidate.validate_assets(session.root())?;
+    session.check(&candidate)?;
     session.commit_prefab(candidate, true)
 }
 
