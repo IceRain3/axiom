@@ -195,6 +195,8 @@ fn open_gate(ctx, gate) {
 
 The mesh is built in the background, and agents walk on the old one until it is ready. Those on their way find a new one by themselves. The call returns the work: `build.done` becomes `true` when it is over.
 
+An agent may be made before there is a mesh and be given its `destination` at once: it starts by itself when the mesh is built. When there is none and nobody builds it, the Console says so once.
+
 It takes colliders that stand still where they are now, meshes from `ctx.collider_mesh` among them: there is no need to wait for `ctx.collider_ready`. The front of triangles is floor, a steep one of either side is a wall. A mesh of a script without a collider does not count. A passage has to be about a third wider than two radii of the agent.
 
 ## A car

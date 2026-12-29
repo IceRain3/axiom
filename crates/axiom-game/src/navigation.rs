@@ -1688,6 +1688,11 @@ impl NavRuntime {
         self.agents.iter().any(|agent| agent.node == node)
     }
 
+    /// Whether agents wait for floors: there are none at all.
+    pub fn lacks_floors(&self) -> bool {
+        self.mesh.is_empty() && self.agents.iter().any(|agent| agent.started)
+    }
+
     /// Objects whose world matrices [`NavRuntime::step`] reads.
     pub fn inputs(&self) -> Vec<u32> {
         let mut out: Vec<u32> = self.agents.iter().map(|agent| agent.node).collect();

@@ -1306,3 +1306,51 @@ fn the_size_of_a_collider_is_told_with_its_limits() {
         told(2)
     );
 }
+
+/// An agent that a script made before there were any floors walks once they
+/// are baked, whether it was told where to before or after that.
+#[test]
+fn an_agent_made_before_the_floors_walks_on_them() {
+    let bench = Bench::new("agent");
+    for (name, late) in [("early", false), ("late", true)] {
+        let mut game = bench.play(
+            &r#"fn start(ctx) {
+            let floor = ctx.create_object("Floor");
+            floor.position = vec3(0, -0.5, 0);
+            floor.add_component("Box Collider", #{ size: vec3(20, 1, 20) });
+            let walker = ctx.create_object("Walker");
+            walker.position = vec3(-5, 0, 3);
+            walker.add_component("NavMesh Agent");
+            ctx.state.walker = walker;
+            ctx.after(LATER, "bake");
+        }
+        fn bake(ctx) {
+            ctx.build_nav_mesh("ready");
+            ctx.state.walker.destination = vec3(5, 0, 3);
+        }
+        fn ready(ctx, done) { }
+        fn update(ctx) {
+            let walker = ctx.state.walker;
+            ctx.save("told", `${walker.on_navmesh} ${walker.has_path} ${walker.destination}`);
+            if walker.x > 4.0 { ctx.save("there", true); }
+        }"#
+            .replace("LATER", if late { "0.5" } else { "0.0" }),
+        );
+        run(&mut game, 20);
+        let lines = game.game().drain_script_logs();
+        let told =
+            |line: &&axiom_game::behaviors::ScriptLog| line.text.contains("no navigation mesh");
+        assert_eq!(
+            lines.iter().filter(told).count(),
+            usize::from(late),
+            "{lines:?}"
+        );
+        let seen = until(&mut game, "there", json!(true));
+        assert!(
+            seen["told"].as_str().unwrap().starts_with("true true"),
+            "{seen:?}"
+        );
+        let lines = game.game().drain_script_logs();
+        assert!(lines.is_empty(), "{name}: {lines:?}");
+    }
+}

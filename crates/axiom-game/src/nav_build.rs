@@ -1,6 +1,7 @@
 //! `ctx.build_nav_mesh()`: the floors agents walk on are baked again from
 //! the scene as it is now, in the background. Agents walk on the old ones
 //! until the new ones are ready.
+use crate::behaviors::LogKind;
 use crate::jobs::Job;
 use crate::navigation::{NavGeometry, NavMesh, NavRuntime, NavSolid, NavTriangles, Triangles};
 use crate::script_api::Ctx;
@@ -39,6 +40,8 @@ pub(crate) struct NavBuilds {
     running: Option<(Job<NavMesh>, Vec<NavBuild>)>,
     /// How far the world was moved since the one that runs began.
     shifted: Vec3,
+    /// The Console knows that agents have nothing to walk on.
+    told: bool,
 }
 
 impl NavBuilds {
@@ -47,6 +50,15 @@ impl NavBuilds {
         if let Some((Some((middle, _)), _)) = &mut self.wanted {
             *middle += by;
         }
+    }
+
+    fn is_idle(&self) -> bool {
+        self.wanted.is_none() && self.running.is_none()
+    }
+
+    /// Whether to tell now that agents have no floors, once.
+    fn tells(&mut self, lacking: bool) -> bool {
+        lacking && self.is_idle() && !std::mem::replace(&mut self.told, true)
     }
 
     fn ask(&mut self, area: Area) -> NavBuild {
@@ -200,6 +212,12 @@ impl Stage {
 /// Functions to call when floors are ready wait as timers that are due.
 pub(crate) fn finish_builds(cell: &Cell) {
     let mut host = lock(cell);
+    let agents = host.stage.navigation.as_ref();
+    let lacking = agents.is_some_and(NavRuntime::lacks_floors);
+    if host.stage.nav_build.tells(lacking) {
+        let text = "NavMesh Agents stand still: the scene has no navigation mesh. Call ctx.build_nav_mesh() once the floors are there; the agents go on by themselves when it is ready";
+        host.log.push_as(LogKind::Warning, None, text);
+    }
     let due = host.stage.time;
     for (build, script, function) in std::mem::take(&mut host.nav_calls) {
         if build.is(WAITS) {

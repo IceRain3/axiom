@@ -8,7 +8,7 @@ use crate::jobs::Job;
 use crate::stage::{Spawner, Stage};
 use crate::{
     animators::SceneAnimators, events::EventRuntime, media::MediaRuntime, navigation::NavPieces,
-    physics_runtime::PhysicsRuntime, stage::Look, Game,
+    navigation::NavRuntime, physics_runtime::PhysicsRuntime, stage::Look, Game,
 };
 use axiom_core::{Error, Result};
 use axiom_physics::joint3d::{self, Joint3d, JOINT_COMPONENT};
@@ -385,9 +385,11 @@ impl Stage {
             }
             Pieces::Animator(animators) => self.animators.absorb(animators),
             Pieces::Navigation(pieces) => {
-                if let Some(own) = &mut self.navigation {
-                    own.put(pieces);
-                }
+                // The first agent of a scene without any floors comes before
+                // them.
+                self.navigation
+                    .get_or_insert_with(|| NavRuntime::new(&Default::default(), &[]))
+                    .put(pieces);
             }
             Pieces::Constraint(from) => {
                 let own = self.constraints.get_or_insert_with(Default::default);
