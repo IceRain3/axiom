@@ -344,7 +344,8 @@ impl System {
             let (wb, fb, pb) = side(other.as_deref(), joint.anchor_b, joint.frame_b);
             let from = rows.len();
             let (linear, angular) = locked(joint);
-            let ways = if angular == [true; 3] {
+            // Where nothing is held from turning nobody asks for the ways.
+            let ways = if angular == [true; 3] || angular == [false; 3] {
                 Vec3::AXES
             } else {
                 let relative = fa.conjugate() * fb;
@@ -565,10 +566,13 @@ impl System {
                 );
                 let apart = link.middle_b - a.centre_of_mass();
                 let gap = apart + (vb - va) * ahead + qb * link.rb - qa * link.ra;
-                let (fa, fb) = link.frames;
-                let (twist, swing) = twist_swing((qa * fa).conjugate() * (qb * fb));
-                let bent = Vec3::new(twist, swing.y, swing.z) / ahead;
-                (gap / ahead, Vec3::ZERO, Some(bent))
+                let rows = &self.rows[link.from..link.from + link.count];
+                let bent = rows.iter().any(|row| row.turning).then(|| {
+                    let (fa, fb) = link.frames;
+                    let (twist, swing) = twist_swing((qa * fa).conjugate() * (qb * fb));
+                    Vec3::new(twist, swing.y, swing.z) / ahead
+                });
+                (gap / ahead, Vec3::ZERO, bent)
             } else {
                 (
                     vb + tb.cross(link.rb) - va - ta.cross(link.ra),
