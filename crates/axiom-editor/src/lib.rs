@@ -17,6 +17,8 @@ pub(crate) mod file_drops;
 #[cfg(feature = "desktop")]
 pub(crate) mod gizmo;
 #[cfg(feature = "desktop")]
+pub(crate) mod guard;
+#[cfg(feature = "desktop")]
 pub mod i18n;
 #[cfg(feature = "desktop")]
 pub mod interface_objects;

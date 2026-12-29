@@ -773,6 +773,11 @@ struct Viewport {
     /// That there are too many lamps with shadows, in this game.
     lamps_told: bool,
     suns: axiom_game::lights::SunWatch,
+    /// The game broke down where nothing can be told: the next tick ends it.
+    broken: Option<Error>,
+    /// Where a game is to break down in a test.
+    #[cfg(test)]
+    breaks: Option<&'static str>,
     /// The main camera's angle for what is drawn over the world.
     front_fov: Option<f32>,
     /// The scene the running game goes on to once it is ready.
@@ -912,6 +917,9 @@ impl Viewport {
             app_choices: Default::default(),
             lamps_told: false,
             suns: Default::default(),
+            broken: None,
+            #[cfg(test)]
+            breaks: None,
             front_fov: None,
             coming: None,
             save_files: None,
@@ -1468,6 +1476,8 @@ impl Viewport {
         started: Option<GameRuntime>,
     ) -> Result<()> {
         // Start from the current snapshot, not the last saved file.
+        #[cfg(test)]
+        assert!(self.breaks != Some("start"), "broken at the start");
         let project = session.shown_project();
         let settings = session.project_settings()?;
         let input = settings.compile_input()?;
@@ -1511,6 +1521,8 @@ impl Viewport {
             runtime.set_app_choices(self.app_choices.clone());
         }
         self.live_lighting = None;
+        let lights = runtime.game().live_lights(&project.scene_lights());
+        self.suns = axiom_game::lights::SunWatch::after(&lights);
         self.library = std::sync::Arc::new(project.surfaces.clone());
         self.preview = Some(Preview {
             runtime,
@@ -1562,6 +1574,30 @@ impl Viewport {
         // Restore authored render batches, not simulated transforms.
         self.revision = None;
         self.sync(session);
+    }
+
+    /// The game broke down with a panic: it ends, the editor does not.
+    fn end_broken(&mut self, session: &mut ProjectSession, error: &Error) -> Error {
+        self.broken = None;
+        let text = format!("Внутренняя ошибка остановила игру: {error}");
+        session.log(LogLevel::Error, "play", text.clone(), None, None);
+        self.error = text.clone();
+        // What the game wrote before; it may be too broken to tell.
+        if let Err(more) = crate::guard::guarded(|| self.stop_play(session)) {
+            let text = format!("Внутренняя ошибка остановила игру: {more}");
+            session.log(LogLevel::Error, "play", text, None, None);
+            // Taken apart it could break down again.
+            std::mem::forget(self.preview.take());
+            if let Err(error) = crate::guard::guarded(|| {
+                self.stop_preview(session);
+                session.end_play()
+            }) {
+                session.log(LogLevel::Error, "play", error.to_string(), None, None);
+            }
+        }
+        self.revision = None;
+        self.content = None;
+        Error(text)
     }
 
     /// Stop the game, revert edits made while playing and report it.
@@ -1895,6 +1931,8 @@ impl Viewport {
             let tick = preview.runtime.game().world().tick();
             let started = Instant::now();
             preview.runtime.advance(dt)?;
+            #[cfg(test)]
+            assert!(self.breaks != Some("tick"), "broken in a tick");
             self.last_game = (
                 started.elapsed().as_secs_f32() * 1000.0,
                 preview.runtime.game().world().tick().saturating_sub(tick) as u32,
@@ -1973,6 +2011,11 @@ impl Viewport {
         self.effects.follow_epoch(game.reset_epoch());
         self.effects.follow_shift(game.world_shift());
         self.effects.follow_objects(|id| game.incarnation(id));
+        self.renderer
+            .set_texture_quality(self.app_choices.textures());
+        let samples = self.app_choices.antialiasing;
+        let own = session.shown_project().visual.samples();
+        self.renderer.set_samples(samples.unwrap_or(own));
         // Lights shine from where their objects are now.
         let lights = session.shown_project().scene_lights();
         if !lights.is_empty() {
@@ -1986,11 +2029,6 @@ impl Viewport {
                 // As wide as game windows usually are.
                 preview.camera.view_projection(16.0 / 9.0).ok(),
             );
-            self.renderer
-                .set_texture_quality(self.app_choices.textures());
-            let samples = self.app_choices.antialiasing;
-            let own = session.shown_project().visual.samples();
-            self.renderer.set_samples(samples.unwrap_or(own));
             let lit = (lit.0, self.app_choices.shadows(lit.1));
             if self.live_lighting.as_ref() != Some(&lit) {
                 self.renderer.set_lighting(lit.0.directional)?;
@@ -3373,6 +3411,148 @@ impl Viewport {
 
 impl SceneView for Viewport {
     fn ui(&mut self, ui: &mut egui::Ui, session: &mut ProjectSession, views: &mut ViewTextures) {
+        self.guard_play(|own| own.scene_tab(ui, session, views));
+    }
+
+    fn game_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        session: &mut ProjectSession,
+        views: &mut ViewTextures,
+    ) {
+        self.guard_play(|own| own.game_tab(ui, session, views));
+    }
+
+    fn play_state(&self) -> PlayState {
+        match (&self.preview, self.paused) {
+            (None, _) => PlayState::Stopped,
+            (Some(_), false) => PlayState::Playing,
+            (Some(_), true) => PlayState::Paused,
+        }
+    }
+
+    fn play(&mut self, session: &mut ProjectSession, command: PlayCommand) -> Result<()> {
+        match (command, self.preview.is_some()) {
+            (PlayCommand::Play, false) => {
+                crate::guard::guarded(|| session.prepare_play()).flatten()?;
+                self.broken = None;
+                self.revision = None;
+                self.content = None;
+                self.sync(session);
+                let begun = crate::guard::guarded(|| self.begin_preview(session, None));
+                if let Err(error) = begun.flatten() {
+                    // It may have come half the way.
+                    self.stop_preview(session);
+                    session.abandon_play();
+                    self.revision = None;
+                    self.content = None;
+                    self.sync(session);
+                    return Err(error);
+                }
+                session.begin_play();
+                session.start_audio();
+                self.paused = false;
+                self.focus_game = true;
+                self.frame_times.clear();
+                self.error.clear();
+                session.log(LogLevel::Info, "play", "Игра запущена", None, None);
+            }
+            (PlayCommand::Stop, true) | (PlayCommand::Play, true) => {
+                if let Err(error) = crate::guard::guarded(|| self.stop_play(session)) {
+                    self.end_broken(session, &error);
+                }
+            }
+            (PlayCommand::Pause, true) => self.paused = !self.paused,
+            (PlayCommand::Step, true) => {
+                self.paused = true;
+                self.step = true;
+            }
+            (_, false) => {}
+        }
+        Ok(())
+    }
+
+    fn tick(&mut self, session: &mut ProjectSession) -> Result<()> {
+        self.record_frame(session);
+        if self.preview.is_none() {
+            for error in self.renderer.take_shader_errors() {
+                session.log(LogLevel::Warning, "scene", error, None, None);
+            }
+            return Ok(());
+        }
+        if let Some(error) = self.broken.take() {
+            return Err(self.end_broken(session, &error));
+        }
+        let done = crate::guard::guarded(|| {
+            session.follow_edits();
+            self.sync(session);
+            self.advance_preview(session)
+        });
+        let error = match done {
+            Ok(Ok(())) => return Ok(()),
+            Ok(Err(error)) => error,
+            Err(error) => return Err(self.end_broken(session, &error)),
+        };
+        // Output printed before the failure comes first.
+        self.drain_logs(session);
+        let mut text = error.to_string();
+        let (path, line) = crate::shell::locate(&text);
+        // "game_runtime Fixed: Scripts/a.rhai (node 1): …" → from the path on.
+        if let Some(start) = path.as_deref().and_then(|path| text.find(path)) {
+            text.drain(..start);
+        }
+        session.log(LogLevel::Error, "script", text.clone(), path, line);
+        self.error = text.clone();
+        self.stop_play(session);
+        Err(Error(text))
+    }
+
+    fn compiling(&self) -> bool {
+        self.renderer.compiling()
+    }
+
+    fn render_view(&mut self, kind: ViewKind, size: [u32; 2]) -> Result<&wgpu::TextureView> {
+        if self.preview.is_none() {
+            return self.draw_view(kind, size);
+        }
+        if self.broken.is_some() {
+            return Err(Error("the game is over".into()));
+        }
+        let drawn = crate::guard::guarded(|| self.draw_view(kind, size).map(|_| ()));
+        match drawn {
+            Ok(drawn) => drawn?,
+            Err(error) => {
+                self.broken = Some(error.clone());
+                return Err(error);
+            }
+        }
+        let target = match kind {
+            ViewKind::Scene => &self.targets.0,
+            ViewKind::Game => &self.targets.1,
+        };
+        let target = target.as_ref().map(|target| target.view());
+        target.ok_or_else(|| Error("the view was not drawn".into()))
+    }
+}
+
+impl Viewport {
+    /// Do what may ask a running game: when it breaks down the next tick
+    /// ends it.
+    fn guard_play(&mut self, work: impl FnOnce(&mut Self)) {
+        if self.preview.is_none() {
+            return work(self);
+        }
+        if self.broken.is_none() {
+            self.broken = crate::guard::guarded(|| work(self)).err();
+        }
+    }
+
+    fn scene_tab(
+        &mut self,
+        ui: &mut egui::Ui,
+        session: &mut ProjectSession,
+        views: &mut ViewTextures,
+    ) {
         self.sync(session);
         if self.sync_media(session) {
             ui.ctx().request_repaint();
@@ -3581,7 +3761,7 @@ impl SceneView for Viewport {
         self.view_axes(ui, rect, &painter);
     }
 
-    fn game_ui(
+    fn game_tab(
         &mut self,
         ui: &mut egui::Ui,
         session: &mut ProjectSession,
@@ -3642,79 +3822,9 @@ impl SceneView for Viewport {
         );
     }
 
-    fn play_state(&self) -> PlayState {
-        match (&self.preview, self.paused) {
-            (None, _) => PlayState::Stopped,
-            (Some(_), false) => PlayState::Playing,
-            (Some(_), true) => PlayState::Paused,
-        }
-    }
-
-    fn play(&mut self, session: &mut ProjectSession, command: PlayCommand) -> Result<()> {
-        match (command, self.preview.is_some()) {
-            (PlayCommand::Play, false) => {
-                session.prepare_play()?;
-                self.revision = None;
-                self.content = None;
-                self.sync(session);
-                if let Err(error) = self.begin_preview(session, None) {
-                    session.abandon_play();
-                    self.revision = None;
-                    self.content = None;
-                    self.sync(session);
-                    return Err(error);
-                }
-                session.begin_play();
-                session.start_audio();
-                self.paused = false;
-                self.focus_game = true;
-                self.frame_times.clear();
-                self.error.clear();
-                session.log(LogLevel::Info, "play", "Игра запущена", None, None);
-            }
-            (PlayCommand::Stop, true) | (PlayCommand::Play, true) => self.stop_play(session),
-            (PlayCommand::Pause, true) => self.paused = !self.paused,
-            (PlayCommand::Step, true) => {
-                self.paused = true;
-                self.step = true;
-            }
-            (_, false) => {}
-        }
-        Ok(())
-    }
-
-    fn tick(&mut self, session: &mut ProjectSession) -> Result<()> {
-        self.record_frame(session);
-        if self.preview.is_none() {
-            for error in self.renderer.take_shader_errors() {
-                session.log(LogLevel::Warning, "scene", error, None, None);
-            }
-            return Ok(());
-        }
-        session.follow_edits();
-        self.sync(session);
-        let Err(error) = self.advance_preview(session) else {
-            return Ok(());
-        };
-        // Output printed before the failure comes first.
-        self.drain_logs(session);
-        let mut text = error.to_string();
-        let (path, line) = crate::shell::locate(&text);
-        // "game_runtime Fixed: Scripts/a.rhai (node 1): …" → from the path on.
-        if let Some(start) = path.as_deref().and_then(|path| text.find(path)) {
-            text.drain(..start);
-        }
-        session.log(LogLevel::Error, "script", text.clone(), path, line);
-        self.error = text.clone();
-        self.stop_play(session);
-        Err(Error(text))
-    }
-
-    fn compiling(&self) -> bool {
-        self.renderer.compiling()
-    }
-
-    fn render_view(&mut self, kind: ViewKind, size: [u32; 2]) -> Result<&wgpu::TextureView> {
+    fn draw_view(&mut self, kind: ViewKind, size: [u32; 2]) -> Result<&wgpu::TextureView> {
+        #[cfg(test)]
+        assert!(self.breaks != Some("draw"), "broken while it is drawn");
         // Billboards face the camera of the view being drawn.
         let camera = self.view_camera(kind);
         // LOD Groups: the levels this view's camera does not show go.
@@ -5263,6 +5373,57 @@ mod tests {
         assert!(session.revision() != revision && !session.is_dirty());
         let (high, red) = shown(&mut viewport, &session);
         assert!((high - 2.0).abs() < 1e-4 && red == 200, "{high} {red}");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Wherever a game breaks down with a panic, it ends with an error in the
+    /// Console; the scene with its changes stays, and can be played again.
+    #[test]
+    fn a_game_that_panics_ends_alone() {
+        let Ok(context) = pollster::block_on(GpuContext::headless()) else {
+            eprintln!("no GPU adapter; skipped");
+            return;
+        };
+        let root = std::env::temp_dir().join(format!("axiom-panics-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut session = ProjectSession::new(&root).unwrap();
+        session.add_cube().unwrap();
+        assert!(session.is_dirty());
+        let nodes = session.project().scene.nodes.len();
+        let mut view = Viewport::new(&context, wgpu::TextureFormat::Rgba8Unorm).unwrap();
+        let errors = |session: &ProjectSession| {
+            let lines = session.console();
+            lines.filter(|line| line.level == LogLevel::Error).count()
+        };
+        for place in ["start", "tick", "draw"] {
+            view.breaks = Some(place);
+            let played = view.play(&mut session, PlayCommand::Play);
+            assert_eq!(played.is_err(), place == "start");
+            if place != "start" {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                let done = view.tick(&mut session);
+                assert_eq!(done.is_err(), place == "tick", "{done:?}");
+            }
+            if place == "draw" {
+                assert!(view.render_view(ViewKind::Game, [32, 32]).is_err());
+                assert!(view.tick(&mut session).is_err());
+            }
+            assert!(view.play_state() == PlayState::Stopped, "{place}");
+            // The tab that asked for the start tells of it itself.
+            assert_eq!(errors(&session), usize::from(place != "start"), "{place}");
+            let told = session
+                .console()
+                .any(|line| line.text.contains("остановила игру: broken"));
+            assert_eq!(told, place != "start");
+            assert!(session.is_dirty());
+            assert_eq!(session.project().scene.nodes.len(), nodes);
+            view.breaks = None;
+            assert!(view.render_view(ViewKind::Scene, [32, 32]).is_ok());
+            view.play(&mut session, PlayCommand::Play).unwrap();
+            view.tick(&mut session).unwrap();
+            assert!(view.render_view(ViewKind::Game, [32, 32]).is_ok());
+            view.play(&mut session, PlayCommand::Stop).unwrap();
+        }
         std::fs::remove_dir_all(&root).unwrap();
     }
 

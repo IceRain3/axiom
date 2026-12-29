@@ -1019,6 +1019,9 @@ impl DesktopGame {
         canvas.set_root(root);
         let mut texts = crate::text_mesh::TextMeshPainter::default();
         texts.set_root(root);
+        // What the scene has too many of was told when it was read.
+        let lights = runtime.game().live_lights(&settings.lights);
+        let suns = crate::lights::SunWatch::after(&lights);
         // Every run rolls other random numbers.
         runtime.set_random_seed(
             std::time::SystemTime::now()
@@ -1040,7 +1043,7 @@ impl DesktopGame {
             batch_keys: Default::default(),
             slots: Default::default(),
             lamps_told: false,
-            suns: Default::default(),
+            suns,
             view: None,
             skins,
             skin_stamp: None,

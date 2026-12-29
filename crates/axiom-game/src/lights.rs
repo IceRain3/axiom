@@ -203,27 +203,38 @@ pub fn view_light_rig(
 }
 
 /// Tells once when a running game has more suns than shine, as when scripts
-/// make them; the scene's own were told of when it was started.
+/// make them.
 #[cfg(feature = "render")]
 #[derive(Debug, Default)]
 pub struct SunWatch {
-    known: Option<usize>,
+    told: bool,
+}
+
+#[cfg(feature = "render")]
+fn suns_of(lights: &[LiveLight]) -> usize {
+    let shines = |light: &&LiveLight| {
+        matches!(light.kind, SceneLightKind::Directional) && light.intensity > 0.0
+    };
+    lights.iter().filter(shines).count()
 }
 
 #[cfg(feature = "render")]
 impl SunWatch {
+    /// For a game that was told of the lights it begins with already.
+    pub fn after(lights: &[LiveLight]) -> Self {
+        Self {
+            told: suns_of(lights) > axiom_render::lighting::MAX_SUNS,
+        }
+    }
+
     /// What to tell about the lights there are now.
     pub fn look(&mut self, lights: &[LiveLight]) -> Option<String> {
         use axiom_render::lighting::MAX_SUNS;
-        let suns = lights.iter().filter(|light| {
-            matches!(light.kind, SceneLightKind::Directional) && light.intensity > 0.0
-        });
-        let count = suns.count();
-        let known = *self.known.get_or_insert(count);
-        if count <= known.max(MAX_SUNS) {
+        let count = suns_of(lights);
+        if self.told || count <= MAX_SUNS {
             return None;
         }
-        self.known = Some(count);
+        self.told = true;
         Some(format!("at most {MAX_SUNS} directional lights shine at once, the brightest ones; the scene has {count}: switch some off"))
     }
 }
@@ -307,8 +318,12 @@ mod tests {
             "{told}"
         );
         assert_eq!(watch.look(&vec![sun(1.0); 6]), None);
-        // The scene had them from the start.
-        assert_eq!(SunWatch::default().look(&vec![sun(1.0); 6]), None);
+        assert_eq!(watch.look(&vec![sun(1.0); 7]), None);
+        // Scripts made them before anybody looked for the first time.
+        assert!(SunWatch::default().look(&vec![sun(1.0); 6]).is_some());
+        // The scene had them, and that was told when it started.
+        let mut watch = SunWatch::after(&vec![sun(1.0); 6]);
+        assert_eq!(watch.look(&vec![sun(1.0); 7]), None);
     }
 
     #[test]
