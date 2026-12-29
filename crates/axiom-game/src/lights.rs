@@ -202,6 +202,32 @@ pub fn view_light_rig(
     (rig, shadows)
 }
 
+/// Tells once when a running game has more suns than shine, as when scripts
+/// make them; the scene's own were told of when it was started.
+#[cfg(feature = "render")]
+#[derive(Debug, Default)]
+pub struct SunWatch {
+    known: Option<usize>,
+}
+
+#[cfg(feature = "render")]
+impl SunWatch {
+    /// What to tell about the lights there are now.
+    pub fn look(&mut self, lights: &[LiveLight]) -> Option<String> {
+        use axiom_render::lighting::MAX_SUNS;
+        let suns = lights.iter().filter(|light| {
+            matches!(light.kind, SceneLightKind::Directional) && light.intensity > 0.0
+        });
+        let count = suns.count();
+        let known = *self.known.get_or_insert(count);
+        if count <= known.max(MAX_SUNS) {
+            return None;
+        }
+        self.known = Some(count);
+        Some(format!("at most {MAX_SUNS} directional lights shine at once, the brightest ones; the scene has {count}: switch some off"))
+    }
+}
+
 #[cfg(all(test, feature = "render"))]
 mod tests {
     use super::*;
@@ -260,6 +286,29 @@ mod tests {
         lights.push(lamp([0.0, 0.0, 2.0], 8.0, 1.0));
         let chosen = places(view_light_rig(&lights, Vec3::ZERO, view).0);
         assert_eq!(chosen[0], [0.0, 0.0, 2.0]);
+    }
+
+    #[test]
+    fn suns_of_scripts_are_told_of_once() {
+        let sun = |intensity: f32| LiveLight {
+            kind: SceneLightKind::Directional,
+            ..lamp([0.0; 3], 1.0, intensity)
+        };
+        let lamps = vec![lamp([0.0; 3], 1.0, 1.0); 9];
+        let mut watch = SunWatch::default();
+        assert_eq!(watch.look(&[sun(1.0)]), None);
+        assert_eq!(watch.look(&lamps), None);
+        assert_eq!(watch.look(&vec![sun(1.0); 4]), None);
+        let dark = [vec![sun(1.0); 4], vec![sun(0.0); 2]].concat();
+        assert_eq!(watch.look(&dark), None, "those that are off");
+        let told = watch.look(&vec![sun(1.0); 6]).unwrap();
+        assert!(
+            told.contains("at most 4") && told.contains("has 6"),
+            "{told}"
+        );
+        assert_eq!(watch.look(&vec![sun(1.0); 6]), None);
+        // The scene had them from the start.
+        assert_eq!(SunWatch::default().look(&vec![sun(1.0); 6]), None);
     }
 
     #[test]

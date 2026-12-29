@@ -772,6 +772,7 @@ struct Viewport {
     app_choices: axiom_game::app::AppChoices,
     /// That there are too many lamps with shadows, in this game.
     lamps_told: bool,
+    suns: axiom_game::lights::SunWatch,
     /// The main camera's angle for what is drawn over the world.
     front_fov: Option<f32>,
     /// The scene the running game goes on to once it is ready.
@@ -907,6 +908,7 @@ impl Viewport {
             live_lighting: None,
             app_choices: Default::default(),
             lamps_told: false,
+            suns: Default::default(),
             front_fov: None,
             coming: None,
             save_files: None,
@@ -1532,6 +1534,7 @@ impl Viewport {
 
     fn stop_preview(&mut self, session: &ProjectSession) {
         self.lamps_told = false;
+        self.suns = Default::default();
         self.preview = None;
         self.coming = None;
         self.save_files = None;
@@ -1970,8 +1973,12 @@ impl Viewport {
         // Lights shine from where their objects are now.
         let lights = session.shown_project().scene_lights();
         if !lights.is_empty() {
+            let live = game.live_lights(&lights);
+            if let Some(told) = self.suns.look(&live) {
+                session.log(LogLevel::Warning, "play", told, None, None);
+            }
             let lit = axiom_game::lights::view_light_rig(
-                &game.live_lights(&lights),
+                &live,
                 Vec3::from_array(preview.camera.eye),
                 // As wide as game windows usually are.
                 preview.camera.view_projection(16.0 / 9.0).ok(),

@@ -788,6 +788,7 @@ pub struct DesktopGame {
     slots: Slots,
     /// That there are too many lamps with shadows.
     lamps_told: bool,
+    suns: crate::lights::SunWatch,
     batch_keys: std::collections::HashMap<u32, (Option<String>, String, bool)>,
     /// Skinned objects: batch key and deformation; the game tick they
     /// were last deformed at.
@@ -1033,6 +1034,7 @@ impl DesktopGame {
             batch_keys: Default::default(),
             slots: Default::default(),
             lamps_told: false,
+            suns: Default::default(),
             view: None,
             skins,
             skin_stamp: None,
@@ -2560,6 +2562,9 @@ impl DesktopGame {
             let size = renderer.size();
             let view_aspect = size[0].max(1) as f32 / size[1].max(1) as f32;
             let live = game.live_lights(&self.settings.lights);
+            if let Some(told) = self.suns.look(&live) {
+                eprintln!("{told}");
+            }
             let lit = crate::lights::view_light_rig(
                 &live,
                 glam::Vec3::from_array(camera.eye),
