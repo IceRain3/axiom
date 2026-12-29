@@ -744,6 +744,7 @@ impl Project {
                 setup.set_players(self.players.clone())?;
             }
             setup.set_ui(self.game_ui())?;
+            setup.set_ui_files(root);
             setup.set_constraints(self.game_constraints())?;
             setup.set_media(&self.effects, &self.video_lengths(root))?;
             setup.set_collider_meshes(self.collider_meshes(root)?)?;

@@ -43,6 +43,16 @@ fn play(ctx, button) {
 }
 ```
 
+## As large as the text
+
+Texts and pictures tell how much room they need: a text its width without breaks, and in a given width the height of all its lines; a picture the size of its file (sliced and tiled ones only their edges).
+
+- **A tooltip as large as its text.** A Content Size Fitter on the object with the text, with the preferred size for both width and height.
+- **A chat message.** Give the width yourself and fit only the height: the text wraps and the object grows down.
+- **A button as wide as its caption.** A Horizontal Layout Group with padding and a Content Size Fitter on the button, the text inside. Switch the sizes of children (width and height) on in the group: without that they stay as large as they are.
+
+A Layout Element on the same object has the last word: its numbers go before the size of the text or the picture. When a script changes `text`, all of it is laid out again.
+
 ## Who gets a click
 
 A click goes to the topmost thing drawn under the pointer: an image, a raw image or a text with **Raycast Target** on. The event is for it, or for the nearest parent that handles it, so a label inside a button is not in the way of the button. When nobody handles it the click is gone: neither a button underneath nor an object in the world gets it. That is how an open window covers the buttons under it.

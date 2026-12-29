@@ -2,17 +2,18 @@
 //! with Cyrillic) and the screen-space batches the renderer draws over
 //! the finished image. Hosts keep one [`UiDocuments`] per view.
 use crate::effects::{EffectComponents, PanelScale, UiDocumentSettings};
-use crate::jobs::Job;
 use crate::media::DocumentState;
 use crate::ui_document::beside;
 use crate::ui_document::{UiDraw, UiFrame, UiTree};
-use ab_glyph::{Font, FontArc, PxScale, ScaleFont};
+use crate::ui_text::{Book, Face, Letter};
+use ab_glyph::{Font, PxScale};
 use axiom_assets::Texture;
 use axiom_core::{Error, Result};
 use axiom_render::effects::{ScreenBatch, ScreenVertex};
 use axiom_render::gpu3d::Renderer3d;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 const ATLAS: u32 = 1024;
 /// Largest rasterized glyph size (bigger text is scaled up).
@@ -28,9 +29,7 @@ struct Glyph {
 
 /// A glyph atlas filled on demand.
 pub struct FontAtlas {
-    font: FontArc,
-    /// For letters the font lacks, in this order.
-    fallbacks: Vec<FontArc>,
+    face: Arc<Face>,
     texture: Texture,
     glyphs: BTreeMap<(char, u32), Glyph>,
     /// Shelf packing: cursor and current row height.
@@ -52,30 +51,14 @@ impl Default for FontAtlas {
 pub(crate) type GlyphBox = ([f32; 4], [[f32; 2]; 2]);
 
 impl FontAtlas {
+    /// Of the font that comes with the engine.
     pub fn new() -> Self {
-        let bundled = |bytes| FontArc::try_from_slice(bytes).expect("bundled font");
-        Self::with_fonts(
-            bundled(epaint_default_fonts::UBUNTU_LIGHT),
-            vec![bundled(epaint_default_fonts::HACK_REGULAR)],
-        )
+        Self::of(Face::bundled())
     }
 
-    /// The letters of a font of the project; the bundled ones stand in for
-    /// those it lacks.
-    fn with_font(font: FontArc) -> Self {
-        let Self {
-            font: own,
-            fallbacks: mut others,
-            ..
-        } = Self::new();
-        others.insert(0, own);
-        Self::with_fonts(font, others)
-    }
-
-    fn with_fonts(font: FontArc, fallbacks: Vec<FontArc>) -> Self {
+    pub(crate) fn of(face: Arc<Face>) -> Self {
         Self {
-            font,
-            fallbacks,
+            face,
             texture: Texture {
                 width: ATLAS,
                 height: ATLAS,
@@ -89,44 +72,23 @@ impl FontAtlas {
         }
     }
 
-    fn font_for(&self, character: char) -> &FontArc {
-        let has = |font: &&FontArc| font.glyph_id(character).0 != 0;
-        std::iter::once(&self.font)
-            .chain(&self.fallbacks)
-            .find(has)
-            .unwrap_or(&self.font)
+    pub(crate) fn face(&self) -> &Face {
+        &self.face
     }
 
     /// Width and line height of one line of text at `size` pixels.
     pub fn measure(&self, text: &str, size: f32) -> [f32; 2] {
-        let scaled = self.font.as_scaled(PxScale::from(size));
-        let mut width = 0.0;
-        let mut previous = None;
-        for character in text.chars() {
-            let font = self.font_for(character).as_scaled(PxScale::from(size));
-            let id = font.glyph_id(character);
-            if let Some(previous) = previous {
-                width += scaled.kern(previous, id);
-            }
-            width += font.h_advance(id);
-            previous = Some(id);
-        }
-        [
-            width,
-            (scaled.ascent() - scaled.descent() + scaled.line_gap()).ceil(),
-        ]
+        self.face.measure(text, size)
     }
 
     fn glyph(&mut self, character: char, px: u32) -> Option<Glyph> {
         if let Some(glyph) = self.glyphs.get(&(character, px)) {
             return Some(*glyph);
         }
-        let font = self.font_for(character).clone();
+        let (font, id) = self.face.pick(character);
         let scale = PxScale::from(px as f32);
-        let glyph = font
-            .glyph_id(character)
-            .with_scale_and_position(scale, ab_glyph::point(0.0, 0.0));
-        let made = match font.outline_glyph(glyph) {
+        let glyph = id.with_scale_and_position(scale, ab_glyph::point(0.0, 0.0));
+        let made = match self.face.font(font).outline_glyph(glyph) {
             None => Glyph {
                 cell: [0; 4],
                 offset: [0.0; 2],
@@ -188,41 +150,44 @@ impl FontAtlas {
         raster: f32,
         snap: bool,
     ) -> Option<Vec<GlyphBox>> {
+        let mut letters = Vec::new();
+        self.face.letters(text.chars(), size, &mut letters);
+        self.letter_boxes(&letters, origin, size, raster, snap)
+    }
+
+    /// The same of letters that have their places.
+    pub(crate) fn letter_boxes(
+        &mut self,
+        letters: &[Letter],
+        origin: [f32; 2],
+        size: f32,
+        raster: f32,
+        snap: bool,
+    ) -> Option<Vec<GlyphBox>> {
         let px = raster.round().clamp(1.0, MAX_GLYPH_PX) as u32;
         let stretch = size / px as f32;
-        let main = self.font.clone();
-        let scaled = main.as_scaled(PxScale::from(size));
-        let baseline = origin[1] + scaled.ascent();
-        let mut pen = origin[0];
-        let mut previous = None;
-        let mut out = Vec::new();
-        for character in text.chars() {
-            let face = self.font_for(character).clone();
-            let font = face.as_scaled(PxScale::from(size));
-            let id = font.glyph_id(character);
-            if let Some(previous) = previous {
-                pen += scaled.kern(previous, id);
+        let baseline = origin[1] + self.face.ascent(size);
+        let mut out = Vec::with_capacity(letters.len());
+        for letter in letters {
+            if letter.character.is_whitespace() {
+                continue;
             }
-            previous = Some(id);
-            let advance = font.h_advance(id);
-            if !character.is_whitespace() {
-                let glyph = self.glyph(character, px)?;
-                if glyph.cell[2] > 0 {
-                    let [x, y, w, h] = glyph.cell.map(|v| v as f32);
-                    let mut left = pen + glyph.offset[0] * stretch;
-                    let mut top = baseline + glyph.offset[1] * stretch;
-                    if snap {
-                        left = left.round();
-                        top = top.round();
-                    }
-                    let atlas = ATLAS as f32;
-                    out.push((
-                        [left, top, w * stretch, h * stretch],
-                        [[x / atlas, y / atlas], [(x + w) / atlas, (y + h) / atlas]],
-                    ));
-                }
+            let glyph = self.glyph(letter.character, px)?;
+            if glyph.cell[2] == 0 {
+                continue;
             }
-            pen += advance;
+            let [x, y, w, h] = glyph.cell.map(|v| v as f32);
+            let mut left = origin[0] + letter.x + glyph.offset[0] * stretch;
+            let mut top = baseline + glyph.offset[1] * stretch;
+            if snap {
+                left = left.round();
+                top = top.round();
+            }
+            let atlas = ATLAS as f32;
+            out.push((
+                [left, top, w * stretch, h * stretch],
+                [[x / atlas, y / atlas], [(x + w) / atlas, (y + h) / atlas]],
+            ));
         }
         Some(out)
     }
@@ -276,8 +241,7 @@ impl FontAtlas {
     }
 }
 
-/// Largest font file and most fonts of a view.
-const MAX_FONT_BYTES: u64 = 32 * 1024 * 1024;
+/// Most fonts of a view.
 const MAX_FONTS: usize = 16;
 
 struct FontSlot {
@@ -285,31 +249,23 @@ struct FontSlot {
     atlas: FontAtlas,
     handle: Option<u32>,
     /// The file is being read; the bundled font stands in.
-    job: Option<Job<FontArc>>,
+    waits: bool,
 }
 
 /// The fonts texts name, each with its atlas. Slot 0 is the bundled one.
 #[derive(Default)]
 pub(crate) struct Fonts {
+    book: Option<Arc<Book>>,
     root: PathBuf,
     slots: Vec<FontSlot>,
     errors: Vec<String>,
-}
-
-fn read_font(root: &Path, path: &str) -> Result<FontArc> {
-    let file = axiom_assets::resolve_file(root, Path::new(path))?;
-    let told = |error: std::io::Error| Error(error.to_string());
-    if std::fs::metadata(&file).map_err(told)?.len() > MAX_FONT_BYTES {
-        return Err(Error("the font file is too large".into()));
-    }
-    let bytes = std::fs::read(&file).map_err(told)?;
-    FontArc::try_from_vec(bytes).map_err(|_| Error("not a TTF or OTF font".into()))
 }
 
 impl Fonts {
     pub fn set_root(&mut self, root: &Path) {
         if self.root != root {
             self.root = root.to_path_buf();
+            self.book = None;
             // Fonts of another project; their textures go with `unload`.
             self.slots.truncate(1);
         }
@@ -322,7 +278,7 @@ impl Fonts {
                 path: String::new(),
                 atlas: FontAtlas::new(),
                 handle: None,
-                job: None,
+                waits: false,
             });
         }
         if let Some(known) = self.slots.iter().position(|slot| slot.path == path) {
@@ -331,12 +287,14 @@ impl Fonts {
         if self.slots.len() >= MAX_FONTS {
             return 0;
         }
-        let (root, name) = (self.root.clone(), path.to_owned());
+        let book = self.book.get_or_insert_with(|| Book::of(&self.root));
+        let face = book.face(path, false);
+        self.errors.extend(told(book, path));
         self.slots.push(FontSlot {
             path: path.to_owned(),
-            atlas: FontAtlas::new(),
+            waits: face.is_none(),
+            atlas: face.map_or_else(FontAtlas::new, FontAtlas::of),
             handle: None,
-            job: Some(Job::start(move || read_font(&root, &name))),
         });
         self.slots.len() - 1
     }
@@ -347,28 +305,32 @@ impl Fonts {
 
     /// Take in fonts that were read. True: texts look different now.
     pub fn poll(&mut self) -> bool {
-        let mut changed = false;
-        for slot in &mut self.slots {
-            let Some(done) = slot.job.as_ref().and_then(Job::take) else {
-                continue;
-            };
-            slot.job = None;
-            match done {
-                Ok(font) => {
-                    slot.atlas = FontAtlas::with_font(font);
-                    changed = true;
-                }
-                Err(error) => self.errors.push(format!("the font {}: {error}", slot.path)),
-            }
-        }
-        changed
+        self.take_in(false)
     }
 
     /// Wait for the fonts that are being read. True: some came.
     pub fn settle(&mut self) -> bool {
-        let jobs = self.slots.iter().filter_map(|slot| slot.job.as_ref());
-        jobs.for_each(Job::settle);
-        self.poll()
+        self.take_in(true)
+    }
+
+    fn take_in(&mut self, wait: bool) -> bool {
+        let Some(book) = &self.book else {
+            return false;
+        };
+        let mut changed = false;
+        for slot in self.slots.iter_mut().filter(|slot| slot.waits) {
+            let Some(face) = book.face(&slot.path, wait) else {
+                continue;
+            };
+            slot.waits = false;
+            let error = told(book, &slot.path);
+            if error.is_none() {
+                slot.atlas = FontAtlas::of(face);
+                changed = true;
+            }
+            self.errors.extend(error);
+        }
+        changed
     }
 
     /// Put the letters that are new on the graphics card.
@@ -420,6 +382,11 @@ impl Fonts {
     pub fn take_errors(&mut self) -> Vec<String> {
         std::mem::take(&mut self.errors)
     }
+}
+
+fn told(book: &Book, path: &str) -> Option<String> {
+    let error = book.error(path)?;
+    Some(format!("the font {path}: {error}"))
 }
 
 fn quad(out: &mut Vec<ScreenVertex>, rect: [f32; 4], uv: [[f32; 2]; 2], color: [f32; 4]) {

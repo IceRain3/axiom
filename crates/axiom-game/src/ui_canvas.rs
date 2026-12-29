@@ -6,6 +6,7 @@
 use crate::jobs::Job;
 use crate::ui::{RenderMode, UiComponents, UiLayout, UiRect};
 use crate::ui_render::{FontAtlas, Fonts};
+use crate::ui_text::{lines_of, Typed};
 use crate::ui_widgets::{
     FillMethod, HorizontalOverflow, ImageType, ShadowSettings, TextSettings, VerticalOverflow,
     WidgetRuntime,
@@ -206,6 +207,10 @@ pub struct CanvasScene<'a> {
 }
 
 impl CanvasPainter {
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
     /// Project folder the images are read from.
     pub fn set_root(&mut self, root: &Path) {
         if self.root != root {
@@ -326,8 +331,8 @@ impl CanvasPainter {
         let slot = self.fonts.slot(&text.font);
         let typed = typed_into(scene, node);
         let atlas = self.fonts.atlas(slot);
-        let laid = lines_of(atlas, rect.size, text, &content, typed);
-        Some(laid.nearest(atlas, point))
+        let laid = lines_of(atlas.face(), rect.size, text, &content, typed);
+        Some(laid.nearest(point))
     }
 
     /// Fonts and pictures that could not be read, since the last time.
@@ -1007,83 +1012,6 @@ fn paint_image(
     }
 }
 
-/// Lines of text within a width (wrapping on spaces when allowed).
-fn wrap(atlas: &FontAtlas, text: &str, size: f32, width: Option<f32>) -> Vec<String> {
-    let mut lines = Vec::new();
-    for paragraph in text.split('\n') {
-        let Some(width) = width else {
-            lines.push(paragraph.to_owned());
-            continue;
-        };
-        let mut line = String::new();
-        for word in paragraph.split(' ') {
-            let candidate = if line.is_empty() {
-                word.to_owned()
-            } else {
-                format!("{line} {word}")
-            };
-            if !line.is_empty() && atlas.measure(&candidate, size)[0] > width {
-                lines.push(std::mem::replace(&mut line, word.to_owned()));
-            } else {
-                line = candidate;
-            }
-        }
-        lines.push(line);
-    }
-    lines
-}
-
-/// The font size and lines a Text uses in its rectangle.
-pub(crate) fn fit_text(
-    atlas: &FontAtlas,
-    text: &TextSettings,
-    content: &str,
-    size: [f32; 2],
-) -> (f32, Vec<String>) {
-    let width = (text.horizontal_overflow == HorizontalOverflow::Wrap).then_some(size[0]);
-    let lay = |font: f32| {
-        let lines = wrap(atlas, content, font, width);
-        let height = atlas.measure("Ag", font)[1] * text.line_spacing * lines.len() as f32;
-        let widest = lines
-            .iter()
-            .map(|line| atlas.measure(line, font)[0])
-            .fold(0.0, f32::max);
-        (lines, height, widest)
-    };
-    if text.best_fit {
-        let mut font = text.max_size.floor();
-        while font > text.min_size {
-            let (lines, height, widest) = lay(font);
-            if height <= size[1] && widest <= size[0] {
-                return (font, lines);
-            }
-            font -= 1.0;
-        }
-        let font = text.min_size;
-        return (font, lay(font).0);
-    }
-    (text.font_size, lay(text.font_size).0)
-}
-
-/// The Input Field a Text shows, as far as drawing it goes.
-#[derive(Clone, Copy)]
-struct Typed {
-    multi_line: bool,
-    /// The caret and the selection, while it is typed into.
-    caret: Option<(usize, usize, usize)>,
-    off: bool,
-}
-
-impl Typed {
-    fn without_caret(self) -> Self {
-        Self {
-            off: true,
-            caret: self.caret.map(|(at, ..)| (at, at, at)),
-            ..self
-        }
-    }
-}
-
 fn typed_into(scene: &CanvasScene, text: u32) -> Option<Typed> {
     let mut fields = scene.components.input_fields.iter();
     let (node, field) = fields.find(|(_, field)| field.text_component == Some(text))?;
@@ -1098,108 +1026,6 @@ fn typed_into(scene: &CanvasScene, text: u32) -> Option<Typed> {
     })
 }
 
-/// The lines of a text where they are in its rectangle.
-struct Lines {
-    font: f32,
-    height: f32,
-    top: f32,
-    /// The first character of each line, the line and its left end.
-    lines: Vec<(usize, String, f32)>,
-}
-
-impl Lines {
-    /// The line a character place is on, and how far along it.
-    fn place(&self, atlas: &FontAtlas, at: usize) -> Option<(usize, f32)> {
-        let line = self.lines.iter().rposition(|(first, ..)| *first <= at)?;
-        let (first, text, x) = &self.lines[line];
-        let before: String = text.chars().take(at - first).collect();
-        Some((line, x + atlas.measure(&before, self.font)[0]))
-    }
-
-    /// The character place nearest to a point.
-    fn nearest(&self, atlas: &FontAtlas, [x, y]: [f32; 2]) -> usize {
-        let line = ((y - self.top) / self.height.max(1e-4)).floor().max(0.0) as usize;
-        let Some((first, text, left)) = self.lines.get(line.min(self.lines.len().max(1) - 1))
-        else {
-            return 0;
-        };
-        let (mut before, mut place) = (String::new(), *left);
-        for (index, letter) in text.chars().enumerate() {
-            before.push(letter);
-            let next = left + atlas.measure(&before, self.font)[0];
-            if x < (place + next) * 0.5 {
-                return first + index;
-            }
-            place = next;
-        }
-        first + text.chars().count()
-    }
-}
-
-fn lines_of(
-    atlas: &FontAtlas,
-    [w, h]: [f32; 2],
-    text: &TextSettings,
-    content: &str,
-    typed: Option<Typed>,
-) -> Lines {
-    // One line that is typed into goes on beyond the rectangle.
-    let single = typed.is_some_and(|typed| !typed.multi_line);
-    let (font, lines) = if single {
-        let font = if text.best_fit {
-            text.max_size.min(h.max(text.min_size))
-        } else {
-            text.font_size
-        };
-        (font, vec![content.to_owned()])
-    } else {
-        fit_text(atlas, text, content, [w, h])
-    };
-    let height = atlas.measure("Ag", font)[1] * text.line_spacing;
-    let mut first = 0;
-    let mut placed: Vec<(usize, String, f32)> = Vec::with_capacity(lines.len());
-    let (horizontal, vertical) = text.alignment.split();
-    for line in lines {
-        let width = atlas.measure(&line, font)[0];
-        let mut x = match horizontal {
-            1 => (w - width) / 2.0,
-            2 => w - width,
-            _ => 0.0,
-        };
-        if single && width > w {
-            // The end shows; while it is typed into, the caret does.
-            let at = typed.and_then(|typed| typed.caret).map(|(at, ..)| at);
-            let before: String = line.chars().take(at.unwrap_or(0)).collect();
-            let caret = atlas.measure(&before, font)[0];
-            x = (w - 1.0 - caret).min(0.0);
-        }
-        let count = line.chars().count();
-        placed.push((first, line, x));
-        // The space or the line break it was cut at.
-        first += count + 1;
-    }
-    if text.vertical_overflow == VerticalOverflow::Truncate && !single {
-        let fits = ((h + 0.01) / height.max(1e-4)).floor().max(0.0) as usize;
-        // The line with the caret stays in sight.
-        let at = typed.and_then(|typed| typed.caret).map_or(0, |(at, ..)| at);
-        let line = placed.iter().rposition(|(first, ..)| *first <= at);
-        let skip = line.map_or(0, |line| (line + 1).saturating_sub(fits.max(1)));
-        placed.drain(..skip);
-        placed.truncate(fits);
-    }
-    let total = height * placed.len() as f32;
-    Lines {
-        font,
-        height,
-        top: match vertical {
-            1 => (h - total) / 2.0,
-            2 => h - total,
-            _ => 0.0,
-        },
-        lines: placed,
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn paint_text(
     painter: &mut Painter,
@@ -1211,22 +1037,19 @@ fn paint_text(
     clip: Option<[f32; 4]>,
     raster_scale: f32,
 ) {
-    let laid = lines_of(atlas, frame.size, text, content, typed);
+    let laid = lines_of(atlas.face(), frame.size, text, content, typed);
     let single = typed.is_some_and(|typed| !typed.multi_line);
     let width = frame.size[0];
     let none = [[0.0; 2]; 2];
     if let Some((_, start, end)) = typed.and_then(|typed| typed.caret) {
-        for (index, (first, line, _)) in laid.lines.iter().enumerate() {
-            let last = first + line.chars().count();
-            let (from, to) = (start.max(*first), end.min(last));
+        for (index, line) in laid.lines.iter().enumerate() {
+            let last = line.first + line.letters.len();
+            let (from, to) = (start.max(line.first), end.min(last));
             if from >= to {
                 continue;
             }
-            let edge = |at: usize| laid.place(atlas, at).map_or(0.0, |(_, x)| x);
-            // Of the place after the last letter only this line knows.
-            let before: String = line.chars().take(to - first).collect();
-            let right = laid.lines[index].2 + atlas.measure(&before, laid.font)[0];
-            let (left, right) = (edge(from).max(0.0), right.min(width));
+            let (left, right) = (laid.along(index, from), laid.along(index, to));
+            let (left, right) = (left.max(0.0), right.min(width));
             let top = laid.top + laid.height * index as f32;
             painter.quad(
                 frame,
@@ -1239,9 +1062,10 @@ fn paint_text(
         }
     }
     let raster = (laid.font * raster_scale).clamp(6.0, 128.0);
-    for (index, (_, line, x)) in laid.lines.iter().enumerate() {
-        let y = laid.top + laid.height * index as f32;
-        match atlas.glyph_boxes(line, [*x, y], laid.font, raster, false) {
+    for (index, line) in laid.lines.iter().enumerate() {
+        let origin = [line.x, laid.top + laid.height * index as f32];
+        let letters = &laid.letters[line.letters.clone()];
+        match atlas.letter_boxes(letters, origin, laid.font, raster, false) {
             Some(boxes) => {
                 for (rect, uv) in boxes {
                     // What is beyond a field is not seen.
@@ -1256,7 +1080,7 @@ fn paint_text(
     }
     let caret = typed.filter(|typed| !typed.off);
     if let Some((at, ..)) = caret.and_then(|typed| typed.caret) {
-        let (line, x) = laid.place(atlas, at).unwrap_or((0, 0.0));
+        let (line, x) = laid.place(at).unwrap_or((0, 0.0));
         let wide = (laid.font * 0.07).max(1.0);
         let y = laid.top + laid.height * line as f32;
         painter.quad(
@@ -1273,32 +1097,6 @@ fn paint_text(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui_widgets::TextAnchor;
-
-    #[test]
-    fn texts_fit_wrap_and_truncate() {
-        let atlas = FontAtlas::new();
-        let mut text = TextSettings {
-            font_size: 20.0,
-            ..Default::default()
-        };
-        let (_, lines) = fit_text(&atlas, &text, "one two three four five", [80.0, 200.0]);
-        assert!(lines.len() >= 3, "{lines:?}");
-        text.horizontal_overflow = HorizontalOverflow::Overflow;
-        assert_eq!(
-            fit_text(&atlas, &text, "one two three", [10.0, 200.0])
-                .1
-                .len(),
-            1
-        );
-        text.best_fit = true;
-        text.max_size = 60.0;
-        text.min_size = 8.0;
-        let (font, _) = fit_text(&atlas, &text, "Hello", [60.0, 100.0]);
-        assert!((8.0..60.0).contains(&font), "{font}");
-        assert_eq!(TextAnchor::LowerRight.split(), (2, 2));
-        assert_eq!(TextAnchor::MiddleCenter.split(), (1, 1));
-    }
 
     #[test]
     fn thin_lines_cover_one_pixel_wherever_they_are() {

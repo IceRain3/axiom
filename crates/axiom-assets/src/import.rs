@@ -277,6 +277,15 @@ pub(crate) fn shrink(texture: &Texture, width: u32, height: u32) -> Vec<u8> {
     image::imageops::thumbnail(&pixels, width, height).into_raw()
 }
 
+/// The pixels of a picture across and down, from the beginning of its file.
+pub fn picture_size(file: &std::path::Path) -> Result<[u32; 2]> {
+    let reader = image::ImageReader::open(file).map_err(io_error)?;
+    let reader = reader.with_guessed_format().map_err(io_error)?;
+    let size = reader.into_dimensions();
+    let (width, height) = size.map_err(|error| Error(error.to_string()))?;
+    Ok([width, height])
+}
+
 pub fn decode_texture(bytes: &[u8]) -> Result<Texture> {
     if bytes.len() > 16 * 1024 * 1024 {
         return Err(Error("texture exceeds byte limit".into()));

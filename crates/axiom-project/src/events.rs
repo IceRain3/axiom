@@ -272,6 +272,11 @@ impl Project {
     pub fn ui_layout(&self, screen: [f32; 2]) -> crate::UiLayout {
         axiom_game::ui::layout(&self.ui, &self.ui_nodes(), screen)
     }
+
+    /// The same with the sizes of texts and pictures, whose files are there.
+    pub fn ui_layout_in(&self, root: &std::path::Path, screen: [f32; 2]) -> crate::UiLayout {
+        axiom_game::ui_text::layout_of(root, &self.ui, &self.ui_nodes(), screen)
+    }
 }
 
 #[cfg(test)]

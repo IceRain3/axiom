@@ -1279,6 +1279,8 @@ struct Item {
     element: Option<LayoutElementSettings>,
     fitter: Option<ContentSizeFitterSettings>,
     aspect: Option<AspectRatioFitterSettings>,
+    /// Somebody asks how large its text or picture is.
+    measured: bool,
     // Layout sizes per axis.
     min: [f32; 2],
     preferred: [f32; 2],
@@ -1289,11 +1291,28 @@ struct Item {
     driven: [bool; 2],
 }
 
-struct Solver {
-    items: Vec<Item>,
+/// How large what an object shows wants to be, for groups and Content Size
+/// Fitters.
+pub trait Sizes {
+    /// Its width (axis 0), or its height when it is as wide as `width`.
+    fn preferred(&self, node: u32, axis: usize, width: f32) -> f32;
 }
 
-impl Solver {
+/// Nobody knows how large texts and pictures are.
+pub struct NoSizes;
+
+impl Sizes for NoSizes {
+    fn preferred(&self, _: u32, _: usize, _: f32) -> f32 {
+        0.0
+    }
+}
+
+struct Solver<'a> {
+    items: Vec<Item>,
+    sizes: &'a dyn Sizes,
+}
+
+impl Solver<'_> {
     /// Children that take part in their parent's layout.
     fn layout_children(&self, index: usize) -> Vec<usize> {
         self.items[index]
@@ -1403,6 +1422,9 @@ impl Solver {
                     }
                 }
             }
+        }
+        if item.measured {
+            preferred = preferred.max(self.sizes.preferred(item.node, axis, item.size[0]));
         }
         let item = &mut self.items[index];
         if let Some(element) = item.element {
@@ -1660,16 +1682,17 @@ impl Solver {
 /// `nodes` are the scene's objects in hierarchy order (siblings in their
 /// order); `world` gives a world-space canvas object's world matrix.
 pub fn layout(components: &UiComponents, nodes: &[UiNode], screen: [f32; 2]) -> UiLayout {
-    layout_placed(components, nodes, screen, &BTreeMap::new())
+    layout_placed(components, nodes, screen, &BTreeMap::new(), &NoSizes)
 }
 
 /// [`layout`] with other rectangles for some objects, such as the handle of
-/// a slider.
+/// a slider, and with the sizes of texts and pictures.
 pub fn layout_placed(
     components: &UiComponents,
     nodes: &[UiNode],
     screen: [f32; 2],
     places: &BTreeMap<u32, RectTransformSettings>,
+    sizes: &dyn Sizes,
 ) -> UiLayout {
     let mut out = UiLayout {
         screen,
@@ -1741,7 +1764,10 @@ pub fn layout_placed(
             size,
         });
         // Collect the canvas's tree, depth first in sibling order.
-        let mut solver = Solver { items: Vec::new() };
+        let mut solver = Solver {
+            items: Vec::new(),
+            sizes,
+        };
         let mut stack = vec![(root, None::<usize>)];
         while let Some((node, parent)) = stack.pop() {
             if solver.items.len() >= MAX_UI_OBJECTS {
@@ -1759,7 +1785,21 @@ pub fn layout_placed(
                         .map(|g| Group::Vertical(*g))
                 })
                 .or_else(|| components.grid_groups.get(&node).map(|g| Group::Grid(*g)));
+            let fitter = components.content_fitters.get(&node).copied();
+            let fits = fitter.is_some_and(|own| {
+                [own.horizontal, own.vertical].contains(&FitMode::PreferredSize)
+            });
+            // A row or a column that gives its children their sizes.
+            let grouped = parent.is_some_and(|parent| match &solver.items[parent].group {
+                Some(Group::Horizontal(own) | Group::Vertical(own)) => {
+                    own.control_child_size != [false; 2]
+                }
+                _ => false,
+            });
+            let shows =
+                || components.texts.contains_key(&node) || components.images.contains_key(&node);
             solver.items.push(Item {
+                measured: (fits || grouped) && shows(),
                 node,
                 parent,
                 children: Vec::new(),
@@ -1770,7 +1810,7 @@ pub fn layout_placed(
                     .unwrap_or_default(),
                 group,
                 element: components.layout_elements.get(&node).copied(),
-                fitter: components.content_fitters.get(&node).copied(),
+                fitter,
                 aspect: components.aspect_fitters.get(&node).copied(),
                 min: [0.0; 2],
                 preferred: [0.0; 2],

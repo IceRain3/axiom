@@ -26,7 +26,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-pub use import::{decode_mesh, decode_mesh_noted, decode_texture};
+pub use import::{decode_mesh, decode_mesh_noted, decode_texture, picture_size};
 pub use picture::Picture;
 
 /// Longest side of a picture that is read: a gigabyte of pixels, as many as

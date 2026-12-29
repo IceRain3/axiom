@@ -67,6 +67,8 @@ pub mod ui_edit;
 #[cfg(feature = "render")]
 pub mod ui_render;
 mod ui_state;
+#[cfg(feature = "render")]
+pub mod ui_text;
 pub mod ui_widgets;
 #[cfg(feature = "render")]
 pub mod video_render;
@@ -412,6 +414,8 @@ struct SceneSetup {
     looks: BTreeMap<u32, Look>,
     /// Text Meshes' texts.
     texts: BTreeMap<u32, String>,
+    #[cfg(feature = "render")]
+    ui_files: Option<std::sync::Arc<ui_text::Book>>,
 }
 
 /// Triangles of a Mesh or Terrain collider in world space.
@@ -784,6 +788,13 @@ impl GameSetup<'_> {
     /// for floors baked again while the game runs (`ctx.build_nav_mesh`).
     pub fn set_nav_sources(&mut self, sources: Vec<(u32, navigation::NavSolid)>) {
         self.scene_setup.nav_sources = sources.into_iter().collect();
+    }
+
+    /// The project folder, for the fonts and pictures of the interface: a
+    /// text or a picture places others by its size.
+    #[cfg(feature = "render")]
+    pub fn set_ui_files(&mut self, root: &std::path::Path) {
+        self.scene_setup.ui_files = Some(ui_text::Book::of(root));
     }
 
     /// Install the scene's canvases and layout components.
@@ -1405,6 +1416,10 @@ impl Game {
             stage.app.antialiasing = samples;
         }
         stage.nav_sources = scene_setup.nav_sources;
+        #[cfg(feature = "render")]
+        {
+            stage.ui_state.book = scene_setup.ui_files;
+        }
         stage.index_objects();
         stage.set_looks(scene_setup.looks);
         stage.set_texts(scene_setup.texts);

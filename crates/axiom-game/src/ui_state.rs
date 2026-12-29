@@ -93,6 +93,14 @@ pub(crate) struct UiState {
     layout: u64,
     /// Layouts worked out so far.
     pub count: u64,
+    /// Fonts and pictures of the project, for the sizes of texts.
+    #[cfg(feature = "render")]
+    pub book: Option<std::sync::Arc<crate::ui_text::Book>>,
+    #[cfg(feature = "render")]
+    measured: crate::ui_text::Measured,
+    /// The fonts there were at the last layout.
+    #[cfg(feature = "render")]
+    fonts: u64,
 }
 
 impl UiState {
@@ -127,7 +135,8 @@ impl UiState {
         let places = widgets.places(components, &self.controls);
         let hidden = widgets.hidden_of(components, &self.controls.toggles);
         let same = self.layout != 0 && self.screen == screen;
-        if same && self.places == places && self.hidden == hidden {
+        let same = same && self.places == places && self.hidden == hidden;
+        if same && !self.contents_changed(components, widgets) {
             return None;
         }
         let nodes: Vec<UiNode> = self
@@ -138,11 +147,76 @@ impl UiState {
                 ..*node
             })
             .collect();
-        let layout = crate::ui::layout_placed(components, &nodes, screen, &places);
+        let layout = self.place(components, widgets, &nodes, screen, &places);
         (self.places, self.hidden, self.screen) = (places, hidden, screen);
         self.layout = fresh();
         self.count += 1;
         Some(layout)
+    }
+}
+
+#[cfg(feature = "render")]
+impl UiState {
+    /// Whether a text that has a say in the layout is another one, or its
+    /// font came.
+    fn contents_changed(&self, components: &UiComponents, widgets: &WidgetRuntime) -> bool {
+        let Some(book) = &self.book else {
+            return false;
+        };
+        let measured = &self.measured;
+        measured.waits(components, book);
+        book.stamp() != self.fonts && measured.any() || measured.changed(components, widgets)
+    }
+
+    fn place(
+        &mut self,
+        components: &UiComponents,
+        widgets: &WidgetRuntime,
+        nodes: &[UiNode],
+        screen: [f32; 2],
+        places: &BTreeMap<u32, RectTransformSettings>,
+    ) -> UiLayout {
+        let Some(book) = &self.book else {
+            return crate::ui::layout_placed(
+                components,
+                nodes,
+                screen,
+                places,
+                &crate::ui::NoSizes,
+            );
+        };
+        let mut measured = std::mem::take(&mut self.measured);
+        measured.begin();
+        let measured = std::cell::RefCell::new(measured);
+        let contents = crate::ui_text::Contents {
+            book,
+            components,
+            widgets,
+            measured: &measured,
+            wait: self.count == 0,
+        };
+        let layout = crate::ui::layout_placed(components, nodes, screen, places, &contents);
+        self.fonts = book.stamp();
+        self.measured = measured.into_inner();
+        layout
+    }
+}
+
+#[cfg(not(feature = "render"))]
+impl UiState {
+    fn contents_changed(&self, _: &UiComponents, _: &WidgetRuntime) -> bool {
+        false
+    }
+
+    fn place(
+        &mut self,
+        components: &UiComponents,
+        _: &WidgetRuntime,
+        nodes: &[UiNode],
+        screen: [f32; 2],
+        places: &BTreeMap<u32, RectTransformSettings>,
+    ) -> UiLayout {
+        crate::ui::layout_placed(components, nodes, screen, places, &crate::ui::NoSizes)
     }
 }
 

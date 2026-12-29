@@ -2656,6 +2656,7 @@ impl Viewport {
             components: project.game_ui(),
             nodes: project.ui_nodes(),
             parents: project.parents(),
+            layout: Default::default(),
         });
     }
 
@@ -3819,23 +3820,29 @@ impl SceneView for Viewport {
                 let game = self.preview.as_ref().map(|preview| preview.runtime.game());
                 let worlds = &self.worlds;
                 let screen = [size[0] as f32, size[1] as f32];
-                let still;
-                let (components, layout, widgets) = match game
-                    .and_then(|game| game.ui_components().map(|c| (game, c)))
-                {
-                    Some((game, components)) => (components, game.ui_layout(), game.widgets()),
-                    None => {
-                        // Stopped: the authored values, with fills and
-                        // handles placed like Unity's edit mode.
-                        let widgets =
-                            axiom_game::ui_widgets::WidgetRuntime::new(&snapshot.components);
-                        still = (
-                            widgets.layout(&snapshot.components, snapshot.nodes.clone(), screen),
-                            widgets,
-                        );
-                        (&snapshot.components, &still.0, &still.1)
-                    }
-                };
+                let mut still = None;
+                let (components, layout, widgets) =
+                    match game.and_then(|game| game.ui_components().map(|c| (game, c))) {
+                        Some((game, components)) => (components, game.ui_layout(), game.widgets()),
+                        None => {
+                            // Stopped: the authored values, with fills and
+                            // handles placed like Unity's edit mode.
+                            let widgets =
+                                axiom_game::ui_widgets::WidgetRuntime::new(&snapshot.components);
+                            let known = snapshot.layout.take();
+                            let layout = match known {
+                                Some((of, layout)) if of == screen => layout,
+                                _ => axiom_game::ui_text::layout_of(
+                                    self.canvas.root(),
+                                    &snapshot.components,
+                                    &snapshot.nodes,
+                                    screen,
+                                ),
+                            };
+                            let still = still.insert((layout, widgets));
+                            (&snapshot.components, &still.0, &still.1)
+                        }
+                    };
                 let world = |id: u32| match game {
                     Some(game) => game.node_world(id),
                     None => worlds.get(&id).copied(),
@@ -3851,6 +3858,9 @@ impl SceneView for Viewport {
                         stamp: game.and_then(|game| game.ui_stamp()),
                     },
                 )?;
+                if let Some((layout, _)) = still {
+                    snapshot.layout.set(Some((screen, layout)));
+                }
             }
             if !self.ui_documents.is_empty() {
                 let game = self.preview.as_ref().map(|preview| preview.runtime.game());
@@ -5027,6 +5037,8 @@ struct CanvasSnapshot {
     components: axiom_game::ui::UiComponents,
     nodes: Vec<axiom_game::ui::UiNode>,
     parents: BTreeMap<u32, u32>,
+    /// The layout of the scene that does not run, for a screen of this size.
+    layout: std::cell::Cell<Option<([f32; 2], axiom_game::ui::UiLayout)>>,
 }
 
 #[cfg(test)]

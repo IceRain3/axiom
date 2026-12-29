@@ -906,7 +906,7 @@ pub fn ui_component(
         .and_then(|canvas| project.ui.canvas_scalers.get(&canvas))
         .filter(|scaler| scaler.mode == axiom_project::UiScaleMode::ScaleWithScreenSize)
         .map_or([1920.0, 1080.0], |scaler| scaler.reference_resolution);
-    let layout = project.ui_layout(screen);
+    let layout = project.ui_layout_in(session.root(), screen);
     let rect = layout.rects.get(&id).map(|rect| {
         json!({
             "size": rect.size,
