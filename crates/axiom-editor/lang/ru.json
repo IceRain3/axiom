@@ -473,5 +473,7 @@
   "the axis of a joint has no length": "у оси сустава нет направления",
   "the offset of a Scale Constraint is a size: it cannot be 0": "offset у Scale Constraint — это размер, он не может быть 0",
   "the script {} cannot be read: {}": "скрипт {} не читается: {}",
-  "the picture {}: {}": "картинка {}: {}"
+  "the picture {}: {}": "картинка {}: {}",
+  "an object is at most {} km from the middle of the world along an axis, not at {}, {}, {}: use ctx.shift_world in a large world": "объект может быть не дальше {} км от середины мира по оси, а задано {}, {}, {}: в большом мире используйте ctx.shift_world",
+  "the place, turn or size of an object is no number: a division by zero, or a size of 0 above it": "место, поворот или размер объекта — не число: деление на ноль или размер 0 у родителя"
 }

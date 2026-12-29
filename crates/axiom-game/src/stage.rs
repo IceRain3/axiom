@@ -7,13 +7,13 @@ use crate::{
     animators, constraints, events::PointerInput, media, navigation, physics_runtime, players, ui,
     ui_widgets,
 };
-use axiom_animation::model::Value as ClipValue;
+use axiom_animation::model::{Property, Value as ClipValue};
 use axiom_animation::RuntimePose;
 use axiom_core::{Error, Result};
 use axiom_physics::parts::{self, ColliderPart};
 use axiom_physics::{Body3d, ColliderShape, BODY_COMPONENT};
 use axiom_runtime::World;
-use glam::{Mat4, Quat, Vec3};
+use glam::{Mat4, Quat, Vec3, Vec4};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, OnceLock};
 
@@ -487,6 +487,13 @@ pub(crate) struct Stage {
     pub authored_looks: BTreeMap<u32, Look>,
     /// What clips change of objects now, with what it was before.
     pub driven: BTreeMap<(u32, ClipValue), [f32; 4]>,
+    /// Objects clips move that are of no Animator's own: their parent then,
+    /// and the place, turn and size they had in it.
+    pub carried: BTreeMap<u32, (Option<usize>, [Vec4; 3])>,
+    /// Another number whenever an object has another parent or name.
+    pub family: u64,
+    /// The numbers of the family and the stock Animators last looked at.
+    pub family_seen: Option<(u64, u64)>,
     /// Objects clips change and that are not there: by the Animator, their
     /// paths.
     pub lost_values: BTreeSet<(u32, String)>,
@@ -1028,6 +1035,7 @@ impl Stage {
             self.objects[parent].children.push(index);
         }
         self.objects[index].parent = parent;
+        self.family += 1;
     }
 
     /// Give an object another parent, keeping its place in the world
@@ -1137,6 +1145,7 @@ impl Stage {
         self.driven.clear();
         self.switches.clear();
         self.lost_values.clear();
+        self.carried.clear();
         self.lines.clear();
         self.cursor = Cursor::default();
         self.time = 0.0;
@@ -1236,6 +1245,73 @@ impl Stage {
             let mut children = self.objects[at].children.iter().copied();
             children.find(|child| self.objects[*child].name == name && !self.destroyed(*child))
         })
+    }
+
+    /// Put objects that came under an Animator later where the clips have
+    /// them. What no clip has any more goes back, if it is still there.
+    pub fn follow_clip_moves(&mut self) -> Result<()> {
+        let family = (self.family, self.stock.version);
+        let moved = self.family_seen.replace(family) != Some(family);
+        let mut animators = std::mem::take(&mut self.animators);
+        animators.seek_joined(moved, |root, path| {
+            self.below(root, path).map(|at| self.objects[at].node)
+        });
+        let moves = animators.clip_moves();
+        self.animators = animators;
+        if moves.is_empty() && self.carried.is_empty() {
+            return Ok(());
+        }
+        let mut gone = std::mem::take(&mut self.carried);
+        for of_one in moves.chunk_by(|a, b| a.node == b.node) {
+            let index = self.index.get(&of_one[0].node).copied();
+            let Some(index) = index.filter(|&index| self.alive(index)) else {
+                continue;
+            };
+            let (scale, turn, place) = self.local_of(index).to_scale_rotation_translation();
+            let now = [place.extend(0.0), Vec4::from(turn), scale.extend(0.0)];
+            let parent = self.objects[index].parent;
+            let was = gone.remove(&of_one[0].node);
+            let was = was.filter(|(then, _)| *then == parent);
+            let was = was.map_or(now, |(_, was)| was);
+            let mut next = now;
+            for own in of_one {
+                let at = own.property as usize;
+                let mut from = was[at];
+                let to = Vec4::from_array(own.to);
+                if own.property == Property::Rotation && from.dot(to) < 0.0 {
+                    from = -from;
+                }
+                next[at] = from.lerp(to, own.share);
+            }
+            self.carried.insert(of_one[0].node, (parent, was));
+            self.put_local(index, next)?;
+        }
+        for (node, (parent, was)) in gone {
+            let index = self.index.get(&node).copied();
+            let index = index.filter(|&index| self.alive(index));
+            // What a script took away stays where the script has it.
+            if let Some(index) = index.filter(|&index| self.objects[index].parent == parent) {
+                self.put_local(index, was)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn put_local(&mut self, index: usize, [place, turn, scale]: [Vec4; 3]) -> Result<()> {
+        let turn = Quat::from_vec4(turn);
+        let turn = if turn.length_squared() > 1e-6 {
+            turn.normalize()
+        } else {
+            Quat::IDENTITY
+        };
+        let local = Mat4::from_scale_rotation_translation(scale.truncate(), turn, place.truncate());
+        if self.local_of(index).abs_diff_eq(local, 1e-6) {
+            return Ok(());
+        }
+        self.release();
+        let parent = self.objects[index].parent;
+        let world = parent.map_or(local, |parent| self.world_of(parent) * local);
+        self.set_world(index, world)
     }
 
     /// Give objects the colours, lamps and shapes the clips have for them.
@@ -1803,10 +1879,20 @@ impl Stage {
 }
 
 pub(crate) fn check_matrix(matrix: Mat4) -> Result<()> {
-    if !matrix.is_finite() || matrix.w_axis.truncate().abs().max_element() > MAX_COORDINATE {
+    if !matrix.is_finite() {
         return Err(Error(
-            "object transform must be finite and within the world".into(),
+            "the place, turn or size of an object is no number: a division by zero, or a size of 0 above it".into(),
         ));
+    }
+    let place = matrix.w_axis.truncate();
+    if place.abs().max_element() > MAX_COORDINATE {
+        return Err(Error(format!(
+            "an object is at most {} km from the middle of the world along an axis, not at {}, {}, {}: use ctx.shift_world in a large world",
+            MAX_COORDINATE / 1000.0,
+            place.x,
+            place.y,
+            place.z
+        )));
     }
     Ok(())
 }

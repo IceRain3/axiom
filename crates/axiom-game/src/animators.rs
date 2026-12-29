@@ -510,12 +510,13 @@ impl Track {
         if !restart && self.current == Some(index) && (self.clock.playing || self.ended) {
             return false;
         }
-        self.ended = false;
+        // One that has ended stays where it is while it is left.
+        let stands = std::mem::take(&mut self.ended) || self.clock.playing;
         self.fresh = true;
         let was = self.fade.take();
         if fade > 0.0 {
             // A change interrupted by another goes on from where it was.
-            let from = (was.is_none() && self.clock.playing)
+            let from = (was.is_none() && stands)
                 .then_some(self.current)
                 .flatten()
                 .map(|clip| (clip, self.clock));
@@ -719,6 +720,12 @@ struct Animator {
     reached: Pose,
     /// By clip: the node of each of its values.
     values: Vec<Vec<Option<usize>>>,
+    /// By clip: its channels that move no node, and which of `joined` they
+    /// would.
+    loose: Vec<Vec<(usize, usize)>>,
+    /// The paths of these, and the objects that are there now.
+    joined: Vec<(String, Option<u32>)>,
+    unsought: bool,
 }
 
 impl Animator {
@@ -833,38 +840,63 @@ impl Animator {
         0
     }
 
-    /// What clips say of objects besides their places: the value of each,
-    /// and how much of it counts, 0 to 1.
-    fn values(&self) -> BTreeMap<(Holder, ClipValue), ([f32; 4], f32)> {
-        type Values = BTreeMap<(Holder, ClipValue), ([f32; 4], f32)>;
-        let mut all = Values::new();
-        if self.values.iter().all(Vec::is_empty) {
-            return all;
+    /// The channels of clips that move what the Animator did not know when it
+    /// began, and where that is now, if it is there.
+    fn bind_loose(&mut self) {
+        self.loose.clear();
+        let mut paths = Vec::new();
+        for clip in &self.clips {
+            let mut own = Vec::new();
+            // A clip of other bones has its own way of finding these.
+            let channels = clip.clip().channels.iter().enumerate();
+            for (channel, one) in channels.filter(|_| !clip.retargeted()) {
+                if one.path.is_empty() || self.rig.find_loose(&one.path).is_some() {
+                    continue;
+                }
+                let known = paths.iter().position(|path| *path == one.path);
+                let at = known.unwrap_or_else(|| {
+                    paths.push(one.path.clone());
+                    paths.len() - 1
+                });
+                own.push((channel, at));
+            }
+            self.loose.push(own);
         }
-        // Several clips at once, by their shares.
+        self.joined = paths.into_iter().map(|path| (path, None)).collect();
+        self.unsought = true;
+    }
+
+    /// Several clips at once, by their shares: what `sample` tells of a clip
+    /// at a time, for the objects of a mask.
+    #[allow(clippy::type_complexity)]
+    fn gather<K: Ord>(
+        &self,
+        turns: impl Fn(&K) -> bool,
+        counts: impl Fn(&Layer) -> bool,
+        sample: impl Fn(usize, f32, Option<&[bool]>, &mut dyn FnMut(K, [f32; 4])),
+    ) -> BTreeMap<K, ([f32; 4], f32)> {
+        type Values<K> = BTreeMap<K, ([f32; 4], f32)>;
+        // The same turn has two quaternions.
+        let alike = |key: &K, with: &[f32; 4], mut value: [f32; 4]| {
+            let along: f32 = with.iter().zip(&value).map(|(a, b)| a * b).sum();
+            if turns(key) && along < 0.0 {
+                value.iter_mut().for_each(|part| *part = -*part);
+            }
+            value
+        };
         let mixed = |parts: &[(usize, f32, f32)], mask: Option<&[bool]>| {
             let mut found = Values::new();
             for &(clip, time, share) in parts.iter().filter(|(.., share)| *share > 0.0) {
-                let channels = self.clips[clip].clip().values.iter();
-                for (channel, node) in channels.zip(&self.values[clip]) {
-                    // One that joined later is of the part of the body the
-                    // known object above it is of.
-                    let near = || node.unwrap_or_else(|| self.above(&channel.path));
-                    if mask.is_some_and(|mask| !mask[near()]) {
-                        continue;
-                    }
-                    let holder = match node {
-                        Some(node) => Holder::Node(*node),
-                        None => Holder::Path(channel.path.clone()),
+                sample(clip, time, mask, &mut |key, value| {
+                    let value = match found.get(&key) {
+                        Some((sum, _)) => alike(&key, sum, value),
+                        None => value,
                     };
-                    let key = (holder, channel.property.clone());
-                    let (sum, whole) = found.entry(key).or_default();
-                    let value = channel.at(time);
-                    sum.iter_mut()
-                        .zip(value)
-                        .for_each(|(sum, v)| *sum += v * share);
+                    let (sum, whole) = found.entry(key).or_insert(([0.0; 4], 0.0));
+                    let pairs = sum.iter_mut().zip(value);
+                    pairs.for_each(|(sum, value)| *sum += value * share);
                     *whole += share;
-                }
+                });
             }
             found.retain(|_, (_, whole)| *whole > 0.0);
             for (sum, whole) in found.values_mut() {
@@ -872,9 +904,14 @@ impl Animator {
             }
             found
         };
-        let over = |all: &mut Values, found: Values, amount: f32| {
+        let mut all = Values::new();
+        let over = |all: &mut Values<K>, found: Values<K>, amount: f32| {
             for (key, (value, share)) in found {
                 let share = share * amount;
+                let value = match all.get(&key) {
+                    Some((below, _)) => alike(&key, below, value),
+                    None => value,
+                };
                 let below = all.entry(key).or_insert((value, 0.0));
                 let whole = share + below.1 * (1.0 - share);
                 if whole > 0.0 {
@@ -893,11 +930,64 @@ impl Animator {
             }
             None => over(&mut all, mixed(&self.base.parts(), None), 1.0),
         }
-        for layer in self.layers.iter().filter(|layer| layer.shown()) {
+        let layers = self.layers.iter().filter(|layer| layer.shown());
+        for layer in layers.filter(|layer| counts(layer)) {
             let found = mixed(&layer.track.parts(), Some(&layer.mask));
             over(&mut all, found, layer.share * layer.settings.weight);
         }
         all
+    }
+
+    /// What clips say of objects besides their places: the value of each,
+    /// and how much of it counts, 0 to 1.
+    fn values(&self) -> BTreeMap<(Holder, ClipValue), ([f32; 4], f32)> {
+        if self.values.iter().all(Vec::is_empty) {
+            return BTreeMap::new();
+        }
+        self.gather(
+            |_| false,
+            |_| true,
+            |clip, time, mask, tell| {
+                let channels = self.clips[clip].clip().values.iter();
+                for (channel, node) in channels.zip(&self.values[clip]) {
+                    // One that joined later is of the part of the body the
+                    // known object above it is of.
+                    let near = || node.unwrap_or_else(|| self.above(&channel.path));
+                    if mask.is_some_and(|mask| !mask[near()]) {
+                        continue;
+                    }
+                    let holder = match node {
+                        Some(node) => Holder::Node(*node),
+                        None => Holder::Path(channel.path.clone()),
+                    };
+                    tell((holder, channel.property.clone()), channel.at(time));
+                }
+            },
+        )
+    }
+
+    /// Where clips have the objects that joined later: by them, the property
+    /// and how much of it counts.
+    fn moves(&self) -> BTreeMap<(usize, Property), ([f32; 4], f32)> {
+        if self.joined.iter().all(|(_, there)| there.is_none()) {
+            return BTreeMap::new();
+        }
+        self.gather(
+            |(_, property)| *property == Property::Rotation,
+            // What is added to a pose has no pose of these to be added to.
+            |layer| !layer.settings.additive,
+            |clip, time, mask, tell| {
+                for &(channel, at) in &self.loose[clip] {
+                    let (path, there) = &self.joined[at];
+                    if there.is_none() || mask.is_some_and(|mask| !mask[self.above(path)]) {
+                        continue;
+                    }
+                    let channel = &self.clips[clip].clip().channels[channel];
+                    let value = axiom_animation::model::sample(channel, time);
+                    tell((at, channel.property), value);
+                }
+            },
+        )
     }
 
     /// Look where the goals are now, by the places of the objects.
@@ -1252,6 +1342,19 @@ enum Holder {
     Path(String),
 }
 
+/// Where a clip has an object that came under the Animator later.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClipMove {
+    pub node: u32,
+    /// How far under the Animator.
+    pub depth: usize,
+    pub property: Property,
+    /// In its parent.
+    pub to: [f32; 4],
+    /// How much of it counts, 0 to 1.
+    pub share: f32,
+}
+
 /// What clips say of an object besides its place.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ClipChange {
@@ -1422,11 +1525,15 @@ impl SceneAnimators {
                 body: None,
                 reached,
                 values: Vec::new(),
+                loose: Vec::new(),
+                joined: Vec::new(),
+                unsought: true,
             };
             let clips = animator.clips.iter();
             animator.values = clips
                 .map(|clip| Animator::bind_values(&animator.rig, clip))
                 .collect();
+            animator.bind_loose();
             animator.ways = settings
                 .root_motion
                 .then(|| Ways::new(&animator.rig, &animator.clips));
@@ -1575,6 +1682,41 @@ impl SceneAnimators {
                     share,
                 }
             }));
+        }
+        all
+    }
+
+    /// Look for objects that joined later where the clips have some; `moved`:
+    /// objects came, went or have other parents and names since.
+    pub fn seek_joined(&mut self, moved: bool, find: impl Fn(u32, &str) -> Option<u32>) {
+        for animator in &mut self.animators {
+            if !moved && !std::mem::take(&mut animator.unsought) {
+                continue;
+            }
+            animator.unsought = false;
+            for (path, there) in &mut animator.joined {
+                *there = find(animator.root, path);
+            }
+        }
+    }
+
+    /// Where clips have the objects that joined later: parents before their
+    /// children.
+    pub fn clip_moves(&self) -> Vec<ClipMove> {
+        let mut all = Vec::new();
+        for animator in &self.animators {
+            let from = all.len();
+            let moves = animator.moves().into_iter();
+            all.extend(moves.filter_map(|((at, property), (to, share))| {
+                Some(ClipMove {
+                    node: animator.joined[at].1?,
+                    depth: animator.joined[at].0.split('/').count(),
+                    property,
+                    to,
+                    share,
+                })
+            }));
+            all[from..].sort_by_key(|own| (own.depth, own.node));
         }
         all
     }
@@ -1915,6 +2057,7 @@ impl SceneAnimators {
             animator.values = clips
                 .map(|clip| Animator::bind_values(&animator.rig, clip))
                 .collect();
+            animator.bind_loose();
             if let Some(ways) = &mut animator.ways {
                 *ways = Ways::new(&animator.rig, &animator.clips);
             }
@@ -1955,6 +2098,7 @@ impl SceneAnimators {
         let values = Animator::bind_values(&animator.rig, &clip);
         animator.values.push(values);
         animator.clips.push(clip.clone());
+        animator.bind_loose();
         animator.settings.clips.push(path.to_owned());
         if let Some(mut machine) = animator.machine.take() {
             machine.bind(|name| animator.find(name));

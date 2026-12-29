@@ -657,6 +657,7 @@ impl Stage {
         }
         self.release();
         self.census.join(std::mem::take(&mut other.census));
+        self.family += 1;
         let by = self.world.next_place();
         let parked = other.world.unpark_all()?;
         axiom_physics::renumber(&mut other.world, |entity| entity + by);

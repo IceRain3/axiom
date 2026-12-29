@@ -175,7 +175,7 @@ fn wrong_ids_and_types_stop_with_the_place_in_the_script() {
     assert!(fails("fn update(ctx) { ctx.x = \"a\"; }").contains("finite number"));
     assert!(fails("fn update(ctx) { ctx.time = 1.0; }").contains("only be read"));
     assert!(fails("fn update(ctx) { ctx.vx = 1.0; }").contains("Rigidbody"));
-    assert!(fails("fn update(ctx) { ctx.y = 1.0e9; }").contains("world limit"));
+    assert!(fails("fn update(ctx) { ctx.y = 1.0e9; }").contains("at most 100 km"));
     // The library loses the line: the loops it may be are named.
     let endless = fails(
         "fn hunt() {\n let x = 0; // while it lasts\n loop { x += 1; }\n}\nfn rest() { for a in 0..2 {} }\nfn update(ctx) { hunt(); }",
@@ -2640,6 +2640,56 @@ fn scripts_give_numbers_to_all_shaders() {
 }
 
 /// Under a low door on bent knees, and up again only where there is room.
+/// Ramps of a box, 4 m/s for 200 ticks, with the settings a character begins
+/// with and without steps: up to 45 degrees they are climbed, however it is
+/// moved.
+#[test]
+fn a_character_climbs_no_slope_over_its_limit() {
+    let climb = |degrees: f32, step_offset: f32, how: &str| -> f32 {
+        let turn = Quat::from_rotation_z(degrees.to_radians());
+        let middle = Vec3::X * 1.5 - turn * Vec3::new(-10.0, 0.5, 0.0);
+        let source = format!(
+            "fn start(ctx) {{ let ramp = ctx.find(\"Ramp\"); ramp.rotation = vec3(0, 0, {degrees:?}); ctx.state.high = 0.0; }}
+            fn update(ctx) {{ {how} ctx.state.high = max(ctx.state.high, ctx.y - 0.98); }}"
+        );
+        let places = [
+            (1, "Hero", None, [0.0, 0.98, 0.0]),
+            (2, "Floor", None, [0.0, -0.5, 0.0]),
+            (3, "Ramp", None, middle.to_array()),
+        ];
+        let mut floor = body(2, false);
+        floor.half_extents = [50.0, 0.5, 50.0];
+        let mut ramp = body(3, false);
+        ramp.half_extents = [10.0, 0.5, 5.0];
+        let controller = physics::CharacterControllerSettings {
+            step_offset,
+            height: 1.8,
+            ..Default::default()
+        };
+        let mut components = physics::PhysicsComponents::default();
+        components.character_controllers.insert(1, controller);
+        let scripts = [script(1, "Hero", &source)];
+        let mut game = game_with(&scene(&places), vec![floor, ramp], &scripts, |setup| {
+            setup.set_physics(&components, &BTreeMap::new(), vec![])
+        });
+        steps(&mut game, 200);
+        state(&game, 1, "high").as_float().unwrap()
+    };
+    for how in [
+        "ctx.move = vec3(4.0 / 60.0, 0, 0);",
+        "ctx.simple_move = vec3(4, 0, 0);",
+    ] {
+        for step in [0.0, 0.3] {
+            let high = climb(40.0, step, how);
+            assert!(high > 3.0, "40 degrees, step {step}, {how}: {high}");
+            for degrees in [47.0, 55.0, 60.0, 70.0, 80.0] {
+                let high = climb(degrees, step, how);
+                assert!(high < 0.1, "{degrees} degrees, step {step}, {how}: {high}");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_character_crouches_and_stands_up_where_it_can() {
     let source = r##"fn update(ctx) {

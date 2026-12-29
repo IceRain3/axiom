@@ -2155,6 +2155,7 @@ impl Game {
                         .is_some_and(|&at| world.contains(objects[at].entity))
                 });
                 stage.refresh_animated();
+                stage.follow_clip_moves()?;
                 stage.follow_clip_values();
                 if self.behaviors.is_none() {
                     for (node, active) in std::mem::take(&mut self.stage.switches) {

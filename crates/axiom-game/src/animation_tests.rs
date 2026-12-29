@@ -1126,3 +1126,134 @@ fn update(ctx) {
     let told = |what: &str| logs.iter().filter(|log| log.text.contains(what)).count();
     assert_eq!(told("a clip of Hero changes Bone/Nobody"), 1, "{logs:?}");
 }
+
+/// Objects scripts make under an Animator are moved by its clips, with what
+/// is under them, go over smoothly and back again. What a script takes away
+/// stays where it is.
+#[test]
+fn a_clip_moves_objects_that_came_later() {
+    use axiom_animation::model::{Channel, Interpolation, Property};
+    let channel = |path: &str, property, values: &[[f32; 4]]| Channel {
+        path: path.into(),
+        property,
+        interpolation: Interpolation::Linear,
+        times: (0..values.len()).map(|at| at as f32).collect(),
+        values: values.to_vec(),
+    };
+    let half_turn = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+    let mut lift = clip("Lift", 1.0, 0.0);
+    lift.looping = Some(false);
+    lift.channels = vec![
+        channel(
+            "Bone/Door",
+            Property::Translation,
+            &[[0.0; 4], [0.0, 2.0, 0.0, 0.0]],
+        ),
+        channel(
+            "Bone/Door",
+            Property::Rotation,
+            // The other quaternion of the same turn at the end.
+            &[Quat::IDENTITY.to_array(), (-half_turn).to_array()],
+        ),
+        channel(
+            "Bone/Door/Knob",
+            Property::Translation,
+            &[[1.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0]],
+        ),
+        channel("Bone/Nobody", Property::Scale, &[[2.0; 4]]),
+    ];
+    let mut idle = clip("Idle", 1.0, 0.0);
+    idle.channels.clear();
+    let code = r#"
+fn start(ctx) {
+    let door = ctx.find("Door");
+    door.parent = ctx.child("Bone");
+    let knob = ctx.find("Knob");
+    ctx.state.door = door; ctx.state.knob = knob;
+    ctx.play_animation("Lift");
+}
+fn update(ctx) {
+    let door = ctx.state.door;
+    if ctx.frame == 200 { ctx.play_animation("Idle", 0.5); }
+    if ctx.frame == 260 { ctx.play_animation("Lift"); }
+    if ctx.frame == 340 { door.parent = (); door.position = vec3(9, 9, 9); }
+    ctx.state.at = [door.local_position.x, door.local_position.y, door.local_position.z,
+        ctx.state.knob.position.x, ctx.state.knob.position.y, ctx.state.knob.position.z];
+}"#;
+    let clips = [idle, lift];
+    let files: Vec<String> = (0..clips.len()).map(|at| format!("{at}.aanim")).collect();
+    let settings = AnimatorSettings {
+        clips: files.clone(),
+        ..Default::default()
+    };
+    let loaded = files.into_iter().zip(clips.into_iter().map(Arc::new));
+    let loaded: BTreeMap<_, _> = loaded.collect();
+    let scene = scene(&[
+        (1, "Hero", None, [0.0; 3]),
+        (2, "Bone", Some(1), [0.0; 3]),
+        (3, "Door", None, [5.0; 3]),
+        (4, "Knob", Some(3), [0.0; 3]),
+    ]);
+    let mut game = Game::with_setup(&scene, &Rules::physics_only(Vec::new()), |setup| {
+        setup.set_animators(&BTreeMap::from([(1, settings.clone())]), &loaded)?;
+        setup.set_behaviors(&[script(1, "Hero", code)])
+    })
+    .unwrap();
+    let mut at = |ticks: usize| -> Vec<f32> {
+        steps(&mut game, ticks);
+        let told = crate::script_tests::state(&game, 1, "at");
+        told.into_typed_array::<rhai::FLOAT>().unwrap()
+    };
+    let near = |got: &[f32], want: [f32; 6]| {
+        let mut pairs = got.iter().zip(want);
+        assert!(pairs.all(|(a, b)| (a - b).abs() < 0.06), "{got:?} {want:?}");
+    };
+    let half = at(31);
+    assert!(
+        (half[1] - 1.0).abs() < 0.1 && half[0].abs() < 1e-3,
+        "{half:?}"
+    );
+    let (sin, cos) = 45f32.to_radians().sin_cos();
+    assert!(
+        (half[3] - cos).abs() < 0.06 && (half[5] + sin).abs() < 0.06,
+        "{half:?}"
+    );
+    near(&at(60), [0.0, 2.0, 0.0, 0.0, 2.0, -1.0]);
+    // Over to a clip that knows nothing of it: back where it was made.
+    let between = at(125);
+    assert!(between[0] > 1.0 && between[0] < 4.0, "{between:?}");
+    near(&at(40)[..3], [5.0; 6]);
+    near(&at(75)[..3], [0.0, 2.0, 0.0, 0.0, 0.0, 0.0]);
+    // Taken from under the Animator while the clip plays.
+    near(&at(40)[..3], [9.0; 6]);
+    assert_eq!(game.drain_script_logs(), Vec::new());
+}
+
+#[test]
+fn a_place_beyond_the_world_is_told_with_the_limit() {
+    let code = |place: &str| format!("fn update(ctx) {{ ctx.position = {place}; }}");
+    for (place, parts) in [
+        ("vec3(0, 0, 99000)", None),
+        ("vec3(0, 0, 150000)", Some(["at most 100 km", "150000"])),
+        (
+            "vec3(-120000.5, 0, 0)",
+            Some(["ctx.shift_world", "-120000.5"]),
+        ),
+    ] {
+        let scene = scene(&[(1, "Far", None, [0.0; 3])]);
+        let mut game = Game::with_setup(&scene, &Rules::physics_only(Vec::new()), |setup| {
+            setup.set_behaviors(&[script(1, "Far", &code(place))])
+        })
+        .unwrap();
+        game.set_script_errors_stop(false);
+        steps(&mut game, 1);
+        let logs = game.drain_script_logs();
+        match parts {
+            None => assert!(logs.is_empty(), "{logs:?}"),
+            Some(parts) => assert!(
+                parts.iter().all(|part| logs[0].text.contains(part)),
+                "{logs:?}"
+            ),
+        }
+    }
+}

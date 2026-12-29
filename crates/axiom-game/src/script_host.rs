@@ -532,9 +532,7 @@ impl Host {
     pub fn set_position(&mut self, index: usize, to: Vec3) -> Outcome<()> {
         let mut world = self.stage.world_of(index);
         world.w_axis = to.extend(1.0);
-        if !to.is_finite() || to.abs().max_element() > crate::stage::MAX_COORDINATE {
-            return fail("position exceeds the world limit");
-        }
+        told(crate::stage::check_matrix(world))?;
         told(self.stage.set_world(index, world))
     }
 
@@ -971,6 +969,7 @@ impl Host {
                 let object = &mut self.stage.objects[index];
                 if key == "name" {
                     object.name = text;
+                    self.stage.family += 1;
                 } else {
                     object.tag = text;
                 }

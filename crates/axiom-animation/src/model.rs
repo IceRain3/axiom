@@ -35,7 +35,7 @@ const MAX_FILE: u64 = 32 * 1024 * 1024;
 
 pub use crate::Interpolation;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Property {
     Translation,
@@ -350,7 +350,8 @@ impl ModelClip {
 }
 
 /// The value of a channel at `time` (clamped to its keys).
-pub(crate) fn sample(channel: &Channel, time: f32) -> [f32; 4] {
+/// What a channel has at a time.
+pub fn sample(channel: &Channel, time: f32) -> [f32; 4] {
     let times = &channel.times;
     let last = times.len() - 1;
     if time <= times[0] {

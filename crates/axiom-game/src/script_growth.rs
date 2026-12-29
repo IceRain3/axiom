@@ -235,6 +235,7 @@ impl Host {
         };
         let index = self.at(id)?;
         name.clone_into(&mut self.stage.objects[index].name);
+        self.stage.family += 1;
         Ok(id)
     }
 

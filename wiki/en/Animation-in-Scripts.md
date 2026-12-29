@@ -149,7 +149,7 @@ Besides bones a clip can change of any object under the Animator, and of its own
 
 Between two clips and in layers values mix as poses do. Being on does not mix: the clip that counts for more than half decides. When no playing clip changes a value any more, it is again what it was before the clip. Scripts of an object a clip switches get `on_disable` and `on_enable` as always.
 
-Objects a script put under the Animator while the game runs are found by their names and changed the same way. It moves only those that were under the Animator from the start. When there is nobody at a path of the clip, the Console says so once.
+Objects a script put under the Animator while the game runs are found by their names, moved and changed the same way: a door from `create_object`, a prefab, a weapon that was picked up. When no clip moves them any more, they go back where they were. One that a script takes from under the Animator stays where the script puts it. Only additive layers and clips carried over from another skeleton do not act on them. For colour, light or being on, when there is nobody at a path of the clip, the Console says so once.
 
 ## Another model on the same skeleton
 
