@@ -581,9 +581,11 @@ dependencies = [
  "axiom-runtime",
  "axiom-scene",
  "glam",
+ "pollster",
  "serde",
  "serde_json",
  "wat",
+ "wgpu",
 ]
 
 [[package]]

@@ -4,7 +4,8 @@
 //! of prefabs, cost nothing here.
 use crate::ui::{RectTransformSettings, UiComponents, UiLayout, UiNode};
 use crate::ui_widgets::WidgetRuntime;
-use std::collections::{BTreeMap, BTreeSet};
+use axiom_runtime::IdMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -19,7 +20,51 @@ fn fresh() -> u64 {
 pub(crate) struct Tracked {
     components: UiComponents,
     version: u64,
+    /// Another number only when objects may have other places now.
+    layout: u64,
+    /// Objects that were changed one by one.
+    touched: Log,
+    /// The same of those that have another place.
+    placed: Log,
+    /// Another number when anything may be another.
+    whole: u64,
 }
+
+/// The last changes of single objects with the number after each, and the
+/// number from which on all are known.
+#[derive(Debug, Default)]
+pub(crate) struct Log {
+    known: u64,
+    nodes: VecDeque<(u64, u32)>,
+}
+
+impl Log {
+    /// Nothing is known of what was before this number.
+    fn begin(&mut self, number: u64) {
+        self.known = number;
+        self.nodes.clear();
+    }
+
+    fn add(&mut self, number: u64, node: u32) {
+        if self.nodes.len() >= TOUCHED {
+            if let Some((number, _)) = self.nodes.pop_front() {
+                self.known = number;
+            }
+        }
+        self.nodes.push_back((number, node));
+    }
+
+    fn since(&self, number: u64) -> Option<BTreeSet<u32>> {
+        (number >= self.known).then(|| {
+            let later = self.nodes.iter().rev();
+            let later = later.take_while(|(own, _)| *own > number);
+            later.map(|(_, node)| *node).collect()
+        })
+    }
+}
+
+/// Most changes that are remembered one by one.
+const TOUCHED: usize = 4096;
 
 impl Default for Tracked {
     fn default() -> Self {
@@ -29,10 +74,40 @@ impl Default for Tracked {
 
 impl From<UiComponents> for Tracked {
     fn from(components: UiComponents) -> Self {
-        Self {
+        let mut tracked = Self {
             components,
-            version: fresh(),
-        }
+            version: 0,
+            layout: 0,
+            touched: Log::default(),
+            placed: Log::default(),
+            whole: 0,
+        };
+        // Nobody knows what is in it.
+        let _ = tracked.deref_mut();
+        tracked
+    }
+}
+
+impl Tracked {
+    /// For changes of how an element looks and what it shows, which move
+    /// nothing. Texts and pictures that places depend on are watched by
+    /// themselves.
+    pub fn look_mut(&mut self, node: u32) -> &mut UiComponents {
+        self.version = fresh();
+        self.touched.add(self.version, node);
+        &mut self.components
+    }
+
+    /// For changes of one element that may move others.
+    pub fn place_mut(&mut self, node: u32) -> &mut UiComponents {
+        self.layout = fresh();
+        self.placed.add(self.layout, node);
+        self.look_mut(node)
+    }
+
+    /// The elements that were changed after a version; None: nobody knows.
+    pub fn touched(&self, since: u64) -> Option<BTreeSet<u32>> {
+        self.touched.since(since)
     }
 }
 
@@ -46,7 +121,10 @@ impl Deref for Tracked {
 
 impl DerefMut for Tracked {
     fn deref_mut(&mut self) -> &mut UiComponents {
-        self.version = fresh();
+        (self.version, self.layout) = (fresh(), fresh());
+        self.whole = self.version;
+        self.touched.begin(self.version);
+        self.placed.begin(self.layout);
         &mut self.components
     }
 }
@@ -82,8 +160,15 @@ impl LiveControls {
 /// The interface as it was laid out last.
 #[derive(Default)]
 pub(crate) struct UiState {
-    /// The version of the components.
+    /// The version of the components that may all be others.
     version: u64,
+    /// The version of the components' places.
+    placed: u64,
+    children: IdMap<Vec<u32>>,
+    /// What moved at each layout.
+    moved: Log,
+    /// What told that the objects are the same.
+    family: [u64; 2],
     nodes: Vec<UiNode>,
     pub controls: LiveControls,
     /// Rectangles the controls place, and objects they hide.
@@ -109,10 +194,16 @@ impl UiState {
         [components.version, self.layout]
     }
 
-    /// Take over the objects of this tick.
-    pub fn see(&mut self, components: &Tracked, nodes: Vec<UiNode>) {
-        if self.version != components.version || self.nodes != nodes {
-            self.version = components.version;
+    /// Whether the objects have to be looked up again.
+    pub fn outdated(&self, components: &Tracked, family: [u64; 2]) -> bool {
+        self.version != components.whole || self.family != family
+    }
+
+    /// Take over the objects there are now.
+    pub fn see(&mut self, components: &Tracked, family: [u64; 2], nodes: Vec<UiNode>) {
+        self.family = family;
+        if self.version != components.whole || self.nodes != nodes {
+            self.version = components.whole;
             self.take(components, nodes);
         }
     }
@@ -125,33 +216,104 @@ impl UiState {
         self.layout = 0;
     }
 
-    /// Another layout when something it depends on changed.
+    /// The objects that may have other places than at this layout.
+    pub fn moved(&self, since: u64) -> Option<BTreeSet<u32>> {
+        self.moved.since(since)
+    }
+
+    /// Change the layout when something it depends on changed. True: it is
+    /// another one.
     pub fn lay_out(
+        &mut self,
+        components: &Tracked,
+        widgets: &WidgetRuntime,
+        screen: [f32; 2],
+        layout: &mut UiLayout,
+    ) -> bool {
+        let places = widgets.places(components, &self.controls);
+        let hidden = widgets.hidden_of(components, &self.controls.toggles);
+        let same = self.layout != 0 && self.screen == screen && self.hidden == hidden;
+        let same = same && !self.contents_changed(components, widgets);
+        if same && self.places == places && self.placed == components.layout {
+            return false;
+        }
+        // Single objects that moved, if there are not too many.
+        let moved = components.placed.since(self.placed).filter(|_| same);
+        let moved = moved.map(|mut moved| {
+            let (old, new) = (&self.places, &places);
+            for (one, other) in [(old, new), (new, old)] {
+                let changed = one
+                    .iter()
+                    .filter(|(node, own)| other.get(node) != Some(own));
+                moved.extend(changed.map(|(node, _)| *node));
+            }
+            moved
+        });
+        (self.places, self.hidden, self.screen) = (places, hidden, screen);
+        self.placed = components.layout;
+        let again = moved.filter(|moved| moved.len() * 4 < self.nodes.len().max(64));
+        let again = again.and_then(|moved| self.again(components, widgets, layout, moved));
+        let number = fresh();
+        match again {
+            Some(moved) => moved
+                .into_iter()
+                .for_each(|node| self.moved.add(number, node)),
+            None => {
+                let nodes: Vec<UiNode> = self
+                    .nodes
+                    .iter()
+                    .map(|node| UiNode {
+                        alive: node.alive && !self.hidden.contains(&node.node),
+                        ..*node
+                    })
+                    .collect();
+                self.children = crate::ui::children_of(&nodes);
+                *layout = self.with_sizes(components, widgets, true, |places, sizes| {
+                    crate::ui::layout_placed(components, &nodes, screen, places, sizes)
+                });
+                self.moved.begin(number);
+            }
+        }
+        self.layout = number;
+        self.count += 1;
+        true
+    }
+
+    /// Lay out what is in the objects that moved. None: others move as well.
+    /// Returns all objects that were laid out.
+    fn again(
         &mut self,
         components: &UiComponents,
         widgets: &WidgetRuntime,
-        screen: [f32; 2],
-    ) -> Option<UiLayout> {
-        let places = widgets.places(components, &self.controls);
-        let hidden = widgets.hidden_of(components, &self.controls.toggles);
-        let same = self.layout != 0 && self.screen == screen;
-        let same = same && self.places == places && self.hidden == hidden;
-        if same && !self.contents_changed(components, widgets) {
-            return None;
-        }
-        let nodes: Vec<UiNode> = self
-            .nodes
-            .iter()
-            .map(|node| UiNode {
-                alive: node.alive && !hidden.contains(&node.node),
-                ..*node
-            })
-            .collect();
-        let layout = self.place(components, widgets, &nodes, screen, &places);
-        (self.places, self.hidden, self.screen) = (places, hidden, screen);
-        self.layout = fresh();
-        self.count += 1;
-        Some(layout)
+        layout: &mut UiLayout,
+        moved: BTreeSet<u32>,
+    ) -> Option<Vec<u32>> {
+        let children = std::mem::take(&mut self.children);
+        let screen = self.screen;
+        let rects = self.with_sizes(components, widgets, false, |places, sizes| {
+            let tree = crate::ui::Tree {
+                components,
+                children: &children,
+                places,
+                sizes,
+                screen,
+            };
+            // Each by itself: one that is in another comes after it.
+            let mut nodes: Vec<(u32, u32)> = (moved.into_iter())
+                .filter_map(|node| Some((layout.rects.get(&node)?.depth, node)))
+                .collect();
+            nodes.sort_unstable();
+            let mut out = Vec::new();
+            for (_, node) in nodes {
+                for rect in tree.again(layout, node)? {
+                    out.push(rect.node);
+                    layout.rects.insert(rect.node, rect);
+                }
+            }
+            Some(out)
+        });
+        self.children = children;
+        rects
     }
 }
 
@@ -168,37 +330,34 @@ impl UiState {
         book.stamp() != self.fonts && measured.any() || measured.changed(components, widgets)
     }
 
-    fn place(
+    /// Work with the sizes of texts and pictures; `anew`: all of those that
+    /// matter are asked for.
+    fn with_sizes<T>(
         &mut self,
         components: &UiComponents,
         widgets: &WidgetRuntime,
-        nodes: &[UiNode],
-        screen: [f32; 2],
-        places: &BTreeMap<u32, RectTransformSettings>,
-    ) -> UiLayout {
+        anew: bool,
+        work: impl FnOnce(&BTreeMap<u32, RectTransformSettings>, &dyn crate::ui::Sizes) -> T,
+    ) -> T {
         let Some(book) = &self.book else {
-            return crate::ui::layout_placed(
-                components,
-                nodes,
-                screen,
-                places,
-                &crate::ui::NoSizes,
-            );
+            return work(&self.places, &crate::ui::NoSizes);
         };
         let mut measured = std::mem::take(&mut self.measured);
-        measured.begin();
+        if anew {
+            measured.begin();
+        }
         let measured = std::cell::RefCell::new(measured);
         let contents = crate::ui_text::Contents {
             book,
             components,
-            widgets,
+            said: widgets.said(components),
             measured: &measured,
             wait: self.count == 0,
         };
-        let layout = crate::ui::layout_placed(components, nodes, screen, places, &contents);
+        let done = work(&self.places, &contents);
         self.fonts = book.stamp();
         self.measured = measured.into_inner();
-        layout
+        done
     }
 }
 
@@ -208,15 +367,14 @@ impl UiState {
         false
     }
 
-    fn place(
+    fn with_sizes<T>(
         &mut self,
-        components: &UiComponents,
+        _: &UiComponents,
         _: &WidgetRuntime,
-        nodes: &[UiNode],
-        screen: [f32; 2],
-        places: &BTreeMap<u32, RectTransformSettings>,
-    ) -> UiLayout {
-        crate::ui::layout_placed(components, nodes, screen, places, &crate::ui::NoSizes)
+        _: bool,
+        work: impl FnOnce(&BTreeMap<u32, RectTransformSettings>, &dyn crate::ui::Sizes) -> T,
+    ) -> T {
+        work(&self.places, &crate::ui::NoSizes)
     }
 }
 
@@ -278,17 +436,22 @@ mod tests {
         }
     }
 
+    fn state_stamp(components: &Tracked) -> u64 {
+        components.version
+    }
+
     #[test]
     fn nothing_is_laid_out_twice() {
         let (components, nodes) = window(1);
         let mut widgets = WidgetRuntime::new(&components);
         let mut components = Tracked::from(components);
         let mut state = UiState::default();
+        let mut layout = UiLayout::default();
         let screen = [800.0, 600.0];
         let mut lay_out =
             |components: &Tracked, widgets: &WidgetRuntime, nodes: &[UiNode], screen| {
-                state.see(components, nodes.to_vec());
-                let anew = state.lay_out(components, widgets, screen).is_some();
+                state.see(components, [0; 2], nodes.to_vec());
+                let anew = state.lay_out(components, widgets, screen, &mut layout);
                 (anew, state.stamp(components))
             };
         let (anew, stamp) = lay_out(&components, &widgets, &nodes, screen);
@@ -304,7 +467,18 @@ mod tests {
         widgets.set_value(&components, 9, &Flag(true));
         assert!(lay_out(&components, &widgets, &nodes, screen).0);
         assert!(lay_out(&components, &widgets, &nodes, [640.0, 480.0]).0);
+        // Another colour is another picture at the same places.
+        let before = state_stamp(&components);
+        components.look_mut(9).toggles.clear();
+        assert_eq!(components.touched(before), Some([9].into()));
+        assert_eq!(
+            components.touched(state_stamp(&components)),
+            Some([].into())
+        );
+        assert_ne!(state_stamp(&components), before);
+        assert!(!lay_out(&components, &widgets, &nodes, [640.0, 480.0]).0);
         components.rect_transforms.remove(&2);
+        assert_eq!(components.touched(before), None);
         assert!(lay_out(&components, &widgets, &nodes, [640.0, 480.0]).0);
         assert!(lay_out(&components, &widgets, &nodes[..11], [640.0, 480.0]).0);
         assert!(!lay_out(&components, &widgets, &nodes[..11], [640.0, 480.0]).0);
@@ -312,6 +486,80 @@ mod tests {
             lay_out(&components, &widgets, &nodes[..11], [640.0, 480.0]).1,
             stamp
         );
+    }
+
+    /// Moving a few objects gives what laying out everything gives.
+    #[test]
+    fn single_objects_move_as_with_the_whole() {
+        let (mut components, mut nodes) = window(1);
+        let (row, more) = window(100);
+        for id in 100..112 {
+            components.copy_object(&row, id, id);
+        }
+        // The second one is in the first, in a row, and turned.
+        components.canvases.remove(&100);
+        components.horizontal_groups.insert(103, Default::default());
+        nodes.extend(more);
+        nodes[12].parent = Some(6);
+        nodes[14].parent = Some(103);
+        for _ in 0..80 {
+            let node = nodes.len() as u32 + 200;
+            nodes.push(UiNode {
+                node,
+                parent: Some(1),
+                alive: true,
+            });
+        }
+        let mut widgets = WidgetRuntime::new(&components);
+        let mut components = Tracked::from(components);
+        let (mut state, mut layout) = (UiState::default(), UiLayout::default());
+        let screen = [800.0, 600.0];
+        let mut laid = |components: &Tracked, widgets: &WidgetRuntime| {
+            if state.outdated(components, [1, 1]) {
+                state.see(components, [1, 1], nodes.clone());
+            }
+            let before = state.stamp(components)[1];
+            let anew = state.lay_out(components, widgets, screen, &mut layout);
+            let (mut fresh, mut whole) = (UiState::default(), UiLayout::default());
+            fresh.see(components, [0; 2], nodes.clone());
+            fresh.lay_out(components, widgets, screen, &mut whole);
+            assert!(layout == whole);
+            (anew, state.moved(before).map(|moved| moved.len()))
+        };
+        assert_eq!(laid(&components, &widgets), (true, None));
+        assert_eq!(laid(&components, &widgets), (false, Some(0)));
+        // The one that holds the others, a deep one, one in the row, which
+        // moves the row, and a slider.
+        let turn = |node: u32, angle: f32, components: &mut Tracked| {
+            let rects = &mut components.place_mut(node).rect_transforms;
+            let rect = rects.get_mut(&node).unwrap();
+            (rect.rotation, rect.scale) = (angle, [0.5, 2.0]);
+        };
+        turn(5, 30.0, &mut components);
+        let (_, moved) = laid(&components, &widgets);
+        assert!(
+            moved.is_some_and(|moved| (12..20).contains(&moved)),
+            "{moved:?}"
+        );
+        turn(109, 10.0, &mut components);
+        turn(5, 20.0, &mut components);
+        assert!(laid(&components, &widgets).1.is_some());
+        turn(102, 10.0, &mut components);
+        assert_eq!(laid(&components, &widgets), (true, None));
+        use crate::ui_widgets::WidgetValue::Number;
+        widgets.set_value(&components, 2, &Number(0.9));
+        assert_eq!(laid(&components, &widgets), (true, Some(2)));
+        components
+            .place_mut(300)
+            .rect_transforms
+            .insert(300, Default::default());
+        assert!(laid(&components, &widgets).0);
+        // One that is not there.
+        components
+            .place_mut(999)
+            .rect_transforms
+            .insert(999, Default::default());
+        assert_eq!(laid(&components, &widgets), (true, Some(0)));
     }
 
     /// Controls of objects that are not in the game are not gone through.
@@ -328,7 +576,7 @@ mod tests {
         let components = Tracked::from(components);
         assert_eq!(components.sliders.len(), 50);
         let mut state = UiState::default();
-        state.see(&components, nodes);
+        state.see(&components, [0; 2], nodes);
         let controls = &state.controls;
         let all = [
             &controls.sliders,

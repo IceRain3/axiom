@@ -1721,7 +1721,7 @@ impl Viewport {
     }
 
     /// Put the caret of an Input Field where the pointer is.
-    fn place_caret(&mut self, session: &ProjectSession) {
+    fn place_caret(&mut self) {
         let Some(preview) = &mut self.preview else {
             return;
         };
@@ -1732,15 +1732,14 @@ impl Viewport {
         let Some(components) = game.ui_components() else {
             return;
         };
-        let parents = session.shown_project().parents();
         let world = |id: u32| game.node_world(id);
         let scene = axiom_game::ui_canvas::CanvasScene {
             components,
             layout: game.ui_layout(),
             widgets: game.widgets(),
-            parents: &parents,
             world: &world,
             stamp: None,
+            touched: &|_| None,
         };
         if let Some(at) = self.canvas.caret_at(&scene, &request) {
             preview.runtime.place_caret(at, request.select);
@@ -1904,7 +1903,7 @@ impl Viewport {
             return Ok(());
         }
         self.grow_preview(session)?;
-        self.place_caret(session);
+        self.place_caret();
         for error in self
             .canvas
             .take_errors()
@@ -2655,7 +2654,6 @@ impl Viewport {
             revision,
             components: project.game_ui(),
             nodes: project.ui_nodes(),
-            parents: project.parents(),
             layout: Default::default(),
         });
     }
@@ -3853,9 +3851,9 @@ impl SceneView for Viewport {
                         components,
                         layout,
                         widgets,
-                        parents: &snapshot.parents,
                         world: &world,
                         stamp: game.and_then(|game| game.ui_stamp()),
+                        touched: &|since| game.and_then(|game| game.ui_touched(since)),
                     },
                 )?;
                 if let Some((layout, _)) = still {
@@ -5036,7 +5034,6 @@ struct CanvasSnapshot {
     revision: u64,
     components: axiom_game::ui::UiComponents,
     nodes: Vec<axiom_game::ui::UiNode>,
-    parents: BTreeMap<u32, u32>,
     /// The layout of the scene that does not run, for a screen of this size.
     layout: std::cell::Cell<Option<([f32; 2], axiom_game::ui::UiLayout)>>,
 }
@@ -5442,7 +5439,6 @@ mod tests {
             alive: true,
         });
         let widgets = axiom_game::ui_widgets::WidgetRuntime::new(&components);
-        let parents = BTreeMap::from([(2, 1), (3, 1)]);
         let mut painter = CanvasPainter::default();
         painter.set_root(&root);
         // How wide the text is, the picture's texture, and what went wrong.
@@ -5452,9 +5448,9 @@ mod tests {
                 components,
                 layout: &layout,
                 widgets: &widgets,
-                parents: &parents,
                 world: &|_| None,
                 stamp: None,
+                touched: &|_| None,
             };
             renderer.effects_mut().clear();
             painter.draw(&mut renderer, &scene).unwrap();
@@ -5530,7 +5526,6 @@ mod tests {
             alive: true,
         });
         let mut widgets = axiom_game::ui_widgets::WidgetRuntime::new(&components);
-        let parents = BTreeMap::from([(2, 1)]);
         let mut kept = CanvasPainter::default();
         let mut draw = |components: &UiComponents,
                         widgets: &axiom_game::ui_widgets::WidgetRuntime,
@@ -5541,9 +5536,9 @@ mod tests {
                 components,
                 layout: &layout,
                 widgets,
-                parents: &parents,
                 world: &world,
                 stamp: None,
+                touched: &|_| None,
             };
             // The same picture as from a painter that has kept nothing.
             let mut shot = |painter: &mut CanvasPainter| {

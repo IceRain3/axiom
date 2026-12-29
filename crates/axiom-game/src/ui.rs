@@ -6,7 +6,8 @@
 //! them for a screen size with Unity's rules. Settings are authored data;
 //! the layout is plain arithmetic without JSON.
 use axiom_core::{Error, Result};
-use glam::{Mat3, Vec2, Vec3};
+use axiom_runtime::IdMap;
+use glam::{Affine2, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -1190,6 +1191,8 @@ pub struct UiNode {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct UiRect {
     pub node: u32,
+    /// The object it is in; None: the canvas itself.
+    pub parent: Option<u32>,
     /// The canvas object it belongs to.
     pub canvas: u32,
     /// Size in canvas units.
@@ -1204,6 +1207,8 @@ pub struct UiRect {
     pub blocks_raycasts: bool,
     /// Drawing order within its canvas (later on top).
     pub depth: u32,
+    /// From its own rectangle to the canvas, for what is in it.
+    pub(crate) place: Affine2,
 }
 
 impl UiRect {
@@ -1304,6 +1309,29 @@ pub struct NoSizes;
 impl Sizes for NoSizes {
     fn preferred(&self, _: u32, _: usize, _: f32) -> f32 {
         0.0
+    }
+}
+
+impl Item {
+    /// One whose rectangle is known already.
+    fn known(rect: &UiRect) -> Self {
+        Self {
+            node: rect.node,
+            parent: None,
+            children: Vec::new(),
+            rect: RectTransformSettings::default(),
+            group: None,
+            element: None,
+            fitter: None,
+            aspect: None,
+            measured: false,
+            min: [0.0; 2],
+            preferred: [0.0; 2],
+            flexible: [0.0; 2],
+            size: rect.size,
+            position: [0.0; 2],
+            driven: [false; 2],
+        }
     }
 }
 
@@ -1672,9 +1700,11 @@ impl Solver<'_> {
                 }
             }
         }
-        for child in self.items[index].children.clone() {
+        let children = std::mem::take(&mut self.items[index].children);
+        for &child in &children {
             self.set(child, axis);
         }
+        self.items[index].children = children;
     }
 }
 
@@ -1698,6 +1728,7 @@ pub fn layout_placed(
         screen,
         ..UiLayout::default()
     };
+    let mut rects_of = Vec::new();
     if components.canvases.is_empty() || !(screen[0] >= 1.0 && screen[1] >= 1.0) {
         return out;
     }
@@ -1706,12 +1737,7 @@ pub fn layout_placed(
         .filter(|node| node.alive)
         .map(|node| (node.node, node))
         .collect();
-    let mut children: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
-    for node in nodes.iter().filter(|node| node.alive) {
-        if let Some(parent) = node.parent {
-            children.entry(parent).or_default().push(node.node);
-        }
-    }
+    let children = children_of(nodes);
     // Outermost canvases only: a canvas inside another is laid out as part
     // of it (Unity's nested canvases share their root's scaling).
     let roots: Vec<u32> = components
@@ -1763,28 +1789,101 @@ pub fn layout_placed(
             scale,
             size,
         });
-        // Collect the canvas's tree, depth first in sibling order.
+        let canvas = CanvasLayout {
+            node: root,
+            settings,
+            scale,
+            size,
+        };
+        let tree = Tree {
+            components,
+            children: &children,
+            places,
+            sizes,
+            screen,
+        };
+        let rects = tree.solve(&canvas, root, None);
+        rects_of.extend(rects.into_iter().map(|rect| (rect.node, rect)));
+    }
+    // All at once: that is quicker than one by one.
+    out.rects = rects_of.into_iter().collect();
+    out
+}
+
+/// The objects in each object, in their order.
+pub(crate) fn children_of(nodes: &[UiNode]) -> IdMap<Vec<u32>> {
+    let mut children: IdMap<Vec<u32>> = IdMap::default();
+    for node in nodes.iter().filter(|node| node.alive) {
+        if let Some(parent) = node.parent {
+            children.entry(parent).or_default().push(node.node);
+        }
+    }
+    children
+}
+
+/// What the objects of a canvas are laid out by.
+pub(crate) struct Tree<'a> {
+    pub components: &'a UiComponents,
+    pub children: &'a IdMap<Vec<u32>>,
+    pub places: &'a BTreeMap<u32, RectTransformSettings>,
+    pub sizes: &'a dyn Sizes,
+    pub screen: [f32; 2],
+}
+
+impl Tree<'_> {
+    fn group(&self, node: u32) -> Option<Group> {
+        let ui = self.components;
+        let row = ui.horizontal_groups.get(&node);
+        let column = || ui.vertical_groups.get(&node);
+        let grid = || ui.grid_groups.get(&node);
+        row.map(|own| Group::Horizontal(*own))
+            .or_else(|| column().map(|own| Group::Vertical(*own)))
+            .or_else(|| grid().map(|own| Group::Grid(*own)))
+    }
+
+    /// An object that moved and everything in it, as long as nobody else is
+    /// placed by it: a group places all of its children. None: it is not in
+    /// the layout, or others move too.
+    pub fn again(&self, layout: &UiLayout, node: u32) -> Option<Vec<UiRect>> {
+        let rect = layout.rects.get(&node)?;
+        let parent = layout.rects.get(&rect.parent?)?;
+        if self.group(parent.node).is_some() {
+            return None;
+        }
+        let canvas = layout.canvases.iter().find(|own| own.node == rect.canvas)?;
+        let rects = self.solve(canvas, node, Some((parent, rect.depth)));
+        Some(rects)
+    }
+
+    /// The rectangles of `start` and everything in it: of a whole canvas, or
+    /// in a parent that is known, from a place in the drawing order on.
+    fn solve(
+        &self,
+        canvas: &CanvasLayout,
+        start: u32,
+        within: Option<(&UiRect, u32)>,
+    ) -> Vec<UiRect> {
+        let (components, places, screen) = (self.components, self.places, self.screen);
+        let world = canvas.settings.render_mode == RenderMode::WorldSpace;
+        let (root, scale, settings) = (canvas.node, canvas.scale, canvas.settings);
+        // Collect the tree, depth first in sibling order.
         let mut solver = Solver {
             items: Vec::new(),
-            sizes,
+            sizes: self.sizes,
         };
-        let mut stack = vec![(root, None::<usize>)];
+        let mut stack = vec![(start, None::<usize>)];
+        if let Some((parent, _)) = within {
+            solver.items.push(Item::known(parent));
+            stack = vec![(start, Some(0))];
+        }
+        // Whether anything but rectangles in rectangles is there.
+        let mut simple = true;
         while let Some((node, parent)) = stack.pop() {
             if solver.items.len() >= MAX_UI_OBJECTS {
                 break;
             }
             let index = solver.items.len();
-            let group = components
-                .horizontal_groups
-                .get(&node)
-                .map(|g| Group::Horizontal(*g))
-                .or_else(|| {
-                    components
-                        .vertical_groups
-                        .get(&node)
-                        .map(|g| Group::Vertical(*g))
-                })
-                .or_else(|| components.grid_groups.get(&node).map(|g| Group::Grid(*g)));
+            let group = self.group(node);
             let fitter = components.content_fitters.get(&node).copied();
             let fits = fitter.is_some_and(|own| {
                 [own.horizontal, own.vertical].contains(&FitMode::PreferredSize)
@@ -1796,6 +1895,8 @@ pub fn layout_placed(
                 }
                 _ => false,
             });
+            let aspect = components.aspect_fitters.get(&node).copied();
+            simple &= group.is_none() && fitter.is_none() && aspect.is_none();
             let shows =
                 || components.texts.contains_key(&node) || components.images.contains_key(&node);
             solver.items.push(Item {
@@ -1811,7 +1912,7 @@ pub fn layout_placed(
                 group,
                 element: components.layout_elements.get(&node).copied(),
                 fitter,
-                aspect: components.aspect_fitters.get(&node).copied(),
+                aspect,
                 min: [0.0; 2],
                 preferred: [0.0; 2],
                 flexible: [0.0; 2],
@@ -1822,7 +1923,7 @@ pub fn layout_placed(
             if let Some(parent) = parent {
                 solver.items[parent].children.push(index);
             }
-            for &child in children.get(&node).into_iter().flatten().rev() {
+            for &child in self.children.get(&node).into_iter().flatten().rev() {
                 stack.push((child, Some(index)));
             }
         }
@@ -1830,33 +1931,44 @@ pub fn layout_placed(
         for item in &mut solver.items {
             item.children.sort_unstable();
         }
-        solver.items[0].size = size;
+        if within.is_none() {
+            solver.items[0].size = canvas.size;
+        }
         // Two passes: fitters reading the other axis see settled sizes.
-        for _ in 0..2 {
+        for _ in 0..if simple { 1 } else { 2 } {
             for axis in 0..2 {
-                solver.calculate(0, axis);
+                if !simple {
+                    solver.calculate(0, axis);
+                }
                 solver.set(0, axis);
             }
         }
         // World placement: chain each object's 2D transform from the canvas.
-        let mut matrices = vec![Mat3::IDENTITY; solver.items.len()];
+        let mut out = Vec::with_capacity(solver.items.len());
+        let mut matrices = vec![Affine2::IDENTITY; solver.items.len()];
         let mut groups = vec![(1.0_f32, true, true); solver.items.len()];
-        for index in 0..solver.items.len() {
+        let mut first = 0;
+        if let Some((parent, _)) = within {
+            matrices[0] = parent.place;
+            groups[0] = (parent.alpha, parent.interactable, parent.blocks_raycasts);
+            first = 1;
+        }
+        for index in first..solver.items.len() {
             let item = &solver.items[index];
             let parent = item
                 .parent
-                .map_or(Mat3::IDENTITY, |parent| matrices[parent]);
+                .map_or(Affine2::IDENTITY, |parent| matrices[parent]);
             let local = if index == 0 {
-                Mat3::IDENTITY
+                Affine2::IDENTITY
             } else {
                 let pivot = Vec2::new(
                     item.size[0] * item.rect.pivot[0],
                     item.size[1] * item.rect.pivot[1],
                 );
-                Mat3::from_translation(Vec2::from(item.position) + pivot)
-                    * Mat3::from_angle(item.rect.rotation.to_radians())
-                    * Mat3::from_scale(Vec2::from(item.rect.scale))
-                    * Mat3::from_translation(-pivot)
+                Affine2::from_translation(Vec2::from(item.position) + pivot)
+                    * Affine2::from_angle(item.rect.rotation.to_radians())
+                    * Affine2::from_scale(Vec2::from(item.rect.scale))
+                    * Affine2::from_translation(-pivot)
             };
             matrices[index] = parent * local;
             let inherited = item
@@ -1888,23 +2000,23 @@ pub fn layout_placed(
                     point
                 })
             });
-            out.rects.insert(
-                item.node,
-                UiRect {
-                    node: item.node,
-                    canvas: root,
-                    size: item.size,
-                    corners,
-                    screen: screen_corners,
-                    alpha: groups[index].0,
-                    interactable: groups[index].1,
-                    blocks_raycasts: groups[index].2,
-                    depth: index as u32,
-                },
-            );
+            let above = item.parent.map(|parent| solver.items[parent].node);
+            out.push(UiRect {
+                node: item.node,
+                parent: above,
+                canvas: root,
+                size: item.size,
+                corners,
+                screen: screen_corners,
+                alpha: groups[index].0,
+                interactable: groups[index].1,
+                blocks_raycasts: groups[index].2,
+                depth: within.map_or(0, |(_, depth)| depth - 1) + index as u32,
+                place: matrices[index],
+            });
         }
+        out
     }
-    out
 }
 
 fn inside(point: Vec2, corners: &[[f32; 2]; 4]) -> bool {

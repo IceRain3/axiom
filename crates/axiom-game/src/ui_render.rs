@@ -27,6 +27,11 @@ struct Glyph {
     offset: [f32; 2],
 }
 
+/// A white spot every atlas has in its corner: plain colours are drawn with
+/// the letters.
+const SPOT: u32 = 4;
+pub(crate) const WHITE: [f32; 2] = [2.0 / ATLAS as f32; 2];
+
 /// A glyph atlas filled on demand.
 pub struct FontAtlas {
     face: Arc<Face>,
@@ -39,6 +44,8 @@ pub struct FontAtlas {
     dirty: bool,
     /// Rows of the texture that changed since then.
     rows: std::ops::Range<u32>,
+    /// How often it was emptied: letters are at other places after that.
+    pub(crate) emptied: u64,
 }
 
 impl Default for FontAtlas {
@@ -57,7 +64,7 @@ impl FontAtlas {
     }
 
     pub(crate) fn of(face: Arc<Face>) -> Self {
-        Self {
+        let mut atlas = Self {
             face,
             texture: Texture {
                 width: ATLAS,
@@ -69,7 +76,10 @@ impl FontAtlas {
             row: 0,
             dirty: true,
             rows: 0..ATLAS,
-        }
+            emptied: 0,
+        };
+        atlas.clear();
+        atlas
     }
 
     pub(crate) fn face(&self) -> &Face {
@@ -133,9 +143,14 @@ impl FontAtlas {
     /// Forget every glyph (the atlas is full).
     fn clear(&mut self) {
         self.texture.rgba.fill(0);
+        for y in 0..SPOT {
+            let from = (y * ATLAS * 4) as usize;
+            self.texture.rgba[from..from + SPOT as usize * 4].fill(255);
+        }
         self.glyphs.clear();
-        self.cursor = [1, 1];
-        self.row = 0;
+        self.cursor = [SPOT + 1, 1];
+        self.row = SPOT;
+        self.emptied += 1;
         self.touch(0..ATLAS);
     }
 

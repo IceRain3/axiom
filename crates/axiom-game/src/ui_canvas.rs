@@ -5,19 +5,22 @@
 //! post-processing); world-space canvases are unlit sprites in the scene.
 use crate::jobs::Job;
 use crate::ui::{RenderMode, UiComponents, UiLayout, UiRect};
-use crate::ui_render::{FontAtlas, Fonts};
-use crate::ui_text::{lines_of, Typed};
+use crate::ui_batches::{seen, Batches, Paint, Placed, Region};
+use crate::ui_render::{FontAtlas, Fonts, GlyphBox, WHITE};
+use crate::ui_text::{lines_of, same_shape, Lines, Typed};
 use crate::ui_widgets::{
-    FillMethod, HorizontalOverflow, ImageType, ShadowSettings, TextSettings, VerticalOverflow,
-    WidgetRuntime,
+    FillMethod, HorizontalOverflow, ImageType, Said, ShadowSettings, TextSettings,
+    VerticalOverflow, WidgetRuntime,
 };
 use axiom_assets::Texture;
 use axiom_core::{Error, Result};
-use axiom_render::effects::{EffectBlend, EffectVertex, ScreenBatch, ScreenVertex, SpriteBatch};
+use axiom_render::effects::{EffectBlend, EffectVertex, ScreenLayer, ScreenVertex, SpriteBatch};
 use axiom_render::gpu3d::{Renderer3d, TextureTaker};
+use axiom_runtime::IdMap;
 use glam::{Mat4, Vec2, Vec3};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Texture stand-ins for the glyph atlases until their handles are known:
 /// this one for the first font, those below it for the others.
@@ -36,8 +39,6 @@ struct Triangle {
     uv: [[f32; 2]; 3],
     color: [f32; 4],
     texture: Option<u32>,
-    /// Screen clip [x, y, w, h] (screen-space canvases).
-    clip: Option<[f32; 4]>,
 }
 
 /// Where a rectangle's local units (x right, y down from its top-left
@@ -62,7 +63,13 @@ impl Frame {
 struct Painter {
     /// What the state of its control puts on a graphic.
     tints: BTreeMap<u32, [f32; 4]>,
+    /// Of the canvases in the world.
     triangles: Vec<Triangle>,
+    /// Of those on the screen, and what is being drawn there now.
+    batches: Batches,
+    piece: Option<(Paint, [f32; 4])>,
+    vertices: Vec<ScreenVertex>,
+    pieces: Vec<Piece>,
     /// Where the triangles of each canvas in the world begin, where it is and
     /// its order.
     worlds: Vec<(usize, [f32; 3], i32)>,
@@ -107,7 +114,7 @@ impl Painter {
         texture: Option<u32>,
         clip: Option<[f32; 4]>,
     ) {
-        if self.triangles.len() + 2 > MAX_TRIANGLES || color[3] <= 0.0 {
+        if color[3] <= 0.0 {
             return;
         }
         let [x, y, w, h] = rect;
@@ -122,18 +129,87 @@ impl Painter {
             keep_thin(&mut corners);
         }
         let [a, b, c, d] = corners;
-        let triangle = |points: [Vec3; 3], uv: [[f32; 2]; 3]| Triangle {
-            points,
-            uv,
-            color,
-            texture,
-            clip,
-        };
-        self.triangles
-            .push(triangle([a, b, c], [[u0, v0], [u1, v0], [u1, v1]]));
-        self.triangles
-            .push(triangle([a, c, d], [[u0, v0], [u1, v1], [u0, v1]]));
+        for (points, uv) in [
+            ([a, b, c], [[u0, v0], [u1, v0], [u1, v1]]),
+            ([a, c, d], [[u0, v0], [u1, v1], [u0, v1]]),
+        ] {
+            self.triangle(points, uv, color, texture, clip);
+        }
     }
+
+    fn triangle(
+        &mut self,
+        points: [Vec3; 3],
+        uv: [[f32; 2]; 3],
+        color: [f32; 4],
+        texture: Option<u32>,
+        clip: Option<[f32; 4]>,
+    ) {
+        let count = self.triangles.len() + (self.batches.count + self.vertices.len()) / 3;
+        if count >= MAX_TRIANGLES {
+            return;
+        }
+        let Some(clip) = clip else {
+            self.triangles.push(Triangle {
+                points,
+                uv,
+                color,
+                texture,
+            });
+            return;
+        };
+        let paint = match texture {
+            None => Paint::Plain,
+            Some(font @ LAST_ATLAS..=ATLAS) => Paint::Letters(ATLAS - font),
+            Some(handle) => Paint::Picture(handle),
+        };
+        if self.piece != Some((paint, clip)) {
+            self.flush();
+            self.piece = Some((paint, clip));
+        }
+        self.vertices.extend((0..3).map(|i| ScreenVertex {
+            position: [points[i].x, points[i].y],
+            uv: if paint == Paint::Plain { WHITE } else { uv[i] },
+            color,
+        }));
+    }
+
+    /// One thing is finished: what comes next is over it.
+    fn flush(&mut self) {
+        let Some((paint, clip)) = self.piece.take() else {
+            return;
+        };
+        self.pieces.push(Piece {
+            paint,
+            clip,
+            vertices: std::mem::take(&mut self.vertices),
+            placed: Placed::default(),
+        });
+    }
+
+    /// Everything of one element, finished.
+    fn take_pieces(&mut self) -> Vec<Piece> {
+        self.flush();
+        std::mem::take(&mut self.pieces)
+    }
+}
+
+/// Triangles of an element that are drawn with one thing.
+#[derive(Debug)]
+struct Piece {
+    paint: Paint,
+    clip: [f32; 4],
+    vertices: Vec<ScreenVertex>,
+    placed: Placed,
+}
+
+/// An element of a canvas on the screen as it was drawn last.
+struct Drawn {
+    rect: UiRect,
+    clip: [f32; 4],
+    tint: [f32; 4],
+    scale: f32,
+    pieces: Vec<Piece>,
 }
 
 fn intersect(a: Option<[f32; 4]>, b: [f32; 4]) -> [f32; 4] {
@@ -158,6 +234,8 @@ pub struct CanvasPainter {
     root: PathBuf,
     /// What was drawn last: drawn again as it is while nothing changes.
     kept: Option<Kept>,
+    letters: IdMap<Letters>,
+    drawn: IdMap<Drawn>,
     /// Pictures being read, and what each object shows until then.
     reading: BTreeMap<String, Job<Texture>>,
     shown: BTreeMap<u32, String>,
@@ -172,10 +250,16 @@ struct Kept {
     made_of: Option<(UiComponents, UiLayout)>,
     stamp: Option<[u64; 2]>,
     widgets: WidgetRuntime,
-    parents: BTreeMap<u32, u32>,
+    tints: BTreeMap<u32, [f32; 4]>,
     /// Matrices of the canvases in the world.
     worlds: Vec<Option<Mat4>>,
-    screen: Vec<ScreenBatch>,
+    screen: Arc<ScreenLayer>,
+    /// Where the vertices of each batch begin.
+    starts: Vec<u32>,
+    /// Where each batch has something, and how many more places it may get
+    /// before all is put together anew.
+    regions: Vec<Region>,
+    spare: Vec<usize>,
     sprites: Vec<SpriteBatch>,
 }
 
@@ -188,7 +272,6 @@ impl Kept {
             && self.made_of.as_ref().is_none_or(|(components, layout)| {
                 layout == scene.layout && components == scene.components
             })
-            && self.parents == *scene.parents
     }
 }
 
@@ -197,13 +280,14 @@ pub struct CanvasScene<'a> {
     pub components: &'a UiComponents,
     pub layout: &'a UiLayout,
     pub widgets: &'a WidgetRuntime,
-    /// Parent of each object.
-    pub parents: &'a BTreeMap<u32, u32>,
     /// World matrix of a canvas object (world-space canvases).
     pub world: &'a dyn Fn(u32) -> Option<Mat4>,
     /// Numbers that change with the components and the layout
     /// ([`crate::Game::ui_stamp`]); None: they are compared.
     pub stamp: Option<[u64; 2]>,
+    /// The elements that were changed or moved since these numbers were
+    /// that ([`crate::Game::ui_touched`]); None: any may be another.
+    pub touched: &'a dyn Fn([u64; 2]) -> Option<BTreeSet<u32>>,
 }
 
 impl CanvasPainter {
@@ -357,9 +441,10 @@ impl CanvasPainter {
         if scene.layout.canvases.is_empty() {
             return Ok(());
         }
-        self.paint_all(taker, scene)?;
+        self.paint_all(taker, scene, &BTreeSet::new())?;
         if self.fonts.settle() {
-            self.paint_all(taker, scene)?;
+            self.drawn.clear();
+            self.paint_all(taker, scene, &BTreeSet::new())?;
         }
         Ok(())
     }
@@ -372,6 +457,7 @@ impl CanvasPainter {
         }
         if self.fonts.poll() | self.poll_images(renderer) {
             self.kept = None;
+            self.drawn.clear();
         }
         let worlds: Vec<Option<Mat4>> = scene
             .layout
@@ -385,48 +471,230 @@ impl CanvasPainter {
             .as_ref()
             .is_some_and(|kept| kept.shows(scene, &worlds))
         {
-            let (screen, sprites) = self.paint_all(renderer, scene)?;
+            let touched = self.touched(scene);
+            if touched.is_none() {
+                self.drawn.clear();
+            }
+            let touched = touched.unwrap_or_default();
+            if !self.patch(renderer, scene, &worlds, &touched)? {
+                let painted = self.paint_all(renderer, scene, &touched)?;
+                let texts = match self.kept.take() {
+                    Some(kept) if scene.stamp.is_some() => kept.widgets.texts,
+                    _ => BTreeMap::new(),
+                };
+                let mut widgets = WidgetRuntime::default();
+                widgets.texts = texts;
+                self.kept = Some(Kept {
+                    made_of: match scene.stamp {
+                        Some(_) => None,
+                        None => Some((scene.components.clone(), scene.layout.clone())),
+                    },
+                    stamp: scene.stamp,
+                    widgets,
+                    tints: painted.tints,
+                    worlds,
+                    screen: Arc::new(painted.screen),
+                    starts: painted.starts,
+                    spare: (painted.regions.iter())
+                        .map(|own| own.len() + 1024)
+                        .collect(),
+                    regions: painted.regions,
+                    sprites: painted.sprites,
+                });
+            }
             self.started = true;
-            self.kept = Some(Kept {
-                made_of: match scene.stamp {
-                    Some(_) => None,
-                    None => Some((scene.components.clone(), scene.layout.clone())),
-                },
-                stamp: scene.stamp,
-                widgets: scene.widgets.clone(),
-                parents: scene.parents.clone(),
-                worlds,
-                screen,
-                sprites,
-            });
+            if let Some(kept) = &mut self.kept {
+                kept.stamp = scene.stamp;
+                let mut texts = std::mem::take(&mut kept.widgets.texts);
+                texts.retain(|node, _| scene.widgets.texts.contains_key(node));
+                for (node, text) in &scene.widgets.texts {
+                    match texts.get_mut(node) {
+                        Some(own) if own == text => {}
+                        Some(own) => own.clone_from(text),
+                        None => {
+                            texts.insert(*node, text.clone());
+                        }
+                    }
+                }
+                kept.widgets = scene.widgets.without_texts();
+                kept.widgets.texts = texts;
+            }
         }
         if let Some(kept) = &self.kept {
             let frame = renderer.effects_mut();
-            frame.screen.extend(kept.screen.iter().cloned());
+            if kept.screen.draws() > 0 {
+                frame.screen_layers.push(kept.screen.clone());
+            }
             frame.sprites.extend(kept.sprites.iter().cloned());
         }
         Ok(())
     }
 
-    /// Paint the canvases anew, in batches.
+    /// The elements that may look different now; None: all of them.
+    fn touched(&self, scene: &CanvasScene) -> Option<BTreeSet<u32>> {
+        let kept = self.kept.as_ref()?;
+        let (before, Some(_)) = (kept.stamp?, scene.stamp) else {
+            return None;
+        };
+        let mut touched = (scene.touched)(before)?;
+        // Those that show what is chosen or typed somewhere.
+        touched.extend(scene.widgets.said(scene.components).special());
+        let (old, new) = (&kept.widgets.texts, &scene.widgets.texts);
+        touched.extend(old.keys().filter(|node| !new.contains_key(node)));
+        let other = new
+            .iter()
+            .filter(|(node, text)| old.get(node) != Some(text));
+        touched.extend(other.map(|(node, _)| *node));
+        Some(touched)
+    }
+
+    /// Change what a few elements have in the last drawing. False: it has to
+    /// be put together again.
+    fn patch(
+        &mut self,
+        renderer: &mut dyn TextureTaker,
+        scene: &CanvasScene,
+        worlds: &[Option<Mat4>],
+        touched: &BTreeSet<u32>,
+    ) -> Result<bool> {
+        let Some(kept) = &mut self.kept else {
+            return Ok(false);
+        };
+        let list = kept.widgets.open_dropdown.or(scene.widgets.open_dropdown);
+        // Canvases in the world are few, and not kept this way.
+        if list.is_some() || !worlds.is_empty() || self.drawn.is_empty() {
+            return Ok(false);
+        }
+        let mut painter = Painter {
+            tints: scene.widgets.tints(scene.components, scene.layout),
+            ..Painter::default()
+        };
+        let mut nodes = touched.clone();
+        let tints = [(&kept.tints, &painter.tints), (&painter.tints, &kept.tints)];
+        for (one, other) in tints {
+            let changed = one
+                .iter()
+                .filter(|(node, tint)| other.get(node) != Some(tint));
+            nodes.extend(changed.map(|(node, _)| *node));
+        }
+        let starts = kept.starts.clone();
+        let mut regions = std::mem::take(&mut kept.regions);
+        // How many more places each may get before it is made anew.
+        let mut spare = std::mem::take(&mut kept.spare);
+        let said = scene.widgets.said(scene.components);
+        let mut clips = BTreeMap::new();
+        let mut changes = Vec::new();
+        for node in nodes {
+            // What is not in the layout is not seen.
+            let Some(rect) = scene.layout.rects.get(&node) else {
+                continue;
+            };
+            let Some(canvas) = canvas_of(scene, rect) else {
+                return Ok(false);
+            };
+            let clip = clip_in(scene, rect.parent, &mut clips);
+            let frame = screen_frame(scene.layout, rect, canvas);
+            let place = (&frame, Some(clip), canvas, false);
+            self.paint_rect(renderer, scene, &said, &mut painter, rect, place);
+            let mut pieces = painter.take_pieces();
+            let (Some(drawn), false) = (self.drawn.get_mut(&node), painter.full) else {
+                return Ok(false);
+            };
+            let alike = |(old, new): (&Piece, &Piece)| {
+                old.paint == new.paint
+                    && old.clip == new.clip
+                    && old.vertices.len() == new.vertices.len()
+            };
+            let mut fits =
+                drawn.pieces.len() == pieces.len() && drawn.pieces.iter().zip(&pieces).all(alike);
+            for (old, new) in drawn.pieces.iter().zip(&mut pieces) {
+                if !fits {
+                    break;
+                }
+                new.placed = old.placed;
+                let own = old.placed.batch as usize;
+                fits = match seen(&new.vertices, new.clip) {
+                    // One that was not seen has no place in a batch.
+                    None => true,
+                    Some(_) if old.placed.count == 0 => false,
+                    Some(bounds) => {
+                        let room = old.placed.room;
+                        let stays = (0..2).all(|side| {
+                            bounds[side] + 2.0 >= room[side]
+                                && bounds[side + 2] - 2.0 <= room[side + 2]
+                        });
+                        // It may go anywhere as long as nothing that is drawn
+                        // with something else is there.
+                        let mut others = regions.iter_mut().enumerate();
+                        let free = stays
+                            || (spare[own] > 0
+                                && !others.any(|(at, other)| at != own && other.meets(&bounds)));
+                        if free && !stays {
+                            regions[own].add(bounds);
+                            spare[own] -= 1;
+                            new.placed.room = bounds;
+                        }
+                        free
+                    }
+                };
+            }
+            if !fits {
+                self.drawn.remove(&node);
+                return Ok(false);
+            }
+            for (old, new) in drawn.pieces.iter().zip(&mut pieces) {
+                if old.placed.count > 0 && old.vertices != new.vertices {
+                    let from = starts[new.placed.batch as usize] + new.placed.first;
+                    changes.push((from, new.vertices.clone()));
+                }
+            }
+            drawn.pieces = pieces;
+            drawn.tint = painter.tints.get(&node).copied().unwrap_or([1.0; 4]);
+            (drawn.rect, drawn.clip, drawn.scale) = (*rect, clip, canvas);
+        }
+        self.fonts.upload(renderer)?;
+        let Some(kept) = &mut self.kept else {
+            return Ok(false);
+        };
+        if !changes.is_empty() {
+            let Some(screen) = kept.screen.patched(changes) else {
+                return Ok(false);
+            };
+            kept.screen = Arc::new(screen);
+        }
+        kept.tints = painter.tints;
+        kept.regions = regions;
+        kept.spare = spare;
+        Ok(true)
+    }
+
+    /// Paint the canvases anew, in batches; elements that were not touched
+    /// are taken as they were drawn, when they are where they were.
     fn paint_all(
         &mut self,
         renderer: &mut dyn TextureTaker,
         scene: &CanvasScene,
-    ) -> Result<(Vec<ScreenBatch>, Vec<SpriteBatch>)> {
-        let (mut screen, mut sprites) = (Vec::<ScreenBatch>::new(), Vec::<SpriteBatch>::new());
+        touched: &BTreeSet<u32>,
+    ) -> Result<Painted> {
+        let mut sprites = Vec::<SpriteBatch>::new();
         let mut painter = Painter::default();
         for attempt in 0..2 {
             painter = Painter {
                 tints: scene.widgets.tints(scene.components, scene.layout),
                 ..Painter::default()
             };
-            self.paint(renderer, scene, &mut painter);
+            self.paint(renderer, scene, &mut painter, touched);
             if !painter.full || attempt == 1 {
                 break;
             }
             self.fonts.reset();
+            self.drawn.clear();
         }
+        // Texts that are gone.
+        self.letters
+            .retain(|node, _| scene.layout.rects.contains_key(node));
+        self.drawn
+            .retain(|node, _| scene.layout.rects.contains_key(node));
         self.fonts.upload(renderer)?;
         let fonts = &self.fonts;
         let resolve = |texture: Option<u32>| match texture {
@@ -440,55 +708,41 @@ impl CanvasPainter {
                 (place, order) = (Some(*own), *sort);
             }
             let texture = resolve(triangle.texture);
-            match triangle.clip {
-                // Screen-space: screen vertices, batched by texture and clip.
-                Some(clip) => {
-                    let clip = [
-                        clip[0].max(0.0) as u32,
-                        clip[1].max(0.0) as u32,
-                        clip[2].max(0.0).ceil() as u32,
-                        clip[3].max(0.0).ceil() as u32,
-                    ];
-                    let vertices = (0..3).map(|i| ScreenVertex {
-                        position: [triangle.points[i].x, triangle.points[i].y],
-                        uv: triangle.uv[i],
-                        color: triangle.color,
-                    });
-                    match screen.last_mut() {
-                        Some(last) if last.texture == texture && last.clip == Some(clip) => {
-                            last.vertices.extend(vertices)
-                        }
-                        _ => screen.push(ScreenBatch {
-                            texture,
-                            clip: Some(clip),
-                            vertices: vertices.collect(),
-                        }),
-                    }
+            let vertices = (0..3).map(|i| EffectVertex {
+                position: triangle.points[i].to_array(),
+                shape: axiom_render::effects::sprite::NO_MASK,
+                color: triangle.color,
+                uv: triangle.uv[i],
+            });
+            match sprites.last_mut() {
+                Some(last) if last.texture == texture && last.place == place => {
+                    last.vertices.extend(vertices)
                 }
-                None => {
-                    let vertices = (0..3).map(|i| EffectVertex {
-                        position: triangle.points[i].to_array(),
-                        shape: axiom_render::effects::sprite::NO_MASK,
-                        color: triangle.color,
-                        uv: triangle.uv[i],
-                    });
-                    match sprites.last_mut() {
-                        Some(last) if last.texture == texture && last.place == place => {
-                            last.vertices.extend(vertices)
-                        }
-                        _ => sprites.push(SpriteBatch {
-                            place,
-                            order,
-                            texture,
-                            blend: EffectBlend::Alpha,
-                            vertices: vertices.collect(),
-                            ..Default::default()
-                        }),
-                    }
-                }
+                _ => sprites.push(SpriteBatch {
+                    place,
+                    order,
+                    texture,
+                    blend: EffectBlend::Alpha,
+                    vertices: vertices.collect(),
+                    ..Default::default()
+                }),
             }
         }
-        Ok((screen, sprites))
+        let batches = std::mem::take(&mut painter.batches);
+        let (batches, regions) = batches.finish(|slot| fonts.handle(slot as usize));
+        let mut starts = Vec::with_capacity(batches.len());
+        let mut start = 0;
+        for batch in &batches {
+            starts.push(start);
+            start += batch.vertices.len() as u32;
+        }
+        Ok(Painted {
+            tints: painter.tints,
+            screen: ScreenLayer::new(&batches)?,
+            starts,
+            regions,
+            sprites,
+        })
     }
 
     fn paint(
@@ -496,8 +750,11 @@ impl CanvasPainter {
         renderer: &mut dyn TextureTaker,
         scene: &CanvasScene,
         painter: &mut Painter,
+        touched: &BTreeSet<u32>,
     ) {
         let layout = scene.layout;
+        let said = scene.widgets.said(scene.components);
+        let mut clips = BTreeMap::new();
         let mut canvases: Vec<_> = layout.canvases.iter().collect();
         canvases.sort_by_key(|canvas| (canvas.settings.sort_order, canvas.node));
         for canvas in canvases {
@@ -518,21 +775,13 @@ impl CanvasPainter {
                 painter.worlds.push((begin, place, order));
             }
             let root_size = root.map_or([0.0; 2], |rect| rect.size);
-            // Canvas units to drawing space.
+            // Canvas units to the world.
             let place = |point: [f32; 2]| -> Vec3 {
-                if world {
-                    matrix.transform_point3(Vec3::new(
-                        point[0] - root_size[0] * 0.5,
-                        point[1] - root_size[1] * 0.5,
-                        0.0,
-                    ))
-                } else {
-                    Vec3::new(
-                        point[0] * canvas.scale,
-                        layout.screen[1] - point[1] * canvas.scale,
-                        0.0,
-                    )
-                }
+                matrix.transform_point3(Vec3::new(
+                    point[0] - root_size[0] * 0.5,
+                    point[1] - root_size[1] * 0.5,
+                    0.0,
+                ))
             };
             let mut rects: Vec<&UiRect> = layout
                 .rects
@@ -541,6 +790,36 @@ impl CanvasPainter {
                 .collect();
             rects.sort_by_key(|rect| rect.depth);
             for rect in rects {
+                if !world {
+                    let clip = clip_in(scene, rect.parent, &mut clips);
+                    let tint = painter.tints.get(&rect.node).copied().unwrap_or([1.0; 4]);
+                    let known = self.drawn.get(&rect.node).is_some_and(|drawn| {
+                        drawn.rect == *rect
+                            && drawn.clip == clip
+                            && drawn.tint == tint
+                            && drawn.scale == canvas.scale
+                    });
+                    if !known || touched.contains(&rect.node) {
+                        let frame = screen_frame(layout, rect, canvas.scale);
+                        let place = (&frame, Some(clip), canvas.scale, false);
+                        self.paint_rect(renderer, scene, &said, painter, rect, place);
+                        let drawn = Drawn {
+                            rect: *rect,
+                            clip,
+                            tint,
+                            scale: canvas.scale,
+                            pieces: painter.take_pieces(),
+                        };
+                        self.drawn.insert(rect.node, drawn);
+                    }
+                    if let Some(drawn) = self.drawn.get_mut(&rect.node) {
+                        for piece in &mut drawn.pieces {
+                            let batches = &mut painter.batches;
+                            piece.placed = batches.add(piece.paint, piece.clip, &piece.vertices);
+                        }
+                    }
+                    continue;
+                }
                 // Lower left, lower right, upper right, upper left.
                 let [ll, _, ur, ul] = rect.corners.map(place);
                 let frame = Frame {
@@ -549,68 +828,19 @@ impl CanvasPainter {
                     down: ll - ul,
                     size: rect.size,
                 };
-                let clip = if world {
-                    None
-                } else {
-                    Some(self.clip(scene, rect.node))
-                };
-                self.paint_rect(
-                    renderer,
-                    scene,
-                    painter,
-                    rect,
-                    &frame,
-                    clip,
-                    canvas.scale,
-                    world,
-                );
+                let place = (&frame, None, canvas.scale, true);
+                self.paint_rect(renderer, scene, &said, painter, rect, place);
             }
         }
         // An open dropdown's list over everything.
         if let Some(node) = scene.widgets.open_dropdown {
             self.paint_dropdown(scene, painter, node);
-        }
-    }
-
-    /// The screen rectangle a node is clipped to by masks above it.
-    fn clip(&self, scene: &CanvasScene, node: u32) -> [f32; 4] {
-        let mut clip = None;
-        let mut current = scene.parents.get(&node).copied();
-        let mut steps = 0;
-        while let Some(id) = current {
-            let masked = scene.components.masks.contains_key(&id)
-                || scene.components.rect_masks.contains_key(&id);
-            if masked {
-                if let Some(mut bounds) =
-                    scene.layout.rects.get(&id).and_then(UiRect::screen_bounds)
-                {
-                    if let Some(mask) = scene.components.rect_masks.get(&id) {
-                        let scale = scene
-                            .layout
-                            .canvases
-                            .iter()
-                            .find(|canvas| {
-                                Some(canvas.node) == scene.layout.rects.get(&id).map(|r| r.canvas)
-                            })
-                            .map_or(1.0, |canvas| canvas.scale);
-                        let [left, bottom, right, top] = mask.padding.map(|v| v * scale);
-                        bounds = [
-                            bounds[0] + left,
-                            bounds[1] + top,
-                            (bounds[2] - left - right).max(0.0),
-                            (bounds[3] - top - bottom).max(0.0),
-                        ];
-                    }
-                    clip = Some(intersect(clip, bounds));
-                }
+            for piece in painter.take_pieces() {
+                painter
+                    .batches
+                    .add(piece.paint, piece.clip, &piece.vertices);
             }
-            steps += 1;
-            if steps > 64 {
-                break;
-            }
-            current = scene.parents.get(&id).copied();
         }
-        clip.unwrap_or([0.0, 0.0, scene.layout.screen[0], scene.layout.screen[1]])
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -618,12 +848,10 @@ impl CanvasPainter {
         &mut self,
         renderer: &mut dyn TextureTaker,
         scene: &CanvasScene,
+        said: &Said,
         painter: &mut Painter,
         rect: &UiRect,
-        frame: &Frame,
-        clip: Option<[f32; 4]>,
-        scale: f32,
-        world: bool,
+        (frame, clip, scale, world): (&Frame, Option<[f32; 4]>, f32, bool),
     ) {
         let components = scene.components;
         let node = rect.node;
@@ -723,39 +951,28 @@ impl CanvasPainter {
             }
         }
         if let Some(text) = components.texts.get(&node) {
-            let content = scene
-                .widgets
-                .text_of(components, node)
-                .unwrap_or_else(|| text.text.clone());
-            if !content.is_empty() || typed_into(scene, node).is_some() {
+            let content = said.get(node).unwrap_or_default();
+            let typed = typed_into(scene, node);
+            if !content.is_empty() || typed.is_some() {
                 let color = fade(text.color);
                 let slot = self.fonts.slot(&text.font);
-                let atlas = (self.fonts.atlas(slot), ATLAS - slot as u32);
-                let typed = typed_into(scene, node);
+                let atlas = (self.fonts.atlas(slot), slot as u32);
                 let raster_scale = if world { 4.0 } else { scale };
+                let known = self.letters.entry(node).or_default();
+                let Some(()) =
+                    known.follow(atlas, frame.size, text, (content, typed), raster_scale)
+                else {
+                    painter.full = true;
+                    return;
+                };
+                let atlas = ATLAS - slot as u32;
                 for (offset, effect) in &copies {
                     let copy = shifted(frame, *offset);
-                    paint_text(
-                        painter,
-                        (&mut *atlas.0, atlas.1),
-                        &copy,
-                        text,
-                        (&content, typed.map(|typed| typed.without_caret())),
-                        shadow_color(effect, color),
-                        clip,
-                        raster_scale,
-                    );
+                    let color = shadow_color(effect, color);
+                    let typed = typed.map(|typed| typed.without_caret());
+                    paint_text(painter, known, atlas, &copy, typed, color, clip);
                 }
-                paint_text(
-                    painter,
-                    atlas,
-                    frame,
-                    text,
-                    (&content, typed),
-                    color,
-                    clip,
-                    raster_scale,
-                );
+                paint_text(painter, known, atlas, frame, typed, color, clip);
             }
         }
     }
@@ -829,18 +1046,18 @@ impl CanvasPainter {
                 rect[3],
             ];
             let clip = intersect(Some(inner), *rect);
-            let atlas = (self.fonts.atlas(slot), ATLAS - slot as u32);
+            let atlas = (self.fonts.atlas(slot), slot as u32);
             let own = frame(room);
-            paint_text(
-                painter,
-                atlas,
-                &own,
-                &text,
-                (label, None),
-                ink,
-                Some(clip),
-                list.scale,
-            );
+            let mut letters = Letters::default();
+            if letters
+                .follow(atlas, own.size, &text, (label, None), list.scale)
+                .is_none()
+            {
+                painter.full = true;
+                return;
+            }
+            let atlas = ATLAS - slot as u32;
+            paint_text(painter, &letters, atlas, &own, None, ink, Some(clip));
         }
         if let Some(bar) = &list.bar {
             fill(painter, bar.track, faint(0.1), inner);
@@ -987,24 +1204,17 @@ fn paint_image(
                     let sign = if image.fill_reverse { -1.0 } else { 1.0 };
                     let total = amount * std::f32::consts::TAU;
                     for step in 0..steps {
-                        if painter.triangles.len() + 1 > MAX_TRIANGLES {
-                            break;
-                        }
                         let a0 = sign * total * step as f32 / steps as f32;
                         let a1 = sign * total * (step + 1) as f32 / steps as f32;
                         let (p0, p1) = (at(a0), at(a1));
                         let uv = |p: Vec2| [p.x / w.max(1e-6), p.y / h.max(1e-6)];
-                        painter.triangles.push(Triangle {
-                            points: [
-                                frame.point(centre.x, centre.y),
-                                frame.point(p0.x, p0.y),
-                                frame.point(p1.x, p1.y),
-                            ],
-                            uv: [uv(centre), uv(p0), uv(p1)],
+                        painter.triangle(
+                            [centre, p0, p1].map(|at| frame.point(at.x, at.y)),
+                            [uv(centre), uv(p0), uv(p1)],
                             color,
-                            texture: handle,
+                            handle,
                             clip,
-                        });
+                        );
                     }
                 }
             }
@@ -1026,18 +1236,162 @@ fn typed_into(scene: &CanvasScene, text: u32) -> Option<Typed> {
     })
 }
 
-#[allow(clippy::too_many_arguments)]
+/// A drawing of all canvases.
+struct Painted {
+    tints: BTreeMap<u32, [f32; 4]>,
+    screen: ScreenLayer,
+    starts: Vec<u32>,
+    regions: Vec<Region>,
+    sprites: Vec<SpriteBatch>,
+}
+
+/// The scale of the canvas of an element, when it is on the screen.
+fn canvas_of(scene: &CanvasScene, rect: &UiRect) -> Option<f32> {
+    let mut canvases = scene.layout.canvases.iter();
+    let canvas = canvases.find(|canvas| canvas.node == rect.canvas)?;
+    (canvas.settings.render_mode != RenderMode::WorldSpace).then_some(canvas.scale)
+}
+
+fn screen_frame(layout: &UiLayout, rect: &UiRect, scale: f32) -> Frame {
+    // Lower left, lower right, upper right, upper left.
+    let [ll, _, ur, ul] = rect
+        .corners
+        .map(|[x, y]| Vec3::new(x * scale, layout.screen[1] - y * scale, 0.0));
+    Frame {
+        origin: ul,
+        right: ur - ul,
+        down: ll - ul,
+        size: rect.size,
+    }
+}
+
+/// The screen rectangle what is in `parent` is clipped to by masks.
+fn clip_in(
+    scene: &CanvasScene,
+    parent: Option<u32>,
+    known: &mut BTreeMap<u32, [f32; 4]>,
+) -> [f32; 4] {
+    let [width, height] = scene.layout.screen;
+    let whole = [0.0, 0.0, width, height];
+    let components = scene.components;
+    if components.masks.is_empty() && components.rect_masks.is_empty() {
+        return whole;
+    }
+    // Up to where it is known, and down again.
+    let mut way = Vec::new();
+    let mut current = parent;
+    let mut clip = whole;
+    while let Some(id) = current {
+        if let Some(own) = known.get(&id) {
+            clip = *own;
+            break;
+        }
+        way.push(id);
+        current = scene.layout.rects.get(&id).and_then(|rect| rect.parent);
+    }
+    for id in way.into_iter().rev() {
+        let rect = scene.layout.rects.get(&id);
+        let bounds = rect.and_then(UiRect::screen_bounds);
+        if let Some(mut bounds) = bounds.filter(|_| components.clips(id)) {
+            if let Some(mask) = components.rect_masks.get(&id) {
+                let canvas = rect.map(|rect| rect.canvas);
+                let mut canvases = scene.layout.canvases.iter();
+                let canvas = canvases.find(|own| Some(own.node) == canvas);
+                let scale = canvas.map_or(1.0, |canvas| canvas.scale);
+                let [left, bottom, right, top] = mask.padding.map(|v| v * scale);
+                bounds = [
+                    bounds[0] + left,
+                    bounds[1] + top,
+                    (bounds[2] - left - right).max(0.0),
+                    (bounds[3] - top - bottom).max(0.0),
+                ];
+            }
+            clip = intersect(Some(clip), bounds);
+        }
+        known.insert(id, clip);
+    }
+    clip
+}
+
+/// The letters of a text where they are in its rectangle, kept as long as
+/// it says the same in the same shape.
+#[derive(Default)]
+struct Letters {
+    made_of: Option<LettersOf>,
+    laid: Lines,
+    boxes: Vec<GlyphBox>,
+}
+
+struct LettersOf {
+    content: String,
+    settings: TextSettings,
+    size: [f32; 2],
+    typed: Option<Typed>,
+    scale: f32,
+    /// The slot of the font, whether its file came, and how often its atlas
+    /// was emptied.
+    atlas: (u32, usize, u64),
+}
+
+impl Letters {
+    /// None: the atlas is full.
+    fn follow(
+        &mut self,
+        (atlas, slot): (&mut FontAtlas, u32),
+        size: [f32; 2],
+        text: &TextSettings,
+        (content, typed): (&str, Option<Typed>),
+        scale: f32,
+    ) -> Option<()> {
+        // The caret alone moves no letters, except in one long line.
+        let typed = typed.map(|typed| Typed { off: true, ..typed });
+        let face = std::ptr::from_ref(atlas.face()) as usize;
+        let own = (slot, face, atlas.emptied);
+        if self.made_of.as_ref().is_some_and(|of| {
+            of.size == size
+                && of.scale == scale
+                && of.atlas == own
+                && of.typed == typed
+                && of.content == content
+                && same_shape(&of.settings, text)
+        }) {
+            return Some(());
+        }
+        self.made_of = None;
+        self.laid = lines_of(atlas.face(), size, text, content, typed);
+        self.boxes.clear();
+        let raster = (self.laid.font * scale).clamp(6.0, 128.0);
+        for (index, line) in self.laid.lines.iter().enumerate() {
+            let origin = [line.x, self.laid.top + self.laid.height * index as f32];
+            let letters = &self.laid.letters[line.letters.clone()];
+            let boxes = atlas.letter_boxes(letters, origin, self.laid.font, raster, false)?;
+            self.boxes.extend(boxes);
+        }
+        self.made_of = Some(LettersOf {
+            content: content.to_owned(),
+            settings: TextSettings {
+                text: String::new(),
+                ..text.clone()
+            },
+            size,
+            typed,
+            scale,
+            atlas: own,
+        });
+        Some(())
+    }
+}
+
 fn paint_text(
     painter: &mut Painter,
-    (atlas, texture): (&mut FontAtlas, u32),
+    letters: &Letters,
+    texture: u32,
     frame: &Frame,
-    text: &TextSettings,
-    (content, typed): (&str, Option<Typed>),
+    typed: Option<Typed>,
     color: [f32; 4],
     clip: Option<[f32; 4]>,
-    raster_scale: f32,
 ) {
-    let laid = lines_of(atlas.face(), frame.size, text, content, typed);
+    let laid = &letters.laid;
     let single = typed.is_some_and(|typed| !typed.multi_line);
     let width = frame.size[0];
     let none = [[0.0; 2]; 2];
@@ -1061,22 +1415,12 @@ fn paint_text(
             );
         }
     }
-    let raster = (laid.font * raster_scale).clamp(6.0, 128.0);
-    for (index, line) in laid.lines.iter().enumerate() {
-        let origin = [line.x, laid.top + laid.height * index as f32];
-        let letters = &laid.letters[line.letters.clone()];
-        match atlas.letter_boxes(letters, origin, laid.font, raster, false) {
-            Some(boxes) => {
-                for (rect, uv) in boxes {
-                    // What is beyond a field is not seen.
-                    if single && (rect[0] < -1.0 || rect[0] + rect[2] > width + 1.0) {
-                        continue;
-                    }
-                    painter.quad(frame, rect, uv, color, Some(texture), clip);
-                }
-            }
-            None => painter.full = true,
+    for (rect, uv) in &letters.boxes {
+        // What is beyond a field is not seen.
+        if single && (rect[0] < -1.0 || rect[0] + rect[2] > width + 1.0) {
+            continue;
         }
+        painter.quad(frame, *rect, *uv, color, Some(texture), clip);
     }
     let caret = typed.filter(|typed| !typed.off);
     if let Some((at, ..)) = caret.and_then(|typed| typed.caret) {
@@ -1122,12 +1466,9 @@ mod tests {
                 None,
                 Some([0.0, 0.0, 100.0, 100.0]),
             );
-            let corners = painter
-                .triangles
-                .iter()
-                .flat_map(|triangle| triangle.points);
+            let corners = painter.vertices.iter();
             let sides: Vec<f32> = corners
-                .map(|point| if across { point.y } else { point.x })
+                .map(|corner| corner.position[usize::from(across)])
                 .collect();
             let low = sides.iter().copied().fold(f32::MAX, f32::min);
             let high = sides.iter().copied().fold(f32::MIN, f32::max);
@@ -1184,7 +1525,6 @@ mod tests {
         };
         let nodes = [node(1, None), node(2, Some(1)), node(3, Some(1))];
         let widgets = WidgetRuntime::default();
-        let parents = BTreeMap::from([(2, 1), (3, 1)]);
         let format = axiom_render::gpu3d::wgpu::TextureFormat::Rgba8Unorm;
         let mut renderer = pollster::block_on(Renderer3d::offscreen(&context, format)).unwrap();
         let draw = |painter: &mut CanvasPainter, renderer: &mut Renderer3d, text: &str| {
@@ -1194,9 +1534,9 @@ mod tests {
                 components: &components,
                 layout: &layout,
                 widgets: &widgets,
-                parents: &parents,
                 world: &|_| None,
                 stamp: None,
+                touched: &|_| None,
             };
             renderer.effects_mut().clear();
             painter.draw(renderer, &scene).unwrap();
@@ -1218,7 +1558,7 @@ mod tests {
         let mut uploader = renderer.uploader();
         let components = make("Hello");
         let layout = crate::ui::layout(&components, &nodes, [160.0, 120.0]);
-        let (folder, others, texts) = (root.clone(), parents.clone(), widgets.clone());
+        let (folder, texts) = (root.clone(), widgets.clone());
         let (mut ahead, held) = std::thread::spawn(move || {
             let mut painter = CanvasPainter::default();
             painter.set_root(&folder);
@@ -1226,9 +1566,9 @@ mod tests {
                 components: &components,
                 layout: &layout,
                 widgets: &texts,
-                parents: &others,
                 world: &|_| None,
                 stamp: None,
+                touched: &|_| None,
             };
             painter.read_ahead(&mut uploader, &scene).unwrap();
             (painter, uploader.take_effects())
@@ -1242,6 +1582,161 @@ mod tests {
         assert!(draw(&mut ahead, &mut renderer, "Hello") == want);
         assert!(draw(&mut ahead, &mut renderer, "World") == later);
         assert_eq!(ahead.take_errors(), Vec::<String>::new());
+    }
+
+    /// Whatever is changed one after another, a painter that keeps what it
+    /// drew shows the same as one that never drew before.
+    #[test]
+    fn what_is_kept_is_what_would_be_drawn() {
+        use crate::ui_state::{Tracked, UiState};
+        use axiom_render::gpu3d::{wgpu, GpuContext};
+        use serde_json::json;
+        let Ok(context) = pollster::block_on(GpuContext::headless()) else {
+            eprintln!("no GPU adapter; skipped");
+            return;
+        };
+        let place = |x: i32, y: i32, w: i32, h: i32| {
+            json!({"anchor_min": [0, 1], "anchor_max": [0, 1], "pivot": [0, 1],
+                "anchored_position": [x, -y], "size_delta": [w, h]})
+        };
+        // Cells of a picture and a text that lie over each other in part, a
+        // button, a group, and a mask with a text that is larger.
+        let mut value = json!({
+            "canvases": {"1": {}},
+            "rect_transforms": {"2": place(0, 0, 200, 150), "30": place(120, 10, 50, 30),
+                "31": place(10, 100, 60, 20), "32": place(0, 0, 200, 40)},
+            "images": {"30": {"color": [0.2, 0.5, 0.2, 1.0]}}, "texts": {
+                "32": {"text": "behind the mask", "font_size": 20, "color": [1, 1, 0, 1]}},
+            "canvas_groups": {"2": {}}, "buttons": {"30": {}}, "rect_masks": {"31": {}}
+        });
+        let mut nodes = vec![(1, None), (2, Some(1))];
+        for at in 0..6 {
+            let (image, text) = (10 + at * 2, 11 + at * 2);
+            let color = [0.1 * at as f32, 0.2, 0.6, 0.8];
+            value["rect_transforms"][image.to_string()] = place(at * 14 + 5, at * 9 + 5, 40, 24);
+            value["rect_transforms"][text.to_string()] = place(4, 4, 34, 18);
+            value["images"][image.to_string()] = json!({ "color": color });
+            value["texts"][text.to_string()] = json!({"text": format!("{at}{at}"),
+                "font_size": 14, "color": [1, 1, 1, 1], "horizontal_overflow": "overflow",
+                "vertical_overflow": "overflow"});
+            nodes.extend([(image as u32, Some(2)), (text as u32, Some(image as u32))]);
+        }
+        nodes.extend([(30, Some(1)), (31, Some(1)), (32, Some(31))]);
+        let nodes: Vec<crate::ui::UiNode> = (nodes.into_iter())
+            .map(|(node, parent)| crate::ui::UiNode {
+                node,
+                parent,
+                alive: true,
+            })
+            .collect();
+        let components: UiComponents = serde_json::from_value(value).unwrap();
+        let mut widgets = WidgetRuntime::new(&components);
+        let mut components = Tracked::from(components);
+        let mut state = UiState::default();
+        let mut layout = UiLayout::default();
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let mut renderer = pollster::block_on(Renderer3d::offscreen(&context, format)).unwrap();
+        let mut other = pollster::block_on(Renderer3d::offscreen(&context, format)).unwrap();
+        let mut kept = CanvasPainter::default();
+        let mut bytes = Vec::new();
+        let hover = |widgets: &mut WidgetRuntime, layout: &UiLayout, ui: &Tracked, kind| {
+            widgets.event(ui, layout, 30, &crate::events::EventData::new(kind));
+        };
+        for step in 0..16 {
+            match step {
+                1 => components.look_mut(15).texts.get_mut(&15).unwrap().text = "79".into(),
+                2 => components.look_mut(16).images.get_mut(&16).unwrap().color = [1.0; 4],
+                3 => components.look_mut(13).texts.get_mut(&13).unwrap().text = "long one".into(),
+                4 => drop(widgets.texts.insert(17, "41".into())),
+                5 => drop(widgets.texts.insert(17, "a script's".into())),
+                6 => drop(widgets.texts.remove(&17)),
+                7 => {
+                    let rects = &mut components.place_mut(18).rect_transforms;
+                    rects.get_mut(&18).unwrap().anchored_position = [90.0, -70.0];
+                }
+                8 => components.look_mut(18).images.get_mut(&18).unwrap().color = [0.0; 4],
+                9 => components.look_mut(18).images.get_mut(&18).unwrap().color = [0.5; 4],
+                10 => {
+                    components
+                        .place_mut(2)
+                        .canvas_groups
+                        .get_mut(&2)
+                        .unwrap()
+                        .alpha = 0.5
+                }
+                11 => hover(
+                    &mut widgets,
+                    &layout,
+                    &components,
+                    crate::events::EventKind::PointerEnter,
+                ),
+                12 => hover(
+                    &mut widgets,
+                    &layout,
+                    &components,
+                    crate::events::EventKind::PointerDown,
+                ),
+                13 => components.look_mut(32).texts.get_mut(&32).unwrap().text = "another".into(),
+                14 => {
+                    components
+                        .look_mut(11)
+                        .texts
+                        .get_mut(&11)
+                        .unwrap()
+                        .font_size = 22.0
+                }
+                // Anything, nobody knows where.
+                15 => components.texts.get_mut(&21).unwrap().text = "?".into(),
+                _ => {}
+            }
+            state.see(&components, [0; 2], nodes.clone());
+            state.lay_out(&components, &widgets, [200.0, 150.0], &mut layout);
+            let stamp = state.stamp(&components);
+            let shot = |painter: &mut CanvasPainter, renderer: &mut Renderer3d| {
+                renderer.effects_mut().clear();
+                let scene = CanvasScene {
+                    components: &components,
+                    layout: &layout,
+                    widgets: &widgets,
+                    world: &|_| None,
+                    stamp: Some(stamp),
+                    touched: &|since| {
+                        let mut touched = components.touched(since[0])?;
+                        touched.extend(state.moved(since[1])?);
+                        Some(touched)
+                    },
+                };
+                painter.draw(renderer, &scene).unwrap();
+                let mut target = None;
+                let camera = axiom_render::scene3d::Camera3d::default();
+                renderer
+                    .render_to(&mut target, [200, 150], &[], &camera)
+                    .unwrap();
+                let bytes = renderer.stats().screen_uploaded_bytes;
+                (context.read_pixels(target.unwrap().texture()), bytes)
+            };
+            let (seen, uploaded) = shot(&mut kept, &mut renderer);
+            bytes.push(uploaded);
+            // At times the card has another drawing in between.
+            let on = if step % 4 == 3 {
+                &mut renderer
+            } else {
+                &mut other
+            };
+            let (fresh, _) = shot(&mut CanvasPainter::default(), on);
+            let far = (seen.iter().zip(&fresh)).filter(|(a, b)| a.abs_diff(**b) > 0);
+            let worst = far.clone().map(|(a, b)| a.abs_diff(*b)).max();
+            // Letters are at other places of an atlas: rounding.
+            assert!(
+                worst.is_none_or(|worst| worst <= 1),
+                "step {step}: {} by {worst:?}",
+                far.count()
+            );
+        }
+        // The two letters of a text, and not one more.
+        let letters = 2 * 6 * std::mem::size_of::<ScreenVertex>();
+        assert!(bytes[0] > letters * 8, "{bytes:?}");
+        assert_eq!([bytes[1], bytes[2]], [letters, letters / 2], "{bytes:?}");
     }
 
     #[test]

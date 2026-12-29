@@ -61,6 +61,8 @@ mod stock;
 pub mod text_mesh;
 pub mod ui;
 #[cfg(feature = "render")]
+mod ui_batches;
+#[cfg(feature = "render")]
 pub mod ui_canvas;
 pub mod ui_document;
 pub mod ui_edit;
@@ -2627,13 +2629,9 @@ impl Game {
         self.stage.navigation.as_ref()
     }
 
-    /// Lay out the canvases for the current screen size.
-    fn step_ui(&mut self) {
-        let Some(components) = &self.stage.ui else {
-            return;
-        };
-        // Canvases, what is under them, and their parents: in the order of
-        // the scene.
+    /// Canvases, what is under them, and their parents: in the order of the
+    /// scene.
+    fn interface_nodes(&self, components: &ui::UiComponents) -> Vec<ui::UiNode> {
         let mut involved = BTreeSet::new();
         for canvas in components.canvases.keys() {
             let Some(&index) = self.stage.index.get(canvas) else {
@@ -2648,7 +2646,7 @@ impl Game {
                 parent = self.stage.objects[at].parent;
             }
         }
-        let nodes: Vec<ui::UiNode> = involved
+        involved
             .into_iter()
             .map(|index| (index, &self.stage.objects[index]))
             .filter(|(index, object)| object.extra_of.is_none() && self.stage.alive(*index))
@@ -2657,10 +2655,25 @@ impl Game {
                 parent: object.parent.map(|parent| self.stage.objects[parent].node),
                 alive: true,
             })
-            .collect();
+            .collect()
+    }
+
+    /// Lay out the canvases for the current screen size.
+    fn step_ui(&mut self) {
+        let Some(components) = &self.stage.ui else {
+            return;
+        };
+        // Only when an object came, went or has another parent.
+        let family = [self.stage.family, self.stage.world.census()];
+        if self.stage.ui_state.outdated(components, family) {
+            let nodes = self.interface_nodes(components);
+            self.stage.ui_state.see(components, family, nodes);
+        }
         // Scroll Rects spring back and coast on the last layout.
+        let Some(components) = &self.stage.ui else {
+            return;
+        };
         let (state, widgets) = (&mut self.stage.ui_state, &mut self.stage.widgets);
-        state.see(components, nodes);
         let scroll_rects = &state.controls.scroll_rects;
         widgets.tick_of(
             components,
@@ -2668,9 +2681,8 @@ impl Game {
             &self.stage.ui_layout,
             FIXED_DT as f32,
         );
-        if let Some(layout) = state.lay_out(components, widgets, self.stage.screen) {
-            self.stage.ui_layout = layout;
-        }
+        let layout = &mut self.stage.ui_layout;
+        state.lay_out(components, widgets, self.stage.screen, layout);
     }
 
     /// The UI controls' values and states.
@@ -2688,6 +2700,14 @@ impl Game {
     pub fn ui_stamp(&self) -> Option<[u64; 2]> {
         let components = self.stage.ui.as_ref()?;
         Some(self.stage.ui_state.stamp(components))
+    }
+
+    /// The elements that may look different since the stamp was that, or are
+    /// at another place; None: any.
+    pub fn ui_touched(&self, [looks, places]: [u64; 2]) -> Option<BTreeSet<u32>> {
+        let mut touched = self.stage.ui.as_ref()?.touched(looks)?;
+        touched.extend(self.stage.ui_state.moved(places)?);
+        Some(touched)
     }
 
     /// How often the interface was laid out since the start.

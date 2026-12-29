@@ -745,7 +745,7 @@ pub struct EventData {
 }
 
 impl EventData {
-    fn new(kind: EventKind) -> Self {
+    pub(crate) fn new(kind: EventKind) -> Self {
         Self {
             kind,
             button: 0,

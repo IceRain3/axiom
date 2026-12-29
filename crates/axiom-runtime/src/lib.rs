@@ -44,6 +44,13 @@ pub struct World {
     systems: Vec<state::System>,
     checkpoints: std::collections::BTreeMap<u32, state::Snapshot>,
     next_checkpoint: u32,
+    /// Another number whenever an entity came or went.
+    census: u64,
+}
+
+fn another() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 impl World {
@@ -59,6 +66,7 @@ impl World {
             .checked_add(1)
             .ok_or_else(|| Error("entity IDs exhausted".into()))?;
         self.next_id = id;
+        self.census = another();
         self.indices.insert(id, self.entities.len());
         self.entities.push(Entity {
             id,
@@ -75,6 +83,11 @@ impl World {
     }
 
     /// Whether the entity is in the world (parked ones are not).
+    /// A number that is the same as long as the same entities are there.
+    pub fn census(&self) -> u64 {
+        self.census
+    }
+
     pub fn contains(&self, id: u32) -> bool {
         self.indices.contains_key(&id)
     }
@@ -96,6 +109,7 @@ impl World {
 
     pub fn despawn(&mut self, id: u32) -> Result<()> {
         let index = self.index(id)?;
+        self.census = another();
         self.indices.remove(&id);
         self.components.remove_entity(id);
         self.entities.swap_remove(index);
@@ -110,6 +124,7 @@ impl World {
     /// keeps its ID and values (an inactive object).
     pub fn park(&mut self, id: u32) -> Result<()> {
         let index = self.index(id)?;
+        self.census = another();
         self.indices.remove(&id);
         let entity = self.entities.swap_remove(index);
         if let Some(moved) = self.entities.get(index) {
@@ -126,6 +141,7 @@ impl World {
             .parked
             .remove(&id)
             .ok_or_else(|| Error(format!("entity {id} is not parked")))?;
+        self.census = another();
         self.indices.insert(id, self.entities.len());
         self.entities.push(parked.entity);
         self.components.unpark(parked.components);

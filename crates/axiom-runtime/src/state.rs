@@ -278,6 +278,7 @@ impl World {
         self.parked = snapshot.parked;
         self.entities = snapshot.entities;
         self.indices = snapshot.indices;
+        self.census = crate::another();
         self.tick = snapshot.tick;
         self.components = snapshot.components;
         self.systems = snapshot.systems;
@@ -326,6 +327,7 @@ impl World {
         self.components.absorb(other.components, &id);
         for mut entity in other.entities {
             entity.id = id(entity.id);
+            self.census = crate::another();
             for (entities, indices) in [
                 (&mut self.entities, &mut self.indices),
                 (&mut snapshot.entities, &mut snapshot.indices),
@@ -367,6 +369,7 @@ impl World {
             self.components.remove_entity(id);
             self.parked.remove(&id);
         }
+        self.census = crate::another();
         keep(&mut self.entities, &mut self.indices, ids);
         if let Some(snapshot) = self.checkpoints.get_mut(&checkpoint) {
             for &id in ids {

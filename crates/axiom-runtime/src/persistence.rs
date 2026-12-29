@@ -114,6 +114,7 @@ impl World {
         Ok(Self {
             entities: state.entities,
             indices,
+            census: crate::another(),
             components,
             parked: Default::default(),
             tick: state.tick,

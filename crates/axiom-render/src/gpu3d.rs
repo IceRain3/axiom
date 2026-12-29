@@ -852,6 +852,8 @@ pub struct RenderStats {
     pub shadow_draw_calls: usize,
     pub shadow_uploaded_bytes: usize,
     pub post_draw_calls: usize,
+    /// Of the interface.
+    pub screen_uploaded_bytes: usize,
     pub extension_passes: usize,
     /// Draws of the effect passes (projectors, transparent, lens flares).
     pub effect_draw_calls: usize,
@@ -2859,6 +2861,7 @@ impl Renderer3d {
         let mut shadow_uploaded_bytes = 0;
         let mut post_draw_calls = 0;
         let mut extension_passes = 0;
+        let mut screen_uploaded_bytes = 0;
         let mut effect_draw_calls = 0;
         let keep_depth = self.effect_gpu.active(&self.effect_frame) || !glass.is_empty();
         let mut overlay = overlay;
@@ -3032,16 +3035,18 @@ impl Renderer3d {
                     extension_passes += 1;
                 }
                 FramePass::Overlay => {
-                    effect_draw_calls += self.screen.encode(
+                    let screen = self.screen.encode(
                         &self.gpu.device,
                         &self.gpu.queue,
                         &mut encoder,
                         view,
                         self.gpu.config.format,
                         viewport,
-                        &self.effect_frame.screen,
+                        (&self.effect_frame.screen_layers, &self.effect_frame.screen),
                         &self.effect_gpu,
                     );
+                    effect_draw_calls += screen.draws;
+                    screen_uploaded_bytes = screen.bytes;
                     if let Some(overlay) = overlay.take() {
                         overlay(&self.gpu.device, &self.gpu.queue, &mut encoder, view);
                     }
@@ -3064,6 +3069,7 @@ impl Renderer3d {
             shadow_draw_calls,
             shadow_uploaded_bytes,
             post_draw_calls,
+            screen_uploaded_bytes,
             extension_passes,
             effect_draw_calls,
             acquire_ms,

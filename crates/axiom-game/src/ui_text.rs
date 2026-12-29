@@ -3,7 +3,8 @@
 use crate::jobs::Job;
 use crate::ui::{Sizes, UiComponents};
 use crate::ui_widgets::{
-    HorizontalOverflow, ImageType, TextSettings, VerticalOverflow, WidgetRuntime,
+    HorizontalOverflow, ImageSettings, ImageType, Said, TextSettings, VerticalOverflow,
+    WidgetRuntime,
 };
 use ab_glyph::{Font, FontArc, GlyphId, PxScale, ScaleFont};
 use axiom_core::{Error, Result};
@@ -438,11 +439,19 @@ pub(crate) struct Measured {
     texts: BTreeMap<u32, Known>,
     /// Texts the last layout asked for.
     asked: BTreeSet<u32>,
+    /// Pictures it asked for, and what about them it knew.
+    pictures: BTreeMap<u32, (String, ImageType, [f32; 4], f32)>,
+}
+
+fn picture_shape(image: &ImageSettings) -> (String, ImageType, [f32; 4], f32) {
+    let own = image.sprite.clone();
+    (own, image.image_type, image.border, image.pixels_per_unit)
 }
 
 impl Measured {
     pub fn begin(&mut self) {
         self.asked.clear();
+        self.pictures.clear();
     }
 
     pub fn any(&self) -> bool {
@@ -463,13 +472,23 @@ impl Measured {
 
     /// Whether a text that places something is another one now.
     pub fn changed(&self, components: &UiComponents, widgets: &WidgetRuntime) -> bool {
+        let pictures = self.pictures.iter().any(|(node, known)| {
+            let image = components.images.get(node);
+            image.is_none_or(|image| {
+                (&image.sprite, image.image_type) != (&known.0, known.1)
+                    || (image.border, image.pixels_per_unit) != (known.2, known.3)
+            })
+        });
+        if self.asked.is_empty() || pictures {
+            return pictures;
+        }
+        let said = widgets.said(components);
         self.asked.iter().any(|node| {
             let (Some(known), Some(text)) = (self.texts.get(node), components.texts.get(node))
             else {
                 return true;
             };
-            !same_shape(&known.settings, text)
-                || widgets.text_of(components, *node).as_ref() != Some(&known.content)
+            !same_shape(&known.settings, text) || said.get(*node) != Some(&known.content)
         })
     }
 }
@@ -506,7 +525,7 @@ pub(crate) fn same_shape(a: &TextSettings, b: &TextSettings) -> bool {
 pub(crate) struct Contents<'a> {
     pub book: &'a Book,
     pub components: &'a UiComponents,
-    pub widgets: &'a WidgetRuntime,
+    pub said: Said<'a>,
     pub measured: &'a RefCell<Measured>,
     /// Whether fonts are waited for: before the first picture.
     pub wait: bool,
@@ -515,6 +534,9 @@ pub(crate) struct Contents<'a> {
 impl Sizes for Contents<'_> {
     fn preferred(&self, node: u32, axis: usize, width: f32) -> f32 {
         if let Some(image) = self.components.images.get(&node) {
+            let mut measured = self.measured.borrow_mut();
+            let known = measured.pictures.entry(node);
+            known.or_insert_with(|| picture_shape(image));
             let unit = 100.0 / image.pixels_per_unit.max(0.01);
             let [left, right, top, bottom] = image.border;
             return match image.image_type {
@@ -530,8 +552,7 @@ impl Sizes for Contents<'_> {
         let Some(text) = self.components.texts.get(&node) else {
             return 0.0;
         };
-        let content = self.widgets.text_of(self.components, node);
-        let content = content.unwrap_or_default();
+        let content = self.said.get(node).unwrap_or_default();
         let mut measured = self.measured.borrow_mut();
         measured.asked.insert(node);
         let face = self.book.face(&text.font, self.wait);
@@ -546,7 +567,7 @@ impl Sizes for Contents<'_> {
                 ..text.clone()
             };
             let known = Known {
-                content,
+                content: content.to_owned(),
                 settings,
                 stamp,
                 width: None,
@@ -592,7 +613,7 @@ pub fn layout_of(
     let contents = Contents {
         book: &Book::of(root),
         components,
-        widgets: &widgets,
+        said: widgets.said(components),
         measured: &measured,
         wait: true,
     };
@@ -743,7 +764,7 @@ mod tests {
             let contents = Contents {
                 book: &book,
                 components: &ui,
-                widgets: &widgets,
+                said: widgets.said(&ui),
                 measured: &measured,
                 wait,
             };

@@ -981,6 +981,33 @@ impl WidgetRuntime {
         };
     }
 
+    /// Everything but the texts of scripts, which may be many.
+    #[cfg(feature = "render")]
+    pub(crate) fn without_texts(&self) -> Self {
+        Self {
+            texts: BTreeMap::new(),
+            toggles: self.toggles.clone(),
+            sliders: self.sliders.clone(),
+            scrollbars: self.scrollbars.clone(),
+            scrolls: self.scrolls.clone(),
+            dropdowns: self.dropdowns.clone(),
+            open_dropdown: self.open_dropdown,
+            list_scroll: self.list_scroll,
+            list_grab: self.list_grab,
+            inputs: self.inputs.clone(),
+            focused: self.focused,
+            caret: self.caret.clone(),
+            caret_request: self.caret_request,
+            copied: self.copied.clone(),
+            selected: self.selected,
+            hovered: self.hovered.clone(),
+            pressed: self.pressed.clone(),
+            calls: self.calls.clone(),
+            scroll_drags: self.scroll_drags.clone(),
+            scroll_velocity: self.scroll_velocity.clone(),
+        }
+    }
+
     /// Forget the objects `gone` accepts.
     pub fn forget(&mut self, gone: impl Fn(u32) -> bool) {
         self.toggles.retain(|id, _| !gone(*id));
@@ -1073,8 +1100,19 @@ impl WidgetRuntime {
         layout: &UiLayout,
     ) -> BTreeMap<u32, [f32; 4]> {
         let mut tints = BTreeMap::new();
-        for (&node, rect) in &layout.rects {
-            let Some(selectable) = selectable(components, node) else {
+        let ui = components;
+        let controls = (ui.selectables.keys())
+            .chain(ui.buttons.keys())
+            .chain(ui.toggles.keys())
+            .chain(ui.sliders.keys())
+            .chain(ui.scrollbars.keys())
+            .chain(ui.dropdowns.keys())
+            .chain(ui.input_fields.keys());
+        let controls: BTreeSet<u32> = controls.copied().collect();
+        for node in controls {
+            let (Some(rect), Some(selectable)) =
+                (layout.rects.get(&node), selectable(components, node))
+            else {
                 continue;
             };
             let graphic = selectable.target_graphic.unwrap_or(node);
@@ -1872,6 +1910,21 @@ impl WidgetRuntime {
         components.texts.get(&node).map(|text| text.text.clone())
     }
 
+    /// The same for many: those of fields and dropdowns are looked up once.
+    pub(crate) fn said<'a>(&'a self, components: &'a UiComponents) -> Said<'a> {
+        let fields = components.input_fields.values();
+        let fields = fields.flat_map(|own| [own.text_component, own.placeholder]);
+        let lists = components.dropdowns.values().map(|own| own.caption_text);
+        let special = fields.chain(lists).flatten();
+        Said {
+            special: special
+                .filter_map(|node| Some((node, self.text_of(components, node)?)))
+                .collect(),
+            widgets: self,
+            components,
+        }
+    }
+
     /// Objects hidden now: check marks of toggles that are off.
     pub fn hidden(&self, components: &UiComponents) -> BTreeSet<u32> {
         let all: Vec<u32> = components.toggles.keys().copied().collect();
@@ -1897,8 +1950,9 @@ impl WidgetRuntime {
     ) -> crate::ui::UiLayout {
         let mut state = crate::ui_state::UiState::default();
         state.take(components, nodes);
-        let layout = state.lay_out(components, self, screen);
-        layout.unwrap_or_default()
+        let mut layout = UiLayout::default();
+        state.lay_out(&components.clone().into(), self, screen, &mut layout);
+        layout
     }
 
     /// A control's value for scripts (`ctx.value`).
@@ -1955,6 +2009,30 @@ impl WidgetRuntime {
             }
             WidgetValue::None => {}
         }
+    }
+}
+
+/// What the texts of an interface say.
+pub(crate) struct Said<'a> {
+    special: BTreeMap<u32, String>,
+    widgets: &'a WidgetRuntime,
+    components: &'a UiComponents,
+}
+
+impl Said<'_> {
+    /// Whether a text belongs to a field or a dropdown.
+    #[cfg(feature = "render")]
+    pub fn special(&self) -> impl Iterator<Item = u32> + '_ {
+        self.special.keys().copied()
+    }
+
+    pub fn get(&self, node: u32) -> Option<&str> {
+        let special = self.special.get(&node);
+        let own = || self.components.texts.get(&node).map(|text| &text.text);
+        let text = special
+            .or_else(|| self.widgets.texts.get(&node))
+            .or_else(own)?;
+        Some(text)
     }
 }
 

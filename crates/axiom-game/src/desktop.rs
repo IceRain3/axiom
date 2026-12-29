@@ -1787,7 +1787,6 @@ impl DesktopGame {
         let particles: Vec<String> = game.particles.images().map(str::to_owned).collect();
         let size = renderer.size();
         let interface = game.runtime.interface_at(size.map(|side| side as f32));
-        let parents = game.settings.parents.clone();
         let mut uploader = renderer.uploader();
         let (tell, given) = std::sync::mpsc::channel();
         std::thread::Builder::new()
@@ -1817,9 +1816,9 @@ impl DesktopGame {
                                 components: &interface.components,
                                 layout: &interface.layout,
                                 widgets: &interface.widgets,
-                                parents: &parents,
                                 world: &world,
                                 stamp: None,
+                                touched: &|_| None,
                             },
                         )?;
                     }
@@ -2605,9 +2604,9 @@ impl DesktopGame {
                     components,
                     layout: game.ui_layout(),
                     widgets: game.widgets(),
-                    parents: &self.settings.parents,
                     world: &world,
                     stamp: game.ui_stamp(),
+                    touched: &|since| game.ui_touched(since),
                 },
             )?;
         }
@@ -2766,9 +2765,9 @@ impl DesktopGame {
             components,
             layout: game.ui_layout(),
             widgets: game.widgets(),
-            parents: &self.settings.parents,
             world: &world,
             stamp: None,
+            touched: &|_| None,
         };
         if let Some(at) = self.canvas.caret_at(&scene, &request) {
             self.runtime.place_caret(at, request.select);

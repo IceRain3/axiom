@@ -155,7 +155,7 @@ impl Host {
                     .read_lock::<Array>()
                     .is_some_and(|items| items.len() == 3)
                     || vector(value).is_some();
-                if let Some(color) = graphic_mut(self.ui_edit(node), node) {
+                if let Some(color) = graphic_mut(self.ui_look(node), node) {
                     let alpha = if three { color[3] } else { new[3] };
                     *color = [new[0], new[1], new[2], alpha];
                 }
@@ -170,7 +170,7 @@ impl Host {
                 if !has(&|ui| ui.images.contains_key(&node) || ui.raw_images.contains_key(&node)) {
                     return none("Image");
                 }
-                let ui = self.ui_edit(node);
+                let ui = self.ui_look(node);
                 if let Some(image) = ui.images.get_mut(&node) {
                     path.clone_into(&mut image.sprite);
                 } else if let Some(image) = ui.raw_images.get_mut(&node) {
@@ -182,7 +182,7 @@ impl Host {
                 if !has(&|ui| ui.images.contains_key(&node)) {
                     return none("Image");
                 }
-                if let Some(image) = self.ui_edit(node).images.get_mut(&node) {
+                if let Some(image) = self.ui_look(node).images.get_mut(&node) {
                     image.fill_amount = amount;
                 }
             }
@@ -211,7 +211,7 @@ impl Host {
                 if !has(&|ui| ui.texts.contains_key(&node)) {
                     return none("Text");
                 }
-                if let Some(text) = self.ui_edit(node).texts.get_mut(&node) {
+                if let Some(text) = self.ui_look(node).texts.get_mut(&node) {
                     if key == "font" {
                         path.as_deref().unwrap_or("").clone_into(&mut text.font);
                     } else {
@@ -269,7 +269,15 @@ impl Host {
     /// The elements, once what `node` had at the start is kept.
     fn ui_edit(&mut self, node: u32) -> &mut UiComponents {
         self.stage.keep_ui(node);
-        self.stage.ui.get_or_insert_with(Default::default)
+        let ui = self.stage.ui.get_or_insert_with(Default::default);
+        ui.place_mut(node)
+    }
+
+    /// The same for what an element looks like, not where it is.
+    fn ui_look(&mut self, node: u32) -> &mut UiComponents {
+        self.stage.keep_ui(node);
+        let ui = self.stage.ui.get_or_insert_with(Default::default);
+        ui.look_mut(node)
     }
 }
 
@@ -278,16 +286,19 @@ impl crate::stage::Stage {
     pub(crate) fn fade_ui(&mut self, node: u32, alpha: f32) {
         self.keep_ui(node);
         let ui = self.ui.get_or_insert_with(Default::default);
-        if let Some(group) = ui.canvas_groups.get_mut(&node) {
-            group.alpha = alpha;
-        } else if let Some(color) = graphic_mut(ui, node) {
+        if ui.canvas_groups.contains_key(&node) {
+            if let Some(group) = ui.place_mut(node).canvas_groups.get_mut(&node) {
+                group.alpha = alpha;
+            }
+        } else if let Some(color) = graphic_mut(ui.look_mut(node), node) {
             color[3] = alpha;
         }
     }
 
     pub(crate) fn paint_ui(&mut self, node: u32, to: [f32; 4]) {
         self.keep_ui(node);
-        if let Some(color) = graphic_mut(self.ui.get_or_insert_with(Default::default), node) {
+        let ui = self.ui.get_or_insert_with(Default::default);
+        if let Some(color) = graphic_mut(ui.look_mut(node), node) {
             *color = to;
         }
     }

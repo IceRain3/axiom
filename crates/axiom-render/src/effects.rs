@@ -71,6 +71,102 @@ pub struct ScreenBatch {
     pub vertices: Vec<ScreenVertex>,
 }
 
+/// Batches that stay as they are for many frames: the card keeps them, and
+/// gets only what is different later.
+#[derive(Debug, Clone)]
+pub struct ScreenLayer {
+    pub(crate) id: u64,
+    pub(crate) base: std::sync::Arc<ScreenBase>,
+    /// Vertices that are others now, by where they begin.
+    pub(crate) patches: std::collections::BTreeMap<u32, (u64, Vec<ScreenVertex>)>,
+}
+
+#[derive(Debug)]
+pub(crate) struct ScreenBase {
+    pub id: u64,
+    /// The picture, the clip and how many vertices of each draw.
+    pub runs: Vec<(Option<u32>, Option<[u32; 4]>, u32)>,
+    pub vertices: Vec<ScreenVertex>,
+}
+
+fn layer_number() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+impl ScreenLayer {
+    pub fn new(batches: &[ScreenBatch]) -> Result<Self> {
+        check_screen(batches, 0)?;
+        let runs = batches.iter().filter(|batch| !batch.vertices.is_empty());
+        let runs = runs.map(|batch| (batch.texture, batch.clip, batch.vertices.len() as u32));
+        let count = batches.iter().map(|batch| batch.vertices.len()).sum();
+        let mut vertices = Vec::with_capacity(count);
+        for batch in batches {
+            vertices.extend_from_slice(&batch.vertices);
+        }
+        Ok(Self {
+            id: layer_number(),
+            base: std::sync::Arc::new(ScreenBase {
+                id: layer_number(),
+                runs: runs.collect(),
+                vertices,
+            }),
+            patches: Default::default(),
+        })
+    }
+
+    pub fn draws(&self) -> usize {
+        self.base.runs.len()
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.base.vertices.len()
+    }
+
+    /// The same with other vertices from some places on. None: there would
+    /// be so many that it is better made anew.
+    pub fn patched(&self, changes: Vec<(u32, Vec<ScreenVertex>)>) -> Option<Self> {
+        let mut layer = self.clone();
+        for (from, vertices) in changes {
+            let end = from as usize + vertices.len();
+            if end > self.len() || !vertices.iter().all(finite) {
+                return None;
+            }
+            layer.patches.insert(from, (layer_number(), vertices));
+        }
+        let count: usize = layer.patches.values().map(|(_, own)| own.len()).sum();
+        layer.id = layer_number();
+        (count * 4 <= self.len().max(4096)).then_some(layer)
+    }
+
+    /// As it is drawn, for tests.
+    pub fn vertices(&self) -> Vec<ScreenVertex> {
+        let mut out = self.base.vertices.clone();
+        for (from, (_, own)) in &self.patches {
+            let from = *from as usize;
+            out[from..from + own.len()].copy_from_slice(own);
+        }
+        out
+    }
+}
+
+fn finite(vertex: &ScreenVertex) -> bool {
+    let parts = vertex.position.iter().chain(&vertex.uv);
+    parts.chain(&vertex.color).all(|part| part.is_finite())
+}
+
+fn check_screen(batches: &[ScreenBatch], more: usize) -> Result<()> {
+    let count: usize = batches.iter().map(|batch| batch.vertices.len()).sum();
+    if count + more > MAX_SCREEN_VERTICES
+        || batches.iter().any(|batch| {
+            !batch.vertices.len().is_multiple_of(3) || !batch.vertices.iter().all(finite)
+        })
+    {
+        return Err(Error("invalid screen-space UI".into()));
+    }
+    Ok(())
+}
+
 /// The sky behind the scene (where nothing was drawn): a gradient of top,
 /// horizon and ground colours, or an equirectangular image.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -395,6 +491,8 @@ pub struct EffectFrame {
     pub masks: Vec<SpriteMaskDraw>,
     /// Screen-space UI, drawn in order over the post-processed image.
     pub screen: Vec<ScreenBatch>,
+    /// The same, under `screen`, that is kept from frame to frame.
+    pub screen_layers: Vec<std::sync::Arc<ScreenLayer>>,
     /// The sky, drawn behind everything.
     pub sky: Option<SkyDraw>,
     /// The editor's ground grid, over the sky and under the effects.
@@ -414,6 +512,7 @@ impl EffectFrame {
         self.particle_runs.clear();
         self.masks.clear();
         self.screen.clear();
+        self.screen_layers.clear();
         self.sky = None;
         self.grid = None;
     }
@@ -460,22 +559,8 @@ impl EffectFrame {
                 return Err(Error("invalid grid".into()));
             }
         }
-        let screen: usize = self.screen.iter().map(|batch| batch.vertices.len()).sum();
-        if screen > MAX_SCREEN_VERTICES
-            || self.screen.iter().any(|batch| {
-                !batch.vertices.len().is_multiple_of(3)
-                    || !batch.vertices.iter().all(|vertex| {
-                        vertex
-                            .position
-                            .iter()
-                            .chain(&vertex.uv)
-                            .chain(&vertex.color)
-                            .all(|v| v.is_finite())
-                    })
-            })
-        {
-            return Err(Error("invalid screen-space UI".into()));
-        }
+        let layers = self.screen_layers.iter();
+        check_screen(&self.screen, layers.map(|layer| layer.len()).sum())?;
         if self.alpha.len() > MAX_EFFECT_VERTICES
             || self.additive.len() > MAX_EFFECT_VERTICES
             || !self.alpha.len().is_multiple_of(3)
