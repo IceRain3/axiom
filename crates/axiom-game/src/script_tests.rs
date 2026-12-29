@@ -2993,3 +2993,61 @@ fn lists_are_taken_out_of_variables_functions_see() {
         assert_eq!(unbound(from), to);
     }
 }
+
+/// Fog is a setting of the scene that scripts change by parts; a new game
+/// has the scene's again.
+#[test]
+fn scripts_change_the_fog() {
+    use axiom_core::fog::{Fog, FogKind};
+    let code = r##"
+fn update(ctx) {
+    if ctx.frame == 1 { ctx.state.first = `${ctx.fog.enabled} ${ctx.fog.kind} ${ctx.fog.end}`; }
+    if ctx.frame == 2 { ctx.fog = #{ density: 0.25, color: color(0.5, 0.25, 0.125) }; }
+    if ctx.frame == 3 { ctx.fog.density = 0.5; ctx.fog.kind = "linear"; }
+    if ctx.frame == 4 { ctx.fog.enabled = false; }
+    if ctx.frame == 5 {
+        ctx.state.why = "";
+        for wrong in [1, #{ density: 7 }, #{ kind: "thick" }, #{ far: 1 }, #{ color: 2 }] {
+            try { ctx.fog = wrong; } catch (error) { ctx.state.why += error + "; "; }
+        }
+    }
+}"##;
+    let own = Fog {
+        end: 40.0,
+        ..Default::default()
+    };
+    let places = [(1, "One", None, [0.0; 3])];
+    let scripts = [script(1, "One", code)];
+    let mut game = game_with(&scene(&places), vec![], &scripts, |setup| {
+        setup.set_fog(own)
+    });
+    steps(&mut game, 1);
+    assert_eq!(game.fog(), own);
+    steps(&mut game, 1);
+    let mut wanted = Fog {
+        enabled: true,
+        density: 0.25,
+        color: [0.5, 0.25, 0.125],
+        ..own
+    };
+    assert_eq!(game.fog(), wanted);
+    steps(&mut game, 1);
+    (wanted.density, wanted.kind) = (0.5, FogKind::Linear);
+    assert_eq!(game.fog(), wanted);
+    steps(&mut game, 2);
+    wanted.enabled = false;
+    assert_eq!(game.fog(), wanted, "nothing wrong is taken");
+    assert_eq!(text(&game, 1, "first"), "false exponential 40.0");
+    let why = text(&game, 1, "why");
+    for part in [
+        "fog must be a map",
+        "density of the fog is from 0 to 1, not 7",
+        "fog.kind is one of linear, exponential, exponential_squared, not thick",
+        "fog has no far",
+        "fog.color",
+    ] {
+        assert!(why.contains(part), "{part}: {why}");
+    }
+    game.reset().unwrap();
+    assert_eq!(game.fog(), own);
+}

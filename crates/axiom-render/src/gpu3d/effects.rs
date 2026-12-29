@@ -64,6 +64,7 @@ struct EffectCamera {
     right: [f32; 4],
     up: [f32; 4],
     viewport: [f32; 4],
+    fog: [[f32; 4]; 2],
 }
 
 #[repr(C)]
@@ -910,6 +911,7 @@ impl EffectRenderer {
         viewport: [u32; 4],
         camera: &Camera3d,
         view_projection: Mat4,
+        fog: [[f32; 4]; 2],
         frame: &EffectFrame,
         // Draws the transparent meshes: over the sky and what lies on the
         // ground, under sprites and particles.
@@ -929,6 +931,7 @@ impl EffectRenderer {
             right: right.extend(0.0).to_array(),
             up: up.extend(0.0).to_array(),
             viewport: [x as f32, y as f32, width as f32, height as f32],
+            fog,
         };
         queue.write_buffer(&self.camera, 0, bytemuck::bytes_of(&uniform));
         let depth_group = device.create_bind_group(&wgpu::BindGroupDescriptor {

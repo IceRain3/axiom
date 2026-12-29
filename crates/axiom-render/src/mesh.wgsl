@@ -23,6 +23,9 @@ struct Camera {
     game_values: array<vec4<f32>, 4>,
     // For what is drawn over the world: its own angle, all of it nearer.
     front_projection: mat4x4<f32>,
+    // The fog: its colour and kind, then density, start and end.
+    fog: vec4<f32>,
+    fog_shape: vec4<f32>,
 }
 @group(0) @binding(0) var<uniform> camera: Camera;
 @group(0) @binding(1) var shadow_depth: texture_depth_2d_array;
@@ -329,6 +332,20 @@ fn shade(in: VertexOut, hdr: bool) -> vec4<f32> {
     return color;
 }
 
+// How much of the fog's colour there is so far away (axiom_core::fog).
+fn fog_share(distance: f32) -> f32 {
+    let thick = distance * camera.fog_shape.x;
+    if camera.fog.a < 0.5 {
+        return 0.0;
+    } else if camera.fog.a < 1.5 {
+        let room = max(camera.fog_shape.z - camera.fog_shape.y, 1e-3);
+        return clamp((distance - camera.fog_shape.y) / room, 0.0, 1.0);
+    } else if camera.fog.a < 2.5 {
+        return 1.0 - exp(-thick);
+    }
+    return 1.0 - exp(-thick * thick);
+}
+
 fn shaded(in: VertexOut, hdr: bool) -> vec4<f32> {
     let alpha = surface_alpha(in);
     let geometric_normal = surface_normal(in);
@@ -336,11 +353,11 @@ fn shaded(in: VertexOut, hdr: bool) -> vec4<f32> {
     let light = safe_normalize(camera.light_direction_intensity.xyz);
     let view = safe_normalize(camera.eye.xyz - in.world);
     let albedo = textureSample(base_color, base_sampler, in.uv).rgb * in.color.rgb;
-    let fog = 1.0 - exp(-length(camera.eye.xyz - in.world) * 0.014);
+    let fog = fog_share(length(camera.eye.xyz - in.world));
     // Alpha 2 (UNLIT in scene3d.rs): effects such as particles.
     let flag = round(in.color.a);
     if flag == 2.0 {
-        return vec4<f32>(mix(albedo, vec3<f32>(0.012, 0.018, 0.032), fog), alpha);
+        return vec4<f32>(mix(albedo, camera.fog.rgb, fog), alpha);
     }
     // Alphas 4 and 5: a Mesh Renderer that receives no shadows.
     var visibility = 1.0;
@@ -387,7 +404,7 @@ fn shaded(in: VertexOut, hdr: bool) -> vec4<f32> {
     if pbr && !hdr {
         linear = linear / (vec3<f32>(1.0) + linear);
     }
-    return vec4<f32>(mix(linear, vec3<f32>(0.012, 0.018, 0.032), fog), alpha);
+    return vec4<f32>(mix(linear, camera.fog.rgb, fog), alpha);
 }
 
 @fragment

@@ -1571,5 +1571,14 @@
   "По направлению": "By direction",
   "Смешивать": "Mix",
   "По направлению — для шагов во все стороны: вперёд и вбок вместе — это полный шаг наискосок, а не наполовину стоянка": "By direction is for steps to all sides: forwards and sideways together are a whole step across, not half a stand",
-  "⚠ Скрипт пропал или не читается: {}": "⚠ The script is gone or cannot be read: {}"
+  "⚠ Скрипт пропал или не читается: {}": "⚠ The script is gone or cannot be read: {}",
+  "Туман": "Fog",
+  "Вид": "Kind",
+  "Линейный": "Linear",
+  "Экспоненциальный": "Exponential",
+  "Экспоненциальный, квадрат": "Exponential squared",
+  "Начало, м": "Start, m",
+  "Конец, м": "End, m",
+  "Густота": "Density",
+  "Линейный — от одного расстояния до другого; экспоненциальный — везде одной густоты; квадрат — рядом чисто, дальше сразу густо": "Linear: from one distance to another; exponential: the same density everywhere; squared: clear nearby, then thick at once"
 }

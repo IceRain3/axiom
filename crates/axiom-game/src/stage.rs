@@ -509,6 +509,9 @@ pub(crate) struct Stage {
     pub time_scale: f32,
     /// Numbers for all shaders of the project.
     pub game_values: [f32; 16],
+    /// The fog now, and as the scene has it.
+    pub fog: axiom_core::fog::Fog,
+    pub authored_fog: axiom_core::fog::Fog,
     pub app: crate::app::App,
     /// The keys of the actions, in a game with input settings.
     pub bindings: Option<Box<crate::bindings::Bindings>>,
@@ -1151,6 +1154,7 @@ impl Stage {
         self.time = 0.0;
         self.time_scale = 1.0;
         self.game_values = [0.0; 16];
+        self.fog = self.authored_fog;
         self.frame = 0;
         self.posed.fill(None);
     }

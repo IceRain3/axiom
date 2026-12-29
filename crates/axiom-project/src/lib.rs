@@ -129,6 +129,8 @@ pub struct Visual {
     pub shadows: bool,
     pub local_enabled: bool,
     pub normal_mapping: bool,
+    #[serde(default, skip_serializing_if = "axiom_core::fog::Fog::is_default")]
+    pub fog: axiom_core::fog::Fog,
 }
 
 impl Visual {
@@ -395,6 +397,7 @@ impl Project {
         self.visual.lighting.validate()?;
         self.visual.post.validate()?;
         self.visual.environment.validate()?;
+        self.visual.fog.validate()?;
         for (path, material) in &self.visual.materials {
             if path.is_empty()
                 || path.len() > 256
@@ -699,6 +702,7 @@ impl Project {
             setup.set_extras(self.extra_owners())?;
             setup.set_pools(self.pools.clone())?;
             setup.set_objects(self.inactive.clone(), self.tags.clone())?;
+            setup.set_fog(self.visual.fog)?;
             let mut looks = self.looks();
             for (node, known) in &shapes {
                 let set = self.meshes.shapes.get(node).cloned();
@@ -839,6 +843,7 @@ impl Project {
             local_enabled: lights.local_enabled,
             post: self.visual.post,
             environment: self.visual.environment,
+            fog: self.visual.fog,
             shadows: lights.shadows,
             normal_mapping: self.visual.normal_mapping,
             controls: Default::default(),

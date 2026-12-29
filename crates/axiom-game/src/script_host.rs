@@ -15,6 +15,7 @@ use crate::script_math::{
     Random,
 };
 use crate::stage::{DebugLine, Stage, MAX_DEBUG_LINES};
+use axiom_core::fog::{Fog, FogKind};
 use axiom_physics::{queries, Body3d};
 use glam::{Mat4, Quat, Vec2, Vec3};
 use rhai::{Array, Dynamic, ImmutableString, Map, FLOAT, INT};
@@ -317,6 +318,7 @@ pub const CTX_KEYS: &[&str] = &[
     "frame",
     "time_scale",
     "game_values",
+    "fog",
     "input_x",
     "input_z",
     "input",
@@ -424,6 +426,44 @@ fn want_color(key: &str, value: &Dynamic) -> Outcome<[f32; 3]> {
         return fail(format!("{key} parts are 0…1"));
     }
     Ok([r, g, b])
+}
+
+/// `ctx.fog = #{ density: 0.02 }`: what is not said stays, and the fog is on
+/// unless `enabled` says otherwise.
+fn want_fog(mut fog: Fog, value: &Dynamic) -> Outcome<Fog> {
+    let map = value.read_lock::<Map>();
+    let Some(map) = map.as_deref() else {
+        return fail(format!(
+            "fog must be a map like #{{ density: 0.02 }}, not {}",
+            value.type_name()
+        ));
+    };
+    fog.enabled = true;
+    for (key, value) in map {
+        let name = format!("fog.{key}");
+        match key.as_str() {
+            "enabled" => fog.enabled = want_flag(&name, value)?,
+            "color" => fog.color = want_color(&name, value)?,
+            "density" => fog.density = want_number(&name, value)?,
+            "start" => fog.start = want_number(&name, value)?,
+            "end" => fog.end = want_number(&name, value)?,
+            "kind" => {
+                let text = value.clone().into_string().unwrap_or_default();
+                let Some(kind) = FogKind::named(&text) else {
+                    let names = FogKind::NAMES.map(|(name, _)| name).join(", ");
+                    return fail(format!("fog.kind is one of {names}, not {value}"));
+                };
+                fog.kind = kind;
+            }
+            _ => {
+                return fail(format!(
+                    "fog has no {key}; it has enabled, kind, color, density, start, end"
+                ))
+            }
+        }
+    }
+    fog.validate().or_else(|error| fail(error.0))?;
+    Ok(fog)
 }
 
 /// Whether two single values (not lists) are the same.
@@ -1900,6 +1940,7 @@ impl Host {
             "frame" => Dynamic::from(stage.frame as INT),
             "time_scale" => Dynamic::from(stage.time_scale),
             "game_values" => array(&stage.game_values),
+            "fog" => crate::script_math::fog_map(&stage.fog),
             "net" => self.net_state(),
             "memory_used" => Dynamic::from(self.memory.used() as INT),
             "memory_limit" => Dynamic::from(self.memory.limit() as INT),
@@ -2037,6 +2078,7 @@ impl Host {
                 }
                 self.stage.game_values = values;
             }
+            "fog" => self.stage.fog = want_fog(self.stage.fog, value)?,
             "time_scale" => {
                 self.stage.time_scale = want_number(key, value)?.clamp(0.0, 16.0);
             }

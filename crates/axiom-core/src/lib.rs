@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 mod composition;
+pub mod fog;
 mod lifecycle;
 pub use composition::{Composition, Provider, Requirement, RoleInfo};
 pub use lifecycle::{

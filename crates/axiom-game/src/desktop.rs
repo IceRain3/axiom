@@ -469,6 +469,8 @@ pub struct DesktopSettings {
     pub local_enabled: bool,
     pub post: PostSettings,
     pub environment: EnvironmentSettings,
+    /// Until the game says another one.
+    pub fog: axiom_core::fog::Fog,
     pub shadows: ShadowSettings,
     pub normal_mapping: bool,
     pub controls: DesktopControls,
@@ -543,6 +545,7 @@ impl Default for DesktopSettings {
             local_enabled: false,
             post: PostSettings::default(),
             environment: EnvironmentSettings::default(),
+            fog: Default::default(),
             shadows: ShadowSettings::default(),
             normal_mapping: true,
             controls: DesktopControls::default(),
@@ -617,6 +620,7 @@ impl DesktopSettings {
         self.lighting.validate()?;
         self.post.validate()?;
         self.environment.validate()?;
+        self.fog.validate()?;
         self.shadows.validate()?;
         for settings in self.particles.values() {
             settings.validate()?;
@@ -636,6 +640,7 @@ impl DesktopSettings {
         })?;
         renderer.set_post_settings(self.post)?;
         renderer.set_environment(self.environment)?;
+        renderer.set_fog(self.fog)?;
         renderer.set_shadows(self.shadows)
     }
 }
@@ -2514,6 +2519,7 @@ impl DesktopGame {
         self.effects.set_image_sizes(self.effect_textures.sizes());
         renderer.set_time(game.shown_time() as f32);
         renderer.set_game_values(game.game_values());
+        renderer.set_fog(game.fog())?;
         let hidden = game.hidden_nodes();
         self.particles.set_hidden(hidden.clone());
         self.effects.set_hidden(hidden);

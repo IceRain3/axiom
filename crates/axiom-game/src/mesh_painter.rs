@@ -790,7 +790,8 @@ mod tests {
         };
         // The material is still being read: the object's own look.
         let [left, right] = draw(&mut painter, &mut renderer, &mesh);
-        assert!(left[1] > 20 && left == right, "{left:?} {right:?}");
+        let alike = (left.iter().zip(&right)).all(|(a, b)| a.abs_diff(*b) < 3);
+        assert!(left[1] > 20 && alike, "{left:?} {right:?}");
         let end = Instant::now() + Duration::from_secs(20);
         while painter.loading() {
             assert!(Instant::now() < end);

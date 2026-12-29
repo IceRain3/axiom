@@ -56,9 +56,9 @@ fn fs_particle_quad(in: ParticleOut) -> @location(0) vec4<f32> {
     if alpha <= 0.002 {
         discard;
     }
-    // The haze of the scene (mesh.wgsl); light fades out in it.
-    let fog = 1.0 - exp(-length(camera.eye.xyz - in.world) * 0.014);
-    let haze = vec3<f32>(0.012, 0.018, 0.032) * (1.0 - in.additive);
+    // Light fades out in the fog.
+    let fog = fog_share(length(camera.eye.xyz - in.world));
+    let haze = camera.fog.rgb * (1.0 - in.additive);
     let rgb = mix(in.color.rgb * texel.rgb, haze, fog);
     // Premultiplied: without its alpha the colour is only added.
     return vec4<f32>(rgb * alpha, alpha * (1.0 - in.additive));

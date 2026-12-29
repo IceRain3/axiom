@@ -7,6 +7,11 @@ use axiom_plugin_sdk::prelude::*;
 
 const PANEL: &str = "lighting";
 const CONTEXT: &str = "project_session.lighting_overview";
+const FOGS: [(&str, &str); 3] = [
+    ("linear", "Линейный"),
+    ("exponential", "Экспоненциальный"),
+    ("exponential_squared", "Экспоненциальный, квадрат"),
+];
 const KINDS: [(&str, &str, &str); 3] = [
     ("directional", "Directional Light", "солнце"),
     ("point", "Point Light", "лампа"),
@@ -51,6 +56,7 @@ fn defaults() -> Value {
         "directional": {"direction": [0.6, 1.0, 0.4], "color": [0.9, 0.82, 0.72], "intensity": 3.0},
         "environment": {"enabled": false, "intensity": 1.0, "rotation_degrees": 0.0},
         "post": {"enabled": false, "bloom": true, "exposure_ev": 0.0, "threshold": 1.0, "strength": 0.55},
+        "fog": {"enabled": false, "kind": "exponential", "color": [0.5, 0.5, 0.5], "density": 0.01, "start": 0.0, "end": 300.0},
         "shadows": true,
         "local_lights": true,
         "normal_mapping": true
@@ -146,6 +152,44 @@ fn default_sun(settings: &Value) -> Ui {
     )
 }
 
+/// The fog: far things go over into its colour.
+fn fog(settings: &Value) -> Ui {
+    let on = flag(settings, "/fog/enabled");
+    let kind = settings["fog"]["kind"].as_str().unwrap_or("exponential");
+    let mut rows = vec![toggle("Включён", on, "fog")];
+    if on {
+        let shown = FOGS.iter().find(|(key, _)| *key == kind);
+        let shown = shown.map_or(FOGS[1].1, |(_, label)| label);
+        let part = |at: usize| number(settings, &format!("/fog/color/{at}"), 0.5) as f32;
+        rows.push(Ui::property(
+            "Вид",
+            [Ui::select("", shown, FOGS.map(|(_, label)| label.to_owned()), "fog_kind")
+                .with_hint("Линейный — от одного расстояния до другого; экспоненциальный — везде одной густоты; квадрат — рядом чисто, дальше сразу густо")],
+        ));
+        rows.push(Ui::property(
+            "Цвет",
+            [Ui::color("", [part(0), part(1), part(2), 1.0], "fog_color")],
+        ));
+        if kind == "linear" {
+            for (label, key, usual) in [("Начало, м", "start", 0.0), ("Конец, м", "end", 300.0)]
+            {
+                let value = number(settings, &format!("/fog/{key}"), usual);
+                rows.push(Ui::property(
+                    label,
+                    [Ui::number("", value, 1.0, &format!("fog_{key}"))],
+                ));
+            }
+        } else {
+            let value = number(settings, "/fog/density", 0.01);
+            rows.push(Ui::property(
+                "Густота",
+                [Ui::number("", value, 0.001, "fog_density")],
+            ));
+        }
+    }
+    Ui::component("fog", "Туман", "sky", [], rows)
+}
+
 fn panel(overview: &Value) -> Ui {
     let settings = &overview["settings"];
     if !settings.is_object() {
@@ -183,6 +227,7 @@ fn panel(overview: &Value) -> Ui {
             ),
         ],
     ));
+    children.push(fog(settings));
     let mut post = vec![
         toggle("Включена", flag(settings, "/post/enabled"), "post"),
         slider(
@@ -280,6 +325,16 @@ fn apply(settings: &mut Value, action: &str, value: &Value) -> PluginResult<()> 
         "bloom" => ("/post/bloom", json!(as_flag()?)),
         "bloom_threshold" => ("/post/threshold", json!(as_number()?)),
         "bloom_strength" => ("/post/strength", json!(as_number()?)),
+        "fog" => ("/fog/enabled", json!(as_flag()?)),
+        "fog_color" => ("/fog/color", json!(floats(value, 3)?)),
+        "fog_density" => ("/fog/density", json!(as_number()?.clamp(0.0, 1.0))),
+        "fog_start" => ("/fog/start", json!(as_number()?.max(0.0))),
+        "fog_end" => ("/fog/end", json!(as_number()?.max(0.0))),
+        "fog_kind" => {
+            let known = FOGS.iter().find(|(_, label)| value == label);
+            let known = known.ok_or_else(|| PluginError::invalid("unknown kind of fog"))?;
+            ("/fog/kind", json!(known.0))
+        }
         "local_lights" => ("/local_lights", json!(as_flag()?)),
         "normal_mapping" => ("/normal_mapping", json!(as_flag()?)),
         "reset" => {
@@ -395,6 +450,18 @@ mod tests {
         assert!(lit.contains("select/4") && lit.contains("Источники света · 1"));
         assert!(!lit.contains("sun_intensity"));
         assert!(render(&mut plugin, Value::Null).contains("Нет открытого проекта"));
+        // The fog shows what its kind has, once it is on.
+        let mut foggy = overview(json!([]));
+        assert!(!render(&mut plugin, foggy.clone()).contains("fog_density"));
+        apply(&mut foggy["settings"], "fog", &json!(true)).unwrap();
+        assert!(render(&mut plugin, foggy.clone()).contains("fog_density"));
+        apply(&mut foggy["settings"], "fog_kind", &json!("Линейный")).unwrap();
+        apply(&mut foggy["settings"], "fog_end", &json!(80.0)).unwrap();
+        let ui = render(&mut plugin, foggy.clone());
+        assert!(ui.contains("fog_end") && !ui.contains("fog_density"));
+        assert_eq!(foggy["settings"]["fog"]["kind"], "linear");
+        assert_eq!(foggy["settings"]["fog"]["end"], 80.0);
+        assert!(apply(&mut foggy["settings"], "fog_kind", &json!("x")).is_err());
     }
 
     #[test]

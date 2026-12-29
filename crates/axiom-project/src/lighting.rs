@@ -14,6 +14,8 @@ pub struct LightingSettings {
     pub directional: Lighting,
     pub environment: EnvironmentSettings,
     pub post: PostSettings,
+    #[serde(default)]
+    pub fog: axiom_core::fog::Fog,
     pub shadows: bool,
     /// Point and spot lights of the rig.
     pub local_lights: bool,
@@ -24,6 +26,7 @@ impl LightingSettings {
     pub fn validate(&self) -> Result<()> {
         self.directional.validate()?;
         self.environment.validate()?;
+        self.fog.validate()?;
         self.post.validate()
     }
 }
@@ -34,6 +37,7 @@ impl Project {
             directional: self.visual.lighting.directional,
             environment: self.visual.environment,
             post: self.visual.post,
+            fog: self.visual.fog,
             shadows: self.visual.shadows,
             local_lights: self.visual.local_enabled,
             normal_mapping: self.visual.normal_mapping,
@@ -48,6 +52,7 @@ impl Project {
         visual.lighting.directional = settings.directional;
         visual.environment = settings.environment;
         visual.post = settings.post;
+        visual.fog = settings.fog;
         visual.shadows = settings.shadows;
         visual.local_enabled = settings.local_lights;
         visual.normal_mapping = settings.normal_mapping;

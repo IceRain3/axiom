@@ -121,3 +121,22 @@ fn update(ctx) {
 ```
 
 A shader that several materials share is compiled once. Materials that are in the scene from the start need no preparing: the game begins when their shaders are ready.
+
+## Fog
+
+The **Lighting** window, the section **Fog**. Far things go over into its colour. It is off by default.
+
+- **Exponential**: the same density everywhere. At a density of 0.01, 37 % of a thing's own colour is left at 100 m.
+- **Exponential squared**: clear nearby, then thick at once.
+- **Linear**: begins and is whole at distances you set.
+
+It works on meshes and particles, also on unlit ones. The sky, sprites and lines have none: choose a colour like the horizon. From a script:
+
+```rust
+fn update(ctx) {
+    ctx.fog = #{ kind: "linear", start: 20.0, end: 120.0, color: color(0.6, 0.7, 0.8) };
+    ctx.fog.end = 60.0;          // then change it by parts
+}
+```
+
+**Old scenes.** There used to be a dark fog over everything that could not be turned off: at 100 m three quarters of a colour were lost. It is gone, and far things get lighter. To have it back: exponential, density 0.014, colour (0.012, 0.018, 0.032).

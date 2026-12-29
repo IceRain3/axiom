@@ -632,6 +632,21 @@ fn register_numbers(engine: &mut Engine) {
     });
 }
 
+/// `ctx.fog` as scripts see it.
+pub fn fog_map(fog: &axiom_core::fog::Fog) -> Dynamic {
+    let [r, g, b] = fog.color;
+    let entries: [(&str, Dynamic); 6] = [
+        ("enabled", fog.enabled.into()),
+        ("kind", fog.kind.name().into()),
+        ("color", Dynamic::from(Color([r, g, b, 1.0]))),
+        ("density", fog.density.into()),
+        ("start", fog.start.into()),
+        ("end", fog.end.into()),
+    ];
+    let entries = entries.into_iter().map(|(key, value)| (key.into(), value));
+    Dynamic::from_map(entries.collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

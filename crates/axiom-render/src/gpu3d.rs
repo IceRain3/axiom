@@ -33,6 +33,7 @@ use crate::shader::{CustomShader, BUILTIN};
 use crate::shadows::{ShadowSettings, SHADOW_CASCADES};
 use crate::visibility::{Bounds, Frustum};
 use axiom_assets::{Asset, Blend, MaterialSettings, Picture, Sides, Texture};
+use axiom_core::fog::Fog;
 use axiom_core::{Error, Result};
 use axiom_runtime::MAX_ENTITIES;
 use bytemuck::{Pod, Zeroable};
@@ -94,6 +95,8 @@ struct CameraUniform {
     lamp_layers: [f32; 4],
     game_values: [f32; 16],
     front_projection: [[f32; 4]; 4],
+    /// See [`Fog::uniform`].
+    fog: [[f32; 4]; 2],
 }
 
 #[repr(C)]
@@ -1198,6 +1201,7 @@ pub struct Renderer3d {
     culling: bool,
     lighting: Lighting,
     environment: EnvironmentSettings,
+    fog: Fog,
     normal_mapping: bool,
     local_lights: Vec<LocalLight>,
     lamps: lamps::LampBuffers,
@@ -1543,6 +1547,7 @@ impl Renderer3d {
             culling: true,
             lighting: Lighting::default(),
             environment: EnvironmentSettings::default(),
+            fog: Fog::default(),
             normal_mapping: true,
             local_lights: Vec::new(),
             lamps,
@@ -1792,6 +1797,7 @@ impl Renderer3d {
         self.post_settings = PostSettings::default();
         self.lighting = Lighting::default();
         self.environment = EnvironmentSettings::default();
+        self.fog = Fog::default();
         self.local_lights.clear();
         self.background = DEFAULT_BACKGROUND;
         self.normal_mapping = true;
@@ -1939,6 +1945,17 @@ impl Renderer3d {
     pub fn set_environment(&mut self, settings: EnvironmentSettings) -> Result<()> {
         settings.validate()?;
         self.environment = settings;
+        Ok(())
+    }
+
+    pub fn fog(&self) -> Fog {
+        self.fog
+    }
+
+    /// The fog over meshes and particles; the sky and sprites have none.
+    pub fn set_fog(&mut self, fog: Fog) -> Result<()> {
+        fog.validate()?;
+        self.fog = fog;
         Ok(())
     }
 
@@ -2623,6 +2640,7 @@ impl Renderer3d {
             lamp_layers: cells.layers,
             game_values: self.game_values,
             front_projection: front_projection.to_cols_array_2d(),
+            fog: self.fog.uniform(),
         };
         self.gpu
             .queue
@@ -2767,6 +2785,7 @@ impl Renderer3d {
                         viewport,
                         camera,
                         view_projection,
+                        self.fog.uniform(),
                         &self.effect_frame,
                         |encoder| {
                             let draws = &self.draws[opaque_draws..];
@@ -3099,8 +3118,10 @@ mod tests {
         };
         let near = |got: [u8; 4], want: [f32; 3]| {
             for (got, want) in got.iter().zip(want) {
-                // A little fog, and the rounding of the picture.
-                assert!((f32::from(*got) / 255.0 - want).abs() < 0.1, "{got} {want}");
+                assert!(
+                    (f32::from(*got) / 255.0 - want).abs() < 0.02,
+                    "{got} {want}"
+                );
             }
         };
         let both = [flat(0.0, red, unlit), flat(2.0, blue, unlit)];
@@ -4181,10 +4202,69 @@ mod tests {
         );
     }
 
+    /// A grey card is as grey far away as it is near, unless there is fog.
+    #[test]
+    fn only_fog_changes_colours_with_the_distance() {
+        let Ok(context) = pollster::block_on(GpuContext::headless()) else {
+            eprintln!("no GPU adapter; skipped");
+            return;
+        };
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let mut renderer = pollster::block_on(Renderer3d::offscreen(&context, format)).unwrap();
+        let camera = Camera3d {
+            eye: [0.0; 3],
+            target: [0.0, 0.0, -1.0],
+            ..Default::default()
+        };
+        let mut target = None;
+        let mut draw = |renderer: &mut Renderer3d, far: f32| {
+            let size = Vec3::new(far, far, 0.01);
+            let card = Instance3d {
+                model: Mat4::from_scale_rotation_translation(
+                    size,
+                    glam::Quat::IDENTITY,
+                    Vec3::new(0.0, 0.0, -far),
+                )
+                .to_cols_array_2d(),
+                color: [0.25, 0.25, 0.25, crate::scene3d::UNLIT],
+                values: [0.0; 4],
+                glow: [0.0; 4],
+            };
+            renderer
+                .render_to(&mut target, [32, 32], &[(0, &[card])], &camera)
+                .unwrap();
+            read_pixel(&context, target.as_ref().unwrap(), [16, 16])
+        };
+        let near = draw(&mut renderer, 2.0);
+        for far in [50.0, 100.0, 1000.0] {
+            assert_eq!(draw(&mut renderer, far), near, "{far}");
+        }
+        for (_, kind) in axiom_core::fog::FogKind::NAMES {
+            let fog = Fog {
+                enabled: true,
+                kind,
+                color: [1.0, 0.0, 0.0],
+                density: 0.02,
+                start: 10.0,
+                end: 90.0,
+            };
+            renderer.set_fog(fog).unwrap();
+            for far in [5.0, 40.0, 200.0] {
+                let share = fog.share(far);
+                let got = draw(&mut renderer, far);
+                let want = [0.25 + 0.75 * share, 0.25 * (1.0 - share)];
+                for (got, want) in got.iter().zip(want) {
+                    let got = f32::from(*got) / 255.0;
+                    assert!((got - want).abs() < 0.02, "{kind:?} {far}: {got} {want}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn light_uniform_matches_wgsl_layout() {
         assert_eq!(std::mem::size_of::<LightUniform>(), 64);
-        assert_eq!(std::mem::size_of::<CameraUniform>(), 1120);
+        assert_eq!(std::mem::size_of::<CameraUniform>(), 1152);
         assert_eq!(std::mem::offset_of!(CameraUniform, environment), 928);
         assert_eq!(std::mem::offset_of!(CameraUniform, local_lights), 416);
     }

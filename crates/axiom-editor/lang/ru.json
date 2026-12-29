@@ -478,5 +478,9 @@
   "the place, turn or size of an object is no number: a division by zero, or a size of 0 above it": "место, поворот или размер объекта — не число: деление на ноль или размер 0 у родителя",
   "the function in brackets uses a variable that is being worked on: take the list out first, as in let list = ctx.state.list; list.sort(|a, b| …)": "функция в скобках обращается к переменной, с которой сейчас идёт работа: сначала достаньте список, например let list = ctx.state.list; list.sort(|a, b| …)",
   "the Animator has no root bone {}: the one that carries the body is taken": "у аниматора нет корневой кости {}: взята та, что несёт тело",
-  "play_animation: the state {} is in the layer {}: play_animation(\"{}\", 0.2, #{ layer: \"{}\" })": "play_animation: состояние {} есть в слое {}: play_animation(\"{}\", 0.2, #{ layer: \"{}\" })"
+  "play_animation: the state {} is in the layer {}: play_animation(\"{}\", 0.2, #{ layer: \"{}\" })": "play_animation: состояние {} есть в слое {}: play_animation(\"{}\", 0.2, #{ layer: \"{}\" })",
+  "{} of the fog is from 0 to {}, not {}": "{} тумана от 0 до {}, а не {}",
+  "fog has no {}; it has enabled, kind, color, density, start, end": "у тумана нет {}; есть enabled, kind, color, density, start, end",
+  "fog.kind is one of {}, not {}": "fog.kind — одно из {}, а не {}",
+  "fog must be a map like #{ density: 0.02 }, not {}": "fog — это карта вроде #{ density: 0.02 }, а не {}"
 }

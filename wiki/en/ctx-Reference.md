@@ -145,6 +145,7 @@ Functions: `go_to(where)`, `stop()`.
 | `ctx.enabled`, `ctx.slot` | RW, R | whether the script is on; its place on the object |
 | `ctx.dt`, `ctx.time` | R | seconds in a tick and since the game began |
 | `ctx.time_scale` | RW | the speed of the game: 0.5 is half, 0 is a pause |
+| `ctx.fog` | RW | the fog: `ctx.fog = #{ density: 0.02, color: color(0.6, 0.7, 0.8) }`, `ctx.fog.enabled = false`; also `kind`, `start`, `end`: [[Materials and Shaders\|Materials-and-Shaders]] |
 | `ctx.game_values` | RW | 16 numbers for all shaders of your own at once: [[Materials and Shaders|Materials-and-Shaders]] |
 | `ctx.real_time`, `ctx.frame` | R | seconds and ticks that go on through a pause |
 

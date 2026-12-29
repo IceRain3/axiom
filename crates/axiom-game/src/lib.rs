@@ -407,6 +407,7 @@ struct SceneSetup {
     pools: Vec<Pool>,
     inactive: BTreeSet<u32>,
     tags: BTreeMap<u32, String>,
+    fog: axiom_core::fog::Fog,
     looks: BTreeMap<u32, Look>,
     /// Text Meshes' texts.
     texts: BTreeMap<u32, String>,
@@ -432,6 +433,13 @@ impl GameSetup<'_> {
             }
         }
         self.scene_setup.pools = pools;
+        Ok(())
+    }
+
+    /// The fog of the scene; scripts may change it (`ctx.fog`).
+    pub fn set_fog(&mut self, fog: axiom_core::fog::Fog) -> Result<()> {
+        fog.validate()?;
+        self.scene_setup.fog = fog;
         Ok(())
     }
 
@@ -1375,6 +1383,8 @@ impl Game {
             media,
             census,
             time_scale: 1.0,
+            fog: scene_setup.fog,
+            authored_fog: scene_setup.fog,
             dt: FIXED_DT as f32,
             ..Stage::default()
         };
@@ -3184,6 +3194,10 @@ impl Game {
 
     /// The numbers scripts give all shaders of the project
     /// (`ctx.game_values`).
+    pub fn fog(&self) -> axiom_core::fog::Fog {
+        self.stage.fog
+    }
+
     pub fn game_values(&self) -> [f32; 16] {
         self.stage.game_values
     }

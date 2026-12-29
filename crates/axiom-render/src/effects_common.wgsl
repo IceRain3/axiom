@@ -7,8 +7,25 @@ struct EffectCamera {
     up: vec4<f32>,
     // x, y, width, height of the viewport in pixels.
     viewport: vec4<f32>,
+    // The fog: its colour and kind, then density, start and end.
+    fog: vec4<f32>,
+    fog_shape: vec4<f32>,
 }
 @group(0) @binding(0) var<uniform> camera: EffectCamera;
+
+// How much of the fog's colour there is so far away (axiom_core::fog).
+fn fog_share(distance: f32) -> f32 {
+    let thick = distance * camera.fog_shape.x;
+    if camera.fog.a < 0.5 {
+        return 0.0;
+    } else if camera.fog.a < 1.5 {
+        let room = max(camera.fog_shape.z - camera.fog_shape.y, 1e-3);
+        return clamp((distance - camera.fog_shape.y) / room, 0.0, 1.0);
+    } else if camera.fog.a < 2.5 {
+        return 1.0 - exp(-thick);
+    }
+    return 1.0 - exp(-thick * thick);
+}
 
 struct EffectOut {
     @builtin(position) clip: vec4<f32>,

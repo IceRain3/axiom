@@ -1985,6 +1985,7 @@ impl Viewport {
         }
         self.renderer.set_time(game.shown_time() as f32);
         self.renderer.set_game_values(game.game_values());
+        self.renderer.set_fog(game.fog())?;
         let hidden = game.hidden_nodes();
         self.particles.set_hidden(hidden.clone());
         self.effects.set_hidden(hidden);
@@ -2159,6 +2160,7 @@ impl Viewport {
         self.renderer.set_post_settings(visual.post)?;
         self.base_post = visual.post;
         self.renderer.set_environment(visual.environment)?;
+        self.renderer.set_fog(visual.fog)?;
         self.renderer.set_normal_mapping(visual.normal_mapping);
         self.renderer.set_shadows(lights.shadows)?;
         self.lighting = Some(settings);

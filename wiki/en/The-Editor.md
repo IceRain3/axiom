@@ -102,3 +102,12 @@ At the top of the Inspector: a checkbox, whether the object is in the game from 
 | `ProjectSettings.json` | input and build settings |
 
 A converted model is kept in an `.obj` file. Another program may write one too. Vertices without a usable normal (none, or `0 0 0`) get one worked out from the faces, with a warning. When a file cannot be read, the error names it, the line and the reason: `House.obj: line 12: the face names vertex 90, up to here there are 84`.
+
+## When a file is gone
+
+A scene opens even when a file it names is gone: a script, a model, a material, a picture, a sound or a clip. The **Console** names each of them.
+
+- The object tells that the script is gone or cannot be read. The settings of the component stay, and saving the scene keeps them.
+- An object without its model can be selected but does not show. A material without its picture shows its colour.
+- Put the file back and all works again, or choose another one.
+- **Play** goes on without what is gone. A game cannot be built until the files are back.
