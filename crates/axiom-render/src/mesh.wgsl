@@ -57,7 +57,8 @@ struct Material {
     values: vec4<f32>,
     // How often its pictures are there, then how far they are shifted.
     uv: vec4<f32>,
-    // x: 1 when one picture has how metallic (blue) and how rough (green).
+    // x: 1 when one picture has how metallic (blue) and how rough (green);
+    // y, z, w: 1 when there is one of these, of its own light, of the corners.
     maps: vec4<f32>,
 }
 @group(1) @binding(2) var<uniform> material: Material;
@@ -384,9 +385,9 @@ fn covered(in: VertexOut, color: vec4<f32>) -> vec4<f32> {
 }
 
 fn shade(in: VertexOut, hdr: bool) -> vec4<f32> {
-    let texel = textureSample(base_color, base_sampler, in.uv).a;
-    let color = shaded(in, hdr);
-    if hole(texel * material.sides.z * in.alpha.y) {
+    let texel = textureSample(base_color, base_sampler, in.uv);
+    let color = lit(in, hdr, texel);
+    if hole(texel.a * material.sides.z * in.alpha.y) {
         axiom_dropped = true;
     }
     return color;
@@ -421,13 +422,21 @@ fn fog_share(distance: f32) -> f32 {
 }
 
 fn shaded(in: VertexOut, hdr: bool) -> vec4<f32> {
-    let alpha = surface_alpha(in);
+    return lit(in, hdr, textureSample(base_color, base_sampler, in.uv));
+}
+
+// The light a place sends to the eye; `texel` is of its picture.
+fn lit(in: VertexOut, hdr: bool, texel: vec4<f32>) -> vec4<f32> {
+    let alpha = select(1.0, texel.a * material.sides.z * in.alpha.y, material.sides.y > 0.5);
     let geometric_normal = surface_normal(in);
     let n = mapped_normal(in, geometric_normal);
     let light = safe_normalize(camera.light_direction_intensity.xyz);
     let view = to_eye(in.world);
-    let albedo = textureSample(base_color, base_sampler, in.uv).rgb * in.color.rgb;
-    let fog = fog_share(how_far(in.world));
+    let albedo = texel.rgb * in.color.rgb;
+    var fog = 0.0;
+    if camera.fog.a > 0.5 {
+        fog = fog_share(how_far(in.world));
+    }
     // Alpha 2 (UNLIT in scene3d.rs): effects such as particles.
     let flag = round(in.color.a);
     if flag == 2.0 {
@@ -439,13 +448,26 @@ fn shaded(in: VertexOut, hdr: bool) -> vec4<f32> {
         visibility = shadow_visibility(in.world, max(dot(geometric_normal, light), 0.0));
     }
     let pbr = material.parameters.x > 0.5;
-    let packed = material.maps.x > 0.5;
-    let metals = textureSample(metallic_texture, base_sampler, in.uv);
-    let roughs = textureSample(roughness_texture, base_sampler, in.uv);
-    let metallic = clamp(material.parameters.y * select(metals.r, metals.b, packed), 0.0, 1.0);
-    let roughness = clamp(material.parameters.z * select(roughs.r, roughs.g, packed), 0.045, 1.0);
-    let glowing = textureSample(emissive_texture, base_sampler, in.uv).rgb;
-    let open = textureSample(occlusion_texture, base_sampler, in.uv).r;
+    // Pictures that are not there are not looked at.
+    var metallic = material.parameters.y;
+    var roughness = material.parameters.z;
+    if material.maps.y > 0.5 {
+        let packed = material.maps.x > 0.5;
+        let metals = textureSample(metallic_texture, base_sampler, in.uv);
+        let roughs = textureSample(roughness_texture, base_sampler, in.uv);
+        metallic *= select(metals.r, metals.b, packed);
+        roughness *= select(roughs.r, roughs.g, packed);
+    }
+    metallic = clamp(metallic, 0.0, 1.0);
+    roughness = clamp(roughness, 0.045, 1.0);
+    var glowing = vec3<f32>(1.0);
+    if material.maps.z > 0.5 {
+        glowing = textureSample(emissive_texture, base_sampler, in.uv).rgb;
+    }
+    var open = 1.0;
+    if material.maps.w > 0.5 {
+        open = textureSample(occlusion_texture, base_sampler, in.uv).r;
+    }
     let directional = camera.light_color.rgb * camera.light_direction_intensity.w;
     var linear: vec3<f32>;
     if pbr {

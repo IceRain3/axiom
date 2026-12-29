@@ -150,15 +150,15 @@ struct MaterialUniform {
     values: [f32; 4],
     /// Tiling, then offset.
     uv: [f32; 4],
-    /// 1 when one picture has how metallic and how rough it is.
+    /// 1 when one picture has how metallic and how rough it is; 1 for each
+    /// picture there is: of these two, of its own light, of the corners.
     maps: [f32; 4],
 }
 
 impl MaterialUniform {
-    /// `packed`: see [`axiom_assets::Maps::packed`].
-    fn of(settings: MaterialSettings, packed: bool) -> Self {
+    fn of(settings: MaterialSettings, maps: [f32; 4]) -> Self {
         Self {
-            maps: [f32::from(u8::from(packed)), 0.0, 0.0, 0.0],
+            maps,
             ..Self::from(settings)
         }
     }
@@ -665,8 +665,8 @@ struct GpuMesh {
     base: Arc<GpuPicture>,
     /// The others it shows; kept for meshes with the same.
     maps: [Arc<GpuPicture>; 5],
-    /// See [`axiom_assets::Maps::packed`].
-    packed: bool,
+    /// Which pictures it has ([`MaterialUniform::maps`]).
+    map_flags: [f32; 4],
     vertices: wgpu::Buffer,
     /// Where its own begin among those: copies of a posed mesh share them.
     first_byte: u64,
@@ -801,8 +801,14 @@ impl GpuMesh {
         });
         let has_normal = normal.is_some();
         settings.validate(has_normal)?;
-        let packed = own.packed();
-        let material = MaterialUniform::of(settings, packed);
+        let there = [
+            own.packed(),
+            own.metallic.is_some() || own.roughness.is_some(),
+            own.emissive.is_some(),
+            own.occlusion.is_some(),
+        ];
+        let map_flags = there.map(|there| f32::from(u8::from(there)));
+        let material = MaterialUniform::of(settings, map_flags);
         let material_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Axiom material uniform"),
             contents: bytemuck::bytes_of(&material),
@@ -827,7 +833,7 @@ impl GpuMesh {
             material_buffer,
             settings,
             has_normal,
-            packed,
+            map_flags,
             first_index: 0,
             index_count,
             like: None,
@@ -2240,7 +2246,7 @@ impl Renderer3d {
             .ok_or_else(|| Error("unknown GPU mesh handle".into()))?;
         settings.validate(mesh.has_normal)?;
         if mesh.settings != settings {
-            let uniform = MaterialUniform::of(settings, mesh.packed);
+            let uniform = MaterialUniform::of(settings, mesh.map_flags);
             self.gpu
                 .queue
                 .write_buffer(&mesh.material_buffer, 0, bytemuck::bytes_of(&uniform));
@@ -5087,6 +5093,59 @@ mod tests {
         batches.push((0, &[]));
         assert_eq!(draw(&mut renderer, &batches[63..64]), (1, 1));
         assert_eq!(draw(&mut renderer, &batches[65..]), (0, 0));
+    }
+
+    /// Sixty panes over the whole picture:
+    /// `cargo test --release -p axiom-render --all-features --lib glass_cost
+    /// -- --ignored --nocapture`
+    #[test]
+    #[ignore = "a measurement"]
+    fn glass_cost() {
+        let context = pollster::block_on(GpuContext::headless()).unwrap();
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let mut renderer = pollster::block_on(Renderer3d::offscreen(&context, format)).unwrap();
+        let mut asset = axiom_assets::builtin::Primitive::Cube.asset().unwrap();
+        asset.material.blend = Blend::Alpha;
+        asset.material.tint = [0.5, 0.7, 0.9, 0.1];
+        for metallic in [None, Some(0.0)] {
+            asset.material.pbr = metallic.map(|metallic| axiom_assets::PbrMaterial {
+                metallic,
+                roughness: 0.4,
+                emissive: [0.0; 3],
+            });
+            let glass = renderer.upload_asset(&asset).unwrap();
+            let panes: Vec<Instance3d> = (0..60)
+                .map(|at| Instance3d {
+                    model: Mat4::from_scale_rotation_translation(
+                        Vec3::new(400.0, 400.0, 0.01),
+                        glam::Quat::IDENTITY,
+                        Vec3::new(0.0, 0.0, -3.0 - at as f32),
+                    )
+                    .to_cols_array_2d(),
+                    color: [0.5, 0.7, 0.9, 1.0],
+                    values: [0.0; 4],
+                    glow: [0.0; 4],
+                })
+                .collect();
+            let camera = Camera3d {
+                eye: [0.0; 3],
+                target: [0.0, 0.0, -1.0],
+                ..Default::default()
+            };
+            let mut target = None;
+            let mut times: Vec<f64> = (0..12)
+                .map(|_| {
+                    let start = std::time::Instant::now();
+                    renderer
+                        .render_to(&mut target, [640, 360], &[(glass, &panes)], &camera)
+                        .unwrap();
+                    let _ = context.device().poll(wgpu::Maintain::Wait);
+                    start.elapsed().as_secs_f64() * 1000.0
+                })
+                .collect();
+            times.sort_by(f64::total_cmp);
+            println!("{metallic:?}: {:.1} ms", times[times.len() / 2]);
+        }
     }
 
     #[test]
