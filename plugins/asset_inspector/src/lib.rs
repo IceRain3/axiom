@@ -457,6 +457,17 @@ fn panel(context: &Value, fingers: bool) -> Ui {
             ],
         ),
         Some("material") if context["material"].is_object() => material_panel(context),
+        Some("prefab") => Ui::component(
+            "asset/prefab",
+            "Префаб",
+            "prefab",
+            [],
+            [
+                Ui::button("Открыть", "open_prefab")
+                    .with_hint("Открыть префаб: правка подействует на все его экземпляры"),
+                Ui::hint("Перетащите префаб в Сцену или Иерархию, чтобы поставить его."),
+            ],
+        ),
         Some("audio") if context["audio"].is_object() => {
             let audio = &context["audio"];
             let playing = context["previewing"].as_bool().unwrap_or(false);
@@ -736,6 +747,9 @@ impl AssetSection {
                     "project_session.open_animator_graph",
                     json!({ "path": path }),
                 )?;
+            }
+            "open_prefab" => {
+                host::call("project_session.open_prefab", json!({ "path": path }))?;
             }
             "import" => {
                 host::call("project_session.import_model", json!({ "path": path }))?;

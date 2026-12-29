@@ -83,9 +83,13 @@ fn walker(root: &Path) {
     one.navigation.agents.insert(1, Default::default());
     let one = one.stage_script(1, Some("Walk.rhai".into())).unwrap();
     let clip = one.export_objects(&[1]).unwrap();
-    Prefab { version: 1, clip }
-        .save(root, "Walker.aprefab")
-        .unwrap();
+    Prefab {
+        version: 1,
+        clip,
+        high_key: 0,
+    }
+    .save(root, "Walker.aprefab")
+    .unwrap();
 }
 
 /// A tenth of a second of silence.
@@ -170,9 +174,13 @@ fn waves() {
     let bodies = (2..=226).step_by(2).map(|id| solid(id, [0.5; 3]));
     house.rules = Some(axiom_game::Rules::physics_only(bodies.collect()));
     let clip = house.export_objects(&[1]).unwrap();
-    Prefab { version: 1, clip }
-        .save(&root, "House.aprefab")
-        .unwrap();
+    Prefab {
+        version: 1,
+        clip,
+        high_key: 0,
+    }
+    .save(&root, "House.aprefab")
+    .unwrap();
     for (name, body) in [
         ("nothing is named", ""),
         (

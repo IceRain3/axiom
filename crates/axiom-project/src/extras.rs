@@ -148,7 +148,7 @@ impl Project {
         self.scene
             .nodes
             .iter()
-            .filter(|node| !self.extras.contains_key(&node.id))
+            .filter(|node| !self.extras.contains_key(&node.id) && !self.scaffold.contains(&node.id))
     }
 
     /// The object a component node belongs to; any other id is itself.

@@ -71,7 +71,11 @@ impl Bench {
             .and_then(|project| project.stage_script(1, Some("Shot.rhai".into())))
             .unwrap();
         let clip = project.export_objects(&[1]).unwrap();
-        let prefab = Prefab { version: 1, clip };
+        let prefab = Prefab {
+            version: 1,
+            clip,
+            high_key: 0,
+        };
         prefab.save(&bench.root, "Prefabs/Shot.aprefab").unwrap();
         bench
     }
@@ -1019,7 +1023,11 @@ fn the_limits_count_what_is_in_the_game() {
         project.particles.components.insert(id, Default::default());
     }
     let clip = project.export_objects(&[1]).unwrap();
-    let prefab = Prefab { version: 1, clip };
+    let prefab = Prefab {
+        version: 1,
+        clip,
+        high_key: 0,
+    };
     prefab.save(&bench.root, "Prefabs/Sparks.aprefab").unwrap();
     // Of these eight fit into a scene.
     let mut mask = bench.project(vec![node(1, "Mask", None, [0.0; 3])]);
@@ -1027,7 +1035,11 @@ fn the_limits_count_what_is_in_the_game() {
         .set(1, EffectKind::SpriteMask, Some(None))
         .unwrap();
     let clip = mask.export_objects(&[1]).unwrap();
-    let prefab = Prefab { version: 1, clip };
+    let prefab = Prefab {
+        version: 1,
+        clip,
+        high_key: 0,
+    };
     prefab.save(&bench.root, "Prefabs/Mask.aprefab").unwrap();
 
     // As in a long shooting: one every third tick, 24 at a time.
@@ -1193,7 +1205,11 @@ fn a_prefab_with_missing_files_does_not_end_the_game() {
         let mut project = bench.project(vec![node(1, "Thing", None, [0.0; 3])]);
         change(&mut project);
         let clip = project.export_objects(&[1]).unwrap();
-        let prefab = Prefab { version: 1, clip };
+        let prefab = Prefab {
+            version: 1,
+            clip,
+            high_key: 0,
+        };
         prefab
             .save(&bench.root, &format!("Prefabs/{name}.aprefab"))
             .unwrap();

@@ -6,6 +6,7 @@
 - [[Install and Run|Install-and-Run]]
 - [[First Scene|First-Scene]]
 - [[The Editor|The-Editor]]
+- [[Prefabs]]
 
 **Scripts**
 - [[Script Basics|Script-Basics]]

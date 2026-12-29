@@ -78,7 +78,7 @@ pub fn instantiate(
     let (mut candidate, root) = session
         .project()
         .stage_instantiate(&prefab, path, parent, at)?;
-    adopt_mesh_settings(&mut candidate, session.project(), session.root())?;
+    adopt_mesh_settings(&mut candidate, session.project(), session.root());
     session.check(&candidate)?;
     session.commit_prefab(candidate, true)?;
     session.select(Some(root))?;
@@ -97,12 +97,13 @@ pub(crate) fn own_look(
 }
 
 /// Meshes new to the scene take their colour and PBR values from their
-/// manifests (an imported model's materials), not the defaults.
-fn adopt_mesh_settings(
+/// manifests (an imported model's materials), not the defaults. Those whose
+/// files are gone keep the defaults.
+pub(crate) fn adopt_mesh_settings(
     candidate: &mut axiom_project::Project,
     before: &axiom_project::Project,
     root: &std::path::Path,
-) -> Result<()> {
+) {
     let new: Vec<String> = candidate
         .visual
         .materials
@@ -114,10 +115,10 @@ fn adopt_mesh_settings(
         .cloned()
         .collect();
     for path in new {
-        let look = own_look(root, &path)?;
-        candidate.visual.materials.insert(path, look);
+        if let Ok(look) = own_look(root, &path) {
+            candidate.visual.materials.insert(path, look);
+        }
     }
-    Ok(())
 }
 
 /// The instance of an object: (root, path).
@@ -132,13 +133,53 @@ fn instance(session: &ProjectSession, id: u32) -> Result<(u32, String)> {
 /// Write the instance to its prefab file and update the other instances.
 pub fn apply(session: &mut ProjectSession, id: u32) -> Result<String> {
     let (root, path) = instance(session, id)?;
-    let prefab = session.project().export_prefab(root)?;
-    prefab.save(session.root(), &path)?;
-    let candidate = session.project().stage_update_instances(&path, &prefab)?;
+    // Without its file the instance makes it anew.
+    let before = match Prefab::load(session.root(), &path) {
+        Ok(before) => before,
+        Err(_) if !session.root().join(&path).exists() => session.project().export_prefab(root)?,
+        Err(error) => return Err(error),
+    };
+    let (prefab, known) = session.project().export_instance(root, &before)?;
+    let prefab = prefab.placed_as(&before);
+    let candidate = known.stage_update_instances(&path, &before, &prefab)?;
+    write(session, &path, &prefab, candidate)?;
+    Ok(path)
+}
+
+/// Write a prefab and publish the scene whose instances follow it.
+fn write(
+    session: &mut ProjectSession,
+    path: &str,
+    prefab: &Prefab,
+    candidate: axiom_project::Project,
+) -> Result<()> {
     session.check(&candidate)?;
+    prefab.save(session.root(), path)?;
     session.commit_prefab(candidate, true)?;
     session.files_changed();
-    Ok(path)
+    Ok(())
+}
+
+/// One thing the instance has of its own goes to the file and to the other
+/// instances.
+pub fn apply_override(session: &mut ProjectSession, id: u32, token: &str) -> Result<()> {
+    let (root, path) = instance(session, id)?;
+    let before = Prefab::load(session.root(), &path)?;
+    let project = session.project();
+    let prefab = project.stage_apply_override(root, token, &before)?;
+    let candidate = project.stage_take_override(root, token, &path, &before, &prefab)?;
+    write(session, &path, &prefab, candidate)
+}
+
+/// One thing the instance has of its own is as in the file again.
+pub fn revert_override(session: &mut ProjectSession, id: u32, token: &str) -> Result<()> {
+    let (root, path) = instance(session, id)?;
+    let prefab = Prefab::load(session.root(), &path)?;
+    let candidate = session
+        .project()
+        .stage_revert_override(root, token, &prefab)?;
+    session.check(&candidate)?;
+    session.commit_prefab(candidate, true)
 }
 
 /// Replace the instance's content from its prefab file.
@@ -155,6 +196,7 @@ pub fn unpack(session: &mut ProjectSession, id: u32) -> Result<()> {
     let (root, _) = instance(session, id)?;
     let mut candidate = session.project().clone();
     candidate.prefabs.remove(&root);
+    candidate.prefab_links.remove(&root);
     session.commit_prefab(candidate, false)
 }
 
@@ -164,16 +206,18 @@ pub fn info(session: &ProjectSession, id: u32) -> serde_json::Value {
         return serde_json::json!({ "id": id, "instance": null });
     };
     let loaded = session.cached_prefab(path);
-    let (exists, modified) = match &loaded {
+    let (exists, own) = match &loaded {
         Ok(prefab) => (
             true,
             session
                 .project()
-                .prefab_modified(root, prefab)
-                .unwrap_or(false),
+                .prefab_overrides(root, prefab)
+                .unwrap_or_default(),
         ),
-        Err(_) => (false, false),
+        Err(_) => (false, Vec::new()),
     };
+    // A list nobody could read is no help.
+    const SHOWN: usize = 200;
     serde_json::json!({
         "id": id,
         "instance": {
@@ -181,7 +225,9 @@ pub fn info(session: &ProjectSession, id: u32) -> serde_json::Value {
             "path": path,
             "is_root": root == id,
             "exists": exists,
-            "modified": modified,
+            "modified": !own.is_empty(),
+            "count": own.len(),
+            "overrides": own.iter().take(SHOWN).collect::<Vec<_>>(),
         }
     })
 }

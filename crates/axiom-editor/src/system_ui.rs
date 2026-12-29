@@ -3,6 +3,7 @@ use crate::i18n::{t, Language};
 use crate::object_catalog::ObjectCatalog;
 use crate::plugins::PluginSettings;
 use crate::preferences::Preferences;
+use crate::shell::Keep;
 use crate::shell::{
     PreparedDeletion, ProjectSession, UiDriver, WindowRequest, PROJECT_ROLE, UI_REQUIREMENTS,
     UI_REVISION, UI_ROLE,
@@ -462,10 +463,11 @@ impl Menu {
         });
         egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.label(session.path().map_or_else(
-                    || t("Новая сцена (не сохранена)"),
-                    |path| path.display().to_string(),
-                ));
+                ui.label(match (session.prefab_state(), session.path()) {
+                    (Some(open), _) => open.path,
+                    (None, Some(path)) => path.display().to_string(),
+                    (None, None) => t("Новая сцена (не сохранена)"),
+                });
                 ui.separator();
                 ui.label(t(&self.status));
             });
@@ -477,6 +479,7 @@ impl Menu {
         self.delete_confirmation(ctx, session);
         self.file_delete_confirmation(ctx, session);
         self.open_confirmation(ctx);
+        self.prefab_questions(ctx, session);
         if self.system_dialog {
             // The editor keeps running while a system dialog is open, but
             // waits for its answer.
@@ -582,6 +585,60 @@ impl Menu {
             }
             ctx.request_repaint();
         }
+    }
+
+    /// What only the user can say about the open prefab: whether to save it
+    /// before it is closed, and what to keep when the file changed.
+    fn prefab_questions(&mut self, ctx: &egui::Context, session: &mut ProjectSession) {
+        let Some(open) = session.prefab_state() else {
+            return;
+        };
+        let name = &open.name;
+        let ask = |title: &str, text: String, answers: [&str; 3]| {
+            egui::Modal::new(egui::Id::new("prefab_question")).show(ctx, |ui| {
+                ui.set_max_width(440.0);
+                ui.heading(t(title));
+                ui.label(t(&text));
+                ui.horizontal(|ui| {
+                    let said =
+                        answers.map(|answer| !answer.is_empty() && ui.button(t(answer)).clicked());
+                    said.iter().position(|said| *said)
+                })
+                .inner
+            })
+        };
+        let result = if session.prefab_request().is_some() {
+            let dialog = ask(
+                "Несохранённые изменения",
+                format!("Сохранить изменения префаба «{name}»?"),
+                ["Сохранить", "Не сохранять", "Отмена"],
+            );
+            let escaped = dialog.should_close().then_some(2);
+            match dialog.inner.or(escaped) {
+                Some(answer) => {
+                    let save = [Some(true), Some(false), None][answer];
+                    session.answer_prefab(save)
+                }
+                None => return,
+            }
+        } else if open.changed_outside {
+            let dialog = ask(
+                "Файл изменён",
+                format!("Префаб «{name}» изменила другая программа. Что оставить?"),
+                ["Мои правки", "Взять из файла", ""],
+            );
+            match dialog.inner {
+                Some(0) => session.settle_prefab_file(Keep::Mine),
+                Some(_) => session.settle_prefab_file(Keep::File),
+                None => return,
+            }
+        } else {
+            return;
+        };
+        if let Err(error) = result {
+            self.status = format!("Ошибка префаба: {error}");
+        }
+        ctx.request_repaint();
     }
 
     /// ▶ ⏸ ⏭ in the middle of the menu bar, like Unity's toolbar.
@@ -1786,6 +1843,18 @@ impl Desktop<'_> {
         let Some(session) = engine.services_mut().get_mut::<ProjectSession>() else {
             return Saved::No;
         };
+        if session.in_prefab() {
+            return match session.save_prefab() {
+                Ok(()) => {
+                    self.ui.status = "Префаб сохранён".into();
+                    Saved::Yes
+                }
+                Err(error) => {
+                    self.ui.status = format!("Ошибка сохранения: {error}");
+                    Saved::No
+                }
+            };
+        }
         if playing {
             self.ui.status = "Нельзя сохранить во время игры: остановите её (Ctrl+P)".into();
             return Saved::No;
@@ -1813,6 +1882,23 @@ impl Desktop<'_> {
 
     /// Save, then go on with `then` (naming a never-saved scene first).
     fn save_then(&mut self, event_loop: &ActiveEventLoop, then: AfterSave) {
+        // An open prefab goes first; the scene may have nothing to save.
+        let services = self.app.engine_mut().services_mut();
+        if let Some(session) = services.get_mut::<ProjectSession>() {
+            if session.in_prefab() {
+                if let Err(error) = session.close_prefab(true) {
+                    self.ui.status = format!("Ошибка сохранения: {error}");
+                    let parent = self.main_parent();
+                    let dialog = dialogs::error(&self.ui.status.clone(), parent.as_deref());
+                    self.open_dialog(event_loop, dialog);
+                    return;
+                }
+                if !session.is_dirty() {
+                    self.after_saving(event_loop, then);
+                    return;
+                }
+            }
+        }
         match self.save_scene() {
             Saved::Yes => self.after_saving(event_loop, then),
             Saved::NeedsName => {
@@ -1896,7 +1982,7 @@ impl Desktop<'_> {
                 }
             }
             let generation = session.document_generation();
-            self.ui.project_action(mode, path, session);
+            session.with_scene(|session| self.ui.project_action(mode, path, session));
             if generation != session.document_generation() {
                 opened = Some(session.plugin_data().clone());
             }
@@ -2505,6 +2591,10 @@ impl Desktop<'_> {
                     || t("Новая сцена"),
                     |name| name.to_string_lossy().into_owned(),
                 );
+            let name = match session.prefab_state() {
+                Some(open) => format!("{}.aprefab", open.name),
+                None => name,
+            };
             let project = crate::authoring::projects::project_name(
                 &crate::authoring::projects::project_folder(session.root()),
             );

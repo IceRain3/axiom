@@ -40,9 +40,13 @@ fn spawning_copies_components_and_scenes() {
         .and_then(|project| project.stage_script(1, Some("Shot.rhai".into())))
         .unwrap();
     let clip = shot.export_objects(&[1]).unwrap();
-    Prefab { version: 1, clip }
-        .save(&root, "Prefabs/Shot.aprefab")
-        .unwrap();
+    Prefab {
+        version: 1,
+        clip,
+        high_key: 0,
+    }
+    .save(&root, "Prefabs/Shot.aprefab")
+    .unwrap();
     project(2000)
         .save_new(&root.join("Scenes/Big.ascene"), &Default::default())
         .unwrap();

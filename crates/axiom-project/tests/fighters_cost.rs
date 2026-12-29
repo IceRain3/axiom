@@ -243,7 +243,11 @@ fn fighters_cost() {
     let alone = project(&root, 1, "", true);
     for at in 0..5 {
         let clip = alone.export_objects(&[1]).unwrap();
-        let prefab = Prefab { version: 1, clip };
+        let prefab = Prefab {
+            version: 1,
+            clip,
+            high_key: 0,
+        };
         prefab
             .save(&root, &format!("Prefabs/Bot{at}.aprefab"))
             .unwrap();
@@ -318,9 +322,13 @@ fn a_crowd_is_created_at_once() {
     std::fs::create_dir_all(&root).unwrap();
     files(&root);
     let clip = project(&root, 1, "", true).export_objects(&[1]).unwrap();
-    Prefab { version: 1, clip }
-        .save(&root, "Prefabs/Bot.aprefab")
-        .unwrap();
+    Prefab {
+        version: 1,
+        clip,
+        high_key: 0,
+    }
+    .save(&root, "Prefabs/Bot.aprefab")
+    .unwrap();
     let script = "fn update(ctx) { if ctx.frame == 2 {
         for at in 0..40 { ctx.instantiate(\"Prefabs/Bot\", vec3(at * 2, 0, 0)); } } }";
     let input = ProjectSettings::default().compile_input().unwrap();
@@ -491,9 +499,13 @@ fn many_fighters_at_once() {
     std::fs::create_dir_all(&root).unwrap();
     files(&root);
     let clip = project(&root, 1, "", true).export_objects(&[1]).unwrap();
-    Prefab { version: 1, clip }
-        .save(&root, "Prefabs/Bot.aprefab")
-        .unwrap();
+    Prefab {
+        version: 1,
+        clip,
+        high_key: 0,
+    }
+    .save(&root, "Prefabs/Bot.aprefab")
+    .unwrap();
     let input = ProjectSettings::default().compile_input().unwrap();
     for frame in [1, 60] {
         for count in [1, 5, 10, 30] {

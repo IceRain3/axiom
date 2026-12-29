@@ -1,6 +1,10 @@
 //! Authoring host contracts. Project data is independent of its UI provider.
 mod animation;
 mod controller;
+mod prefab_mode;
+#[cfg(test)]
+mod prefab_tests;
+pub use prefab_mode::{Keep, PrefabRequest, PrefabState};
 #[cfg(test)]
 mod together;
 
@@ -157,6 +161,18 @@ pub struct ProjectSession {
     tile_brush: Option<TileBrush>,
     /// Starred and recent scripts of Add Component › Скрипты.
     script_menu: crate::authoring::script_menu::ScriptMenu,
+    /// A prefab open for editing, with the scene put aside.
+    prefab_mode: Option<Box<prefab_mode::PrefabMode>>,
+    /// Changes of prefabs go to their files at once (kept between them).
+    prefab_auto_save: bool,
+    /// What the window is to do about prefabs, after its questions.
+    prefab_request: Option<PrefabRequest>,
+    /// How many documents were open beside a scene.
+    documents: u64,
+    /// What came to the scene that is no edit of it, and how much of that
+    /// there was when Play started.
+    followed: Vec<prefab_mode::Follow>,
+    play_followed: usize,
 }
 
 /// Move a Light Anchor's object to its orbit around the target.
@@ -308,7 +324,8 @@ const MAX_UNDO: usize = 128;
 /// Undo and redo stacks of whole project states (projects are small).
 /// What a step back brings back.
 enum Step {
-    Project(Box<Project>),
+    /// With how much had come from outside by then ([`Follow`]).
+    Project(Box<Project>, usize),
     /// Animation clips as they were, by path.
     Clips(Vec<(String, std::sync::Arc<axiom_animation::model::ModelClip>)>),
     /// The graph of an animator controller as it was, by path.
@@ -330,6 +347,10 @@ struct History {
 
 impl History {
     /// Another step to undo, the first of its group.
+    fn is_empty(&self) -> bool {
+        self.undo.is_empty() && self.redo.is_empty()
+    }
+
     fn record(&mut self, step: Step) {
         self.grouped = self.grouping;
         self.undo.push(step);
@@ -434,6 +455,12 @@ impl ProjectSession {
             nav_floors: Default::default(),
             tile_brush: None,
             script_menu: Default::default(),
+            prefab_mode: None,
+            prefab_auto_save: false,
+            prefab_request: None,
+            documents: 0,
+            followed: Vec::new(),
+            play_followed: 0,
             particle_restarts: 0,
             profiler: Default::default(),
             build: BuildState::default(),
@@ -468,7 +495,7 @@ impl ProjectSession {
 
     /// Validate and write ProjectSettings.json (not part of scene undo).
     pub fn set_project_settings(&mut self, settings: axiom_project::ProjectSettings) -> Result<()> {
-        if self.play.is_some() {
+        if self.game_runs() {
             return Err(Error("stop the game to change project settings".into()));
         }
         settings.save(&self.root)?;
@@ -1678,6 +1705,9 @@ impl ProjectSession {
     /// Start building the game in the background (Build Settings decide
     /// the profile and sound); `run` starts it when the build succeeds.
     pub fn start_build(&mut self, driver: BuilderDriver, run: bool) -> Result<()> {
+        if self.in_prefab() {
+            return self.with_scene(|session| session.start_build(driver, run));
+        }
         if self.build.job.is_some() {
             return Err(Error("a build is already running".into()));
         }
@@ -1900,7 +1930,7 @@ impl ProjectSession {
         let mut made = std::mem::take(&mut self.made_terrains);
         let steps = self.history.undo.iter().chain(&self.history.redo);
         let steps = steps.filter_map(|step| match step {
-            Step::Project(project) => Some(project.as_ref()),
+            Step::Project(project, _) => Some(project.as_ref()),
             Step::Clips(_) | Step::Controller(..) => None,
         });
         let played = self.play.as_ref().map(|(project, _)| project);
@@ -1937,6 +1967,7 @@ impl ProjectSession {
     /// Changed animation clips count too.
     pub fn is_dirty(&self) -> bool {
         self.revision != self.saved_revision
+            || self.aside_is_dirty()
             || !self.unsaved_clips().is_empty()
             || !self.unsaved_controllers().is_empty()
     }
@@ -1951,6 +1982,7 @@ impl ProjectSession {
     /// previous state for undo.
     fn publish(&mut self, mut candidate: Project, content: bool) -> Result<()> {
         candidate.settle_extras();
+        self.keep_prefab_whole(&mut candidate)?;
         let revision = self
             .revision
             .checked_add(1)
@@ -1958,8 +1990,8 @@ impl ProjectSession {
         let previous = std::mem::replace(&mut self.project, candidate);
         let history = &mut self.history;
         let within = history.grouping && history.grouped;
-        if !(within && matches!(history.undo.last(), Some(Step::Project(_)))) {
-            history.record(Step::Project(Box::new(previous)));
+        if !(within && matches!(history.undo.last(), Some(Step::Project(..)))) {
+            history.record(Step::Project(Box::new(previous), self.followed.len()));
         }
         history.redo.clear();
         self.revision = revision;
@@ -1967,6 +1999,7 @@ impl ProjectSession {
             self.content_revision = self.content_revision.wrapping_add(1);
         }
         self.sweep_terrains();
+        self.share_materials();
         Ok(())
     }
 
@@ -2067,11 +2100,13 @@ impl ProjectSession {
     /// Go to another state; returns the one there was.
     fn step_to(&mut self, step: Step) -> Result<Step> {
         match step {
-            Step::Project(project) => {
-                let current = std::mem::replace(&mut self.project, (*project).clone());
-                self.restore(*project)?;
+            Step::Project(project, since) => {
+                let project = self.caught_up(*project, since);
+                let current = std::mem::replace(&mut self.project, project.clone());
+                self.restore(project)?;
                 self.write_material_files();
-                Ok(Step::Project(Box::new(current)))
+                self.share_materials();
+                Ok(Step::Project(Box::new(current), self.followed.len()))
             }
             Step::Clips(clips) => Ok(Step::Clips(self.swap_clips(clips))),
             Step::Controller(path, graph) => {
@@ -2278,6 +2313,7 @@ impl ProjectSession {
                 file.relative_path = to.join(rest);
             }
         }
+        self.prefab_moved(from, to);
         if let Err(error) = self.script_menu.moved(&self.root, from, to) {
             self.log_script_menu(error);
         }
@@ -3176,17 +3212,31 @@ impl ProjectSession {
             .canonicalize()
             .map_err(|error| Error(error.to_string()))?;
         let project = Project::load(&path)?.renewed(&root);
+        // Prefabs may have been edited since.
+        let (project, prefab_errors) = project.follow_prefabs(&root);
         // Material files may have changed since the scene was saved.
         let (project, material_errors) = project.refresh_material_files(&root);
         // Files that are gone do not take the scene with them.
         project.validate_but(&root, || project.lost_files(&root))?;
         let lost = project.lost_files(&root);
         self.replace(project, root, Some(path), material_errors)?;
+        for error in prefab_errors {
+            let text = format!("Экземпляры префаба не обновлены: {error}");
+            self.log(LogLevel::Error, "editor", text, None, None);
+        }
         for lost in lost {
             let text = lost.error;
             self.log(LogLevel::Error, "editor", text, Some(lost.path), None);
         }
         Ok(())
+    }
+
+    /// Write down how instances belong to their prefabs, for the time the
+    /// scene is closed. No edit: nothing that is seen changes.
+    fn record_links(&mut self) {
+        let mut project = self.project.clone();
+        project.record_prefab_links(&mut |path| self.cached_prefab(path).ok());
+        self.project = project;
     }
 
     /// The files of a changed scene: all there and in order, but for those
@@ -3266,6 +3316,12 @@ impl ProjectSession {
             nav_floors: Default::default(),
             tile_brush: None,
             script_menu: std::mem::take(&mut self.script_menu),
+            prefab_mode: None,
+            prefab_auto_save: self.prefab_auto_save,
+            prefab_request: None,
+            documents: self.documents,
+            followed: Vec::new(),
+            play_followed: 0,
             particle_restarts: self.particle_restarts,
             profiler: std::mem::take(&mut self.profiler),
             // A running build finishes and reports for the new scene.
@@ -3300,6 +3356,9 @@ impl ProjectSession {
         &mut self,
         data: std::collections::BTreeMap<String, serde_json::Value>,
     ) -> Result<()> {
+        if self.in_prefab() {
+            return self.with_scene(|session| session.set_plugin_data(data));
+        }
         if data == self.project.plugin_data {
             return Ok(());
         }
@@ -3315,6 +3374,9 @@ impl ProjectSession {
     /// Save over the open scene file (Ctrl+S). Fails when the scene has
     /// never been saved; use `save_as` then.
     pub fn save(&mut self) -> Result<()> {
+        if self.in_prefab() {
+            return self.save_prefab();
+        }
         let path = self
             .path
             .clone()
@@ -3322,6 +3384,7 @@ impl ProjectSession {
         self.refuse_other_scene()?;
         self.save_clips()?;
         self.save_controllers()?;
+        self.record_links();
         let assets = self.check(&self.project)?;
         self.project.save(&path, &assets)?;
         self.saved_revision = self.revision;
@@ -3332,6 +3395,9 @@ impl ProjectSession {
 
     /// Save to `path`, replacing it if it exists (the file dialog asked).
     pub fn save_as(&mut self, path: &Path) -> Result<()> {
+        if self.in_prefab() {
+            return self.with_scene(|session| session.save_as(path));
+        }
         self.refuse_other_scene()?;
         self.save_clips()?;
         self.save_controllers()?;
@@ -3345,6 +3411,7 @@ impl ProjectSession {
             .file_name()
             .ok_or_else(|| Error("missing project filename".into()))?;
         let path = parent.join(name);
+        self.record_links();
         let assets = self.check(&self.project)?;
         self.project.save(&path, &assets)?;
         self.path = Some(path);
@@ -3576,6 +3643,7 @@ impl ProjectSession {
             self.clear_console();
         }
         self.play = Some((self.project.clone(), self.revision));
+        self.play_followed = self.followed.len();
         self.live_transforms.clear();
     }
 
@@ -3627,6 +3695,7 @@ impl ProjectSession {
         let Some((project, revision)) = self.play.take() else {
             return Ok(false);
         };
+        let project = self.caught_up(project, self.play_followed);
         if let Some(length) = self.other_scene.take() {
             // Edits of the scene the game went on to go with it.
             self.end_edit_group();
@@ -3655,6 +3724,9 @@ impl ProjectSession {
     }
 
     pub fn save_new(&mut self, path: &Path) -> Result<()> {
+        if self.in_prefab() {
+            return self.with_scene(|session| session.save_new(path));
+        }
         self.refuse_other_scene()?;
         let parent = path
             .parent()
@@ -3667,6 +3739,7 @@ impl ProjectSession {
             .file_name()
             .ok_or_else(|| Error("missing project filename".into()))?;
         let path = parent.join(name);
+        self.record_links();
         let assets = self.check(&self.project)?;
         self.project.save_new(&path, &assets)?;
         self.path = Some(path);

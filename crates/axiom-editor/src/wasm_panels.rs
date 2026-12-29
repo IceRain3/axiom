@@ -2101,6 +2101,7 @@ pub(crate) struct WasmPanels {
 struct SceneStamp {
     revision: (u64, u64),
     saved: bool,
+    prefab: Option<crate::shell::PrefabState>,
     path: Option<PathBuf>,
     selection: Vec<u32>,
     file: Option<PathBuf>,
@@ -2431,6 +2432,7 @@ impl WasmPanels {
                 (session.document_generation(), session.revision())
             }),
             saved: session.is_some_and(|session| !session.is_dirty()),
+            prefab: session.and_then(ProjectSession::prefab_state),
             path: session.and_then(|session| session.path().map(Into::into)),
             selection: session.map_or_else(Vec::new, |session| session.selection().to_vec()),
             file: session

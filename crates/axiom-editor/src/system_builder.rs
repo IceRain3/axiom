@@ -265,6 +265,15 @@ pub(crate) fn stage(project: &Project, root: &Path, directory: &Path) -> Result<
         }
         std::fs::copy(source, output).map_err(io)?;
     }
+    for (name, scene) in &scenes {
+        // One whose prefabs were edited since it was saved goes as it is now:
+        // the prefabs themselves may stay behind.
+        let file = dest.join(name);
+        if Project::load(&file)?.prefab_links != scene.prefab_links {
+            let checked = scene.validate_assets(&dest)?;
+            scene.save(&file, &checked)?;
+        }
+    }
     // The validated settings, rewritten (not copied) into the package.
     settings.save(&dest)?;
     for scene in std::iter::once(project).chain(scenes.values()) {

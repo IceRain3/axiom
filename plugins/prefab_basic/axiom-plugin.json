@@ -13,6 +13,9 @@
     "call:project_session.apply_prefab",
     "call:project_session.revert_prefab",
     "call:project_session.unpack_prefab",
-    "call:project_session.select_file"
+    "call:project_session.select_file",
+    "call:project_session.open_prefab",
+    "call:project_session.apply_override",
+    "call:project_session.revert_override"
   ]
 }

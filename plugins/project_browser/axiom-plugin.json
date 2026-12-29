@@ -18,6 +18,7 @@
     "call:project_session.request_open",
     "call:project_session.reveal",
     "call:project_session.open_external",
-    "call:project_session.refresh_files"
+    "call:project_session.refresh_files",
+    "call:project_session.open_prefab"
   ]
 }

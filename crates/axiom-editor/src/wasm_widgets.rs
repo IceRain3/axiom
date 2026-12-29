@@ -4102,8 +4102,10 @@ fn tree_header(
 /// search field and inline rename (F2).
 pub(crate) fn tree(ui: &mut egui::Ui, tree: &Tree, key: &PanelKey, events: &mut Vec<Event>) {
     // Registered first so that the widgets drawn over it get the clicks.
+    // Below what stands over the tree, like the bar of an open prefab.
+    let below = ui.max_rect().with_min_y(ui.cursor().min.y);
     let background = ui.interact(
-        ui.max_rect(),
+        below,
         ui.id().with(("wasm_tree_background", &tree.id)),
         Sense::click(),
     );

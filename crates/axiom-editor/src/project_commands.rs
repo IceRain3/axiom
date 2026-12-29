@@ -3,7 +3,7 @@
 //! sandboxed tool plugins. Adding and deleting objects only *request* the
 //! action: the editor shows its usual catalog or confirmation dialog, so no
 //! command can silently delete user content.
-use crate::shell::ProjectSession;
+use crate::shell::{Keep, PrefabRequest, ProjectSession};
 use axiom_assets::surfaces::SurfaceMaterial;
 use axiom_core::{Error, PluginContext, Result, Services};
 use axiom_game::BodySpec;
@@ -43,7 +43,7 @@ pub fn nodes(session: &ProjectSession) -> Value {
             json!({
                 "id": node.id,
                 "name": node.name,
-                "parent": node.parent,
+                "parent": node.parent.filter(|parent| !project.scaffold.contains(parent)),
                 "camera": project.cameras.components.contains_key(&node.id),
                 "light": project.lights.components.get(&node.id).map(|light| light.kind),
                 "audio": project.audio.components.contains_key(&node.id),
@@ -62,12 +62,16 @@ pub fn nodes(session: &ProjectSession) -> Value {
         "selection": session.selection(),
         "scene": scene_name(session),
         "dirty": session.is_dirty(),
+        "prefab": session.prefab_state(),
         "nodes": nodes,
     })
 }
 
 /// The scene's name: its file without extensions, or Untitled.
 fn scene_name(session: &ProjectSession) -> String {
+    if let Some(open) = session.prefab_state().filter(|_| session.in_prefab()) {
+        return open.name;
+    }
     session
         .path()
         .and_then(|path| path.file_name())
@@ -2533,7 +2537,7 @@ fn register_console(context: &mut PluginContext) -> Result<()> {
     )?;
     context.command(
         "save",
-        "Save the open scene over its file (Ctrl+S). Fails for a scene that was never saved; the person uses Save As then.",
+        "Save the open scene, or the prefab that is open for editing, over its file (Ctrl+S). Fails for a scene that was never saved; the person uses Save As then.",
         json!({"type":"object","additionalProperties":false}),
         json!({"type":"null"}),
         |services, _| {
@@ -4450,7 +4454,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
     )?;
     context.read_command(
         "prefab",
-        "Prefab section context: {id, instance: {root, path, is_root, exists, modified} or null} for the object or the instance it belongs to.",
+        "Prefab section context: {id, instance: {root, path, is_root, exists, modified, count, overrides: [{token, kind: field|added|removed|material, object, name, path, before, now}]} or null} for the object or the instance it belongs to.",
         json!({"type":"object","properties":{"id":{"type":"integer"}},"required":["id"],"additionalProperties":false}),
         json!({"type":"object"}),
         |services, input| {
@@ -4524,6 +4528,107 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
                     }
                     _ => crate::authoring::prefabs::unpack(session, id).map(|()| Value::Null),
                 }
+            },
+        )?;
+    }
+    context.command(
+        "open_prefab",
+        "Open a .aprefab file for editing (Prefab Mode): the Hierarchy and the Scene tab show only its objects, all other commands work on them, save writes the file and updates the instances of the scene, undo has a history of its own. The scene is put aside with its changes, history and running game. An open prefab with unsaved changes is an error on the control channel; elsewhere the window asks the user first and the reply is {opened: false, waiting}. Returns {opened, prefab: {path, name, root, dirty, auto_save, changed_outside, playing}}.",
+        json!({"type":"object","properties":{"path":{"type":"string","description":".aprefab file"}},"required":["path"],"additionalProperties":false}),
+        json!({"type":"object"}),
+        |services, input| {
+            let FilePath { path } = parse(input)?;
+            let session = session_mut(services)?;
+            if session.hears_control() {
+                session.open_prefab(&path)?;
+            } else if session.request_prefab(PrefabRequest::Open(path))? {
+                return Ok(json!({"opened": false, "waiting": "the open prefab has unsaved changes: the editor's window asks the user about them"}));
+            }
+            Ok(json!({"opened": true, "prefab": session.prefab_state()}))
+        },
+    )?;
+    context.command(
+        "close_prefab",
+        "Go back from Prefab Mode to the scene as it was. save: true writes the changes first, false loses them; without it unsaved changes are an error on the control channel, elsewhere the window asks the user ({closed: false, waiting}). Returns {closed}.",
+        json!({"type":"object","properties":{"save":{"type":"boolean"}},"additionalProperties":false}),
+        json!({"type":"object","properties":{"closed":{"type":"boolean"}}}),
+        |services, input| {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Close {
+                #[serde(default)]
+                save: Option<bool>,
+            }
+            let Close { save } = parse(input)?;
+            let session = session_mut(services)?;
+            let open = session.prefab_state();
+            let open = open.ok_or_else(|| Error("no prefab is open".into()))?;
+            match save {
+                Some(save) => session.close_prefab(save)?,
+                None if open.dirty && session.hears_control() => {
+                    return Err(Error(format!(
+                        "the prefab {} has unsaved changes: pass save: true or save: false",
+                        open.path
+                    )));
+                }
+                None => {
+                    if session.request_prefab(PrefabRequest::Close)? {
+                        return Ok(json!({"closed": false, "waiting": "the prefab has unsaved changes: the editor's window asks the user about them"}));
+                    }
+                }
+            }
+            Ok(json!({"closed": true}))
+        },
+    )?;
+    context.command(
+        "prefab_mode",
+        "The prefab open for editing: {prefab: {path, name, root, dirty, auto_save, changed_outside, playing} or null}. auto_save: write every change to the file at once. keep: when another program changed the file (changed_outside), mine goes on with what is open, file takes what is in the file.",
+        json!({"type":"object","properties":{"auto_save":{"type":"boolean"},"keep":{"enum":["mine","file"]}},"additionalProperties":false}),
+        json!({"type":"object"}),
+        |services, input| {
+            #[derive(Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Mode {
+                #[serde(default)]
+                auto_save: Option<bool>,
+                #[serde(default)]
+                keep: Option<Keep>,
+            }
+            let Mode { auto_save, keep } = parse(input)?;
+            let session = session_mut(services)?;
+            if let Some(on) = auto_save {
+                session.set_prefab_auto_save(on)?;
+            }
+            if let Some(keep) = keep {
+                session.settle_prefab_file(keep)?;
+            }
+            Ok(json!({"prefab": session.prefab_state()}))
+        },
+    )?;
+    for (name, description) in [
+        ("apply_override", "Give one thing a prefab instance has of its own to its file and to the other instances. token: from overrides of the prefab command."),
+        ("revert_override", "Make one thing a prefab instance has of its own as in its file again. token: from overrides of the prefab command."),
+    ] {
+        context.command(
+            name,
+            description,
+            json!({"type":"object","properties":{"id":{"type":"integer"},"token":{"type":"string"}},"required":["id","token"],"additionalProperties":false}),
+            json!({"type":"null"}),
+            move |services, input| {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct One {
+                    id: u32,
+                    token: String,
+                }
+                let One { id, token } = parse(input)?;
+                let session = session_mut(services)?;
+                if name == "apply_override" {
+                    crate::authoring::prefabs::apply_override(session, id, &token)?;
+                } else {
+                    crate::authoring::prefabs::revert_override(session, id, &token)?;
+                }
+                Ok(Value::Null)
             },
         )?;
     }
@@ -4801,6 +4906,7 @@ pub(crate) fn register(context: &mut PluginContext) -> Result<()> {
                 "generation": session.document_generation(),
                 "scene": scene_name(session),
                 "dirty": session.is_dirty(),
+                "prefab": session.prefab_state(),
                 "count": session.project().objects().count(),
             }))
         },

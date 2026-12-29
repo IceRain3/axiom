@@ -137,7 +137,11 @@ fn jerks() {
     crates.cameras = Default::default();
     crates.scene = document;
     let clip = crates.export_objects(&[1]).unwrap();
-    let prefab = Prefab { version: 1, clip };
+    let prefab = Prefab {
+        version: 1,
+        clip,
+        high_key: 0,
+    };
     prefab.save(&root, "Crate.aprefab").unwrap();
     prefab.save(&root, "Boxes.aprefab").unwrap();
     let level = project(&root, LEVEL, "Level.rhai");

@@ -11,6 +11,57 @@ const MENU: &str = "Правка";
 #[derive(Default)]
 struct Prefabs;
 
+/// Most changes shown at once.
+const SHOWN: usize = 40;
+
+/// A value in a few letters.
+fn short(value: &Value) -> String {
+    let text = match value {
+        Value::Null => return "—".into(),
+        Value::String(text) => text.clone(),
+        Value::Number(number) => match number.as_f64() {
+            Some(number) => ((number * 1000.0).round() / 1000.0).to_string(),
+            None => number.to_string(),
+        },
+        Value::Array(items) if items.len() <= 4 => {
+            items.iter().map(short).collect::<Vec<_>>().join(", ")
+        }
+        Value::Array(_) | Value::Object(_) => return "…".into(),
+        Value::Bool(on) => on.to_string(),
+    };
+    match text.char_indices().nth(24) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text,
+    }
+}
+
+/// What an instance has of its own, in a line.
+fn told(change: &Value) -> String {
+    let name = change["name"].as_str().unwrap_or_default();
+    match change["kind"].as_str() {
+        Some("added") => return format!("{name}: + объект"),
+        Some("removed") => return format!("{name}: − объект"),
+        Some("material") => return format!("{name}: материал"),
+        _ => {}
+    }
+    let path = change["path"].as_array();
+    let parts: Vec<&str> = path
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        // Numbers of places inside, and words around them, say nothing.
+        .filter(|part| !["0", "scripts", "fields"].contains(part))
+        .map(|part| part.split('#').next().unwrap_or(part))
+        .map(|part| part.rsplit('/').next().unwrap_or(part))
+        .collect();
+    format!(
+        "{name}: {} {} -> {}",
+        parts.join(" · "),
+        short(&change["before"]),
+        short(&change["now"])
+    )
+}
+
 fn section(context: &Value) -> Ui {
     let (Some(instance), Some(id)) = (
         context
@@ -24,11 +75,13 @@ fn section(context: &Value) -> Ui {
     let action = |name: &str| format!("{name}/{id}");
     let mut rows = vec![Ui::property(
         "Файл",
-        [
-            Ui::label(path.rsplit('/').next().unwrap_or(path)),
-            Ui::button("Показать", &action("reveal")),
-        ],
+        [Ui::label(path.rsplit('/').next().unwrap_or(path))],
     )];
+    rows.push(Ui::row([
+        Ui::button("Открыть", &action("open"))
+            .with_hint("Открыть префаб: правка подействует на все его экземпляры"),
+        Ui::button("Показать", &action("reveal")),
+    ]));
     if !instance["is_root"].as_bool().unwrap_or(false) {
         rows.push(Ui::hint("Объект внутри экземпляра префаба."));
     }
@@ -38,19 +91,37 @@ fn section(context: &Value) -> Ui {
         ));
     }
     let modified = instance["modified"].as_bool().unwrap_or(false);
-    rows.push(Ui::property(
-        "Изменения",
-        [if modified {
-            Ui::label("есть — применить или отменить")
-        } else {
-            Ui::label("нет")
-        }],
-    ));
+    let none = Vec::new();
+    let own = instance["overrides"].as_array().unwrap_or(&none);
+    let count = instance["count"].as_u64().unwrap_or(0) as usize;
+    if own.is_empty() {
+        rows.push(Ui::property("Своё у экземпляра", [Ui::label("нет")]));
+    } else {
+        rows.push(Ui::property(
+            "Своё у экземпляра",
+            [Ui::label(count.max(own.len()).to_string())],
+        ));
+    }
+    for change in own.iter().take(SHOWN) {
+        let token = change["token"].as_str().unwrap_or_default();
+        rows.push(Ui::separator());
+        rows.push(Ui::label(told(change)));
+        rows.push(Ui::row([
+            Ui::button("Применить", &format!("apply_one/{id}/{token}"))
+                .with_hint("Записать в файл префаба: изменятся все экземпляры"),
+            Ui::button("Вернуть", &format!("revert_one/{id}/{token}"))
+                .with_hint("Взять из файла префаба"),
+        ]));
+    }
+    if count > SHOWN {
+        rows.push(Ui::hint(format!("ещё {}", count - SHOWN)));
+    }
+    rows.push(Ui::separator());
     rows.push(Ui::row([
-        Ui::button("Применить ко всем", &action("apply")).disabled(!modified),
-        Ui::button("Отменить", &action("revert")).disabled(!modified),
-        Ui::button("Распаковать", &action("unpack")),
+        Ui::button("Применить всё", &action("apply")).disabled(!modified),
+        Ui::button("Вернуть всё", &action("revert")).disabled(!modified),
     ]));
+    rows.push(Ui::button("Распаковать", &action("unpack")));
     rows.push(Ui::hint(
         "Свои имя, родитель и положение есть у каждого экземпляра; \
          остальное берётся из файла.",
@@ -60,8 +131,8 @@ fn section(context: &Value) -> Ui {
         "Prefab",
         "prefab",
         [
-            MenuItem::new("Применить ко всем", &action("apply"), false),
-            MenuItem::new("Отменить изменения", &action("revert"), false),
+            MenuItem::new("Применить всё", &action("apply"), false),
+            MenuItem::new("Вернуть всё", &action("revert"), false),
             MenuItem::new("Распаковать", &action("unpack"), false),
         ],
         rows,
@@ -77,6 +148,19 @@ impl Prefabs {
             .action
             .split_once('/')
             .ok_or_else(|| PluginError::invalid("unknown action"))?;
+        if name == "apply_one" || name == "revert_one" {
+            let (id, token) = id
+                .split_once('/')
+                .ok_or_else(|| PluginError::invalid("which change?"))?;
+            let id: u64 = id
+                .parse()
+                .map_err(|_| PluginError::invalid("bad object id"))?;
+            let command = match name {
+                "apply_one" => "project_session.apply_override",
+                _ => "project_session.revert_override",
+            };
+            return host::call(command, json!({ "id": id, "token": token })).map(|_| Value::Null);
+        }
         let id: u64 = id
             .parse()
             .map_err(|_| PluginError::invalid("bad object id"))?;
@@ -84,14 +168,17 @@ impl Prefabs {
             "apply" => "apply_prefab",
             "revert" => "revert_prefab",
             "unpack" => "unpack_prefab",
-            "reveal" => {
+            "reveal" | "open" => {
                 let info = host::call("project_session.prefab", json!({ "id": id }))?;
                 let path = info
                     .pointer("/instance/path")
                     .cloned()
                     .ok_or_else(|| PluginError::invalid("not a prefab instance"))?;
-                return host::call("project_session.select_file", json!({ "path": path }))
-                    .map(|_| Value::Null);
+                let command = match name {
+                    "open" => "project_session.open_prefab",
+                    _ => "project_session.select_file",
+                };
+                return host::call(command, json!({ "path": path })).map(|_| Value::Null);
             }
             other => return Err(PluginError::invalid(format!("unknown action {other}"))),
         };
@@ -204,6 +291,64 @@ mod tests {
             ]
         );
         assert_eq!(sent.borrow()[4].1, json!({"path": "Prefabs/Enemy.aprefab"}));
+        mock::clear();
+    }
+
+    #[test]
+    fn every_change_is_told_and_has_two_ways() {
+        let mut context = context(true);
+        context["instance"]["count"] = json!(3);
+        context["instance"]["overrides"] = json!([
+            {"token": "3:/light/range", "kind": "field", "name": "Lamp",
+             "path": ["light", "range"], "before": 10.0, "now": 5.25},
+            {"token": "1:/scripts/A~1B.rhai#0/fields/speed", "kind": "field", "name": "Man",
+             "path": ["scripts", "A/B.rhai#0", "fields", "speed"], "before": null, "now": 2},
+            {"token": "+45", "kind": "added", "name": "Flag", "path": []}
+        ]);
+        let text = serde_json::to_string(&section(&context)).unwrap();
+        for part in [
+            "Lamp: light · range 10 -> 5.25",
+            "Man: B.rhai · speed — -> 2",
+            "Flag: + объект",
+            "apply_one/7/3:/light/range",
+            "revert_one/7/+45",
+        ] {
+            assert!(text.contains(part), "{part}: {text}");
+        }
+        let sent = Rc::new(RefCell::new(Vec::new()));
+        let log = sent.clone();
+        mock::install(move |name, input| {
+            log.borrow_mut().push((name.to_owned(), input));
+            Ok(match name {
+                "project_session.prefab" => super::tests::context(false),
+                _ => Value::Null,
+            })
+        });
+        let mut plugin = Prefabs;
+        let event = |action: &str| json!({"panel": PANEL, "action": action, "value": null});
+        for action in [
+            "apply_one/7/1:/scripts/A~1B.rhai#0/fields/speed",
+            "revert_one/7/+45",
+            "open/7",
+        ] {
+            plugin.invoke("ui_event", event(action)).unwrap();
+        }
+        let sent = sent.borrow();
+        assert_eq!(
+            sent[0],
+            (
+                "project_session.apply_override".into(),
+                json!({"id": 7, "token": "1:/scripts/A~1B.rhai#0/fields/speed"})
+            )
+        );
+        assert_eq!(sent[1].0, "project_session.revert_override");
+        assert_eq!(
+            sent[3],
+            (
+                "project_session.open_prefab".into(),
+                json!({"path": "Prefabs/Enemy.aprefab"})
+            )
+        );
         mock::clear();
     }
 }

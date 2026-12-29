@@ -632,6 +632,14 @@ fn sphere_of(
 const GLIDE: f32 = 0.2;
 
 struct Viewport {
+    /// What a second view is made with.
+    context: GpuContext,
+    format: wgpu::TextureFormat,
+    /// The Scene tab of an open prefab. The scene keeps its own view: its
+    /// camera, and what the video card has of it.
+    prefab_view: Option<Box<Viewport>>,
+    /// The Scene tab shows interfaces over the view, as the Game tab does.
+    shows_interface: bool,
     renderer: Renderer3d,
     orbit: Orbit,
     /// The view goes from one place to another, for so many seconds now.
@@ -651,6 +659,8 @@ struct Viewport {
     batches: DrawBatches,
     /// Meshes the running game's scripts made.
     runtime_meshes: axiom_game::mesh_painter::MeshPainter,
+    /// When their files were looked at.
+    materials_looked: Instant,
     library: std::sync::Arc<axiom_assets::surfaces::MaterialLibrary>,
     /// The main camera object and the colour behind the scene seen
     /// through it (None: its sky).
@@ -835,6 +845,10 @@ impl Viewport {
         // A new material is seen when its shader is there; no frame waits.
         renderer.compile_apart();
         Ok(Self {
+            context: context.clone(),
+            format,
+            prefab_view: None,
+            shows_interface: false,
             renderer,
             orbit: Orbit::default(),
             glide: None,
@@ -847,6 +861,7 @@ impl Viewport {
             edit_time: 0.0,
             batches: DrawBatches::default(),
             runtime_meshes: Default::default(),
+            materials_looked: Instant::now(),
             library: Default::default(),
             main_camera_node: None,
             background: Some(axiom_render::scene3d::DEFAULT_BACKGROUND),
@@ -2062,6 +2077,11 @@ impl Viewport {
                 .step_visual_effects(axiom_game::effects::frame_step(dt), &self.effect_steps)?;
         }
         let library = self.library.clone();
+        // Materials scripts gave to objects are edited like others.
+        if self.materials_looked.elapsed() > Duration::from_millis(300) {
+            self.materials_looked = Instant::now();
+            self.runtime_meshes.follow_files(session.root(), &library);
+        }
         let ready = self.runtime_meshes.prepare(
             &mut self.renderer,
             session.root(),
@@ -3411,6 +3431,10 @@ impl Viewport {
 
 impl SceneView for Viewport {
     fn ui(&mut self, ui: &mut egui::Ui, session: &mut ProjectSession, views: &mut ViewTextures) {
+        if let Some(view) = self.view_of_prefab(session) {
+            view.scene_tab(ui, session, views);
+            return;
+        }
         self.guard_play(|own| own.scene_tab(ui, session, views));
     }
 
@@ -3420,7 +3444,9 @@ impl SceneView for Viewport {
         session: &mut ProjectSession,
         views: &mut ViewTextures,
     ) {
-        self.guard_play(|own| own.game_tab(ui, session, views));
+        session.with_scene(|session| {
+            self.guard_play(|own| own.game_tab(ui, session, views));
+        });
     }
 
     fn play_state(&self) -> PlayState {
@@ -3432,6 +3458,58 @@ impl SceneView for Viewport {
     }
 
     fn play(&mut self, session: &mut ProjectSession, command: PlayCommand) -> Result<()> {
+        session.with_scene(|session| self.play_scene(session, command))
+    }
+
+    fn tick(&mut self, session: &mut ProjectSession) -> Result<()> {
+        session.tend_prefab();
+        if let Some(view) = self.view_of_prefab(session) {
+            for error in view.renderer.take_shader_errors() {
+                session.log(LogLevel::Warning, "scene", error, None, None);
+            }
+        }
+        session.with_scene(|session| self.tick_scene(session))
+    }
+
+    fn compiling(&self) -> bool {
+        let prefab = self.prefab_view.as_ref();
+        self.renderer.compiling() || prefab.is_some_and(|view| view.renderer.compiling())
+    }
+
+    fn render_view(&mut self, kind: ViewKind, size: [u32; 2]) -> Result<&wgpu::TextureView> {
+        if kind == ViewKind::Scene && self.prefab_view.is_some() {
+            let view = self.prefab_view.as_mut();
+            return view.expect("a prefab is open").draw_view(kind, size);
+        }
+        self.render_scene(kind, size)
+    }
+}
+
+impl Viewport {
+    /// The view of the prefab that is open, if one is.
+    fn view_of_prefab(&mut self, session: &mut ProjectSession) -> Option<&mut Viewport> {
+        if !session.in_prefab() {
+            self.prefab_view = None;
+            return None;
+        }
+        if self.prefab_view.is_none() {
+            match Viewport::new(&self.context, self.format) {
+                Ok(mut view) => {
+                    // A plain colour behind it.
+                    view.sky = false;
+                    view.shows_interface = true;
+                    self.prefab_view = Some(Box::new(view));
+                }
+                Err(error) => {
+                    session.log(LogLevel::Error, "scene", error.to_string(), None, None);
+                    return None;
+                }
+            }
+        }
+        self.prefab_view.as_deref_mut()
+    }
+
+    fn play_scene(&mut self, session: &mut ProjectSession, command: PlayCommand) -> Result<()> {
         match (command, self.preview.is_some()) {
             (PlayCommand::Play, false) => {
                 crate::guard::guarded(|| session.prepare_play()).flatten()?;
@@ -3472,7 +3550,7 @@ impl SceneView for Viewport {
         Ok(())
     }
 
-    fn tick(&mut self, session: &mut ProjectSession) -> Result<()> {
+    fn tick_scene(&mut self, session: &mut ProjectSession) -> Result<()> {
         self.record_frame(session);
         if self.preview.is_none() {
             for error in self.renderer.take_shader_errors() {
@@ -3507,11 +3585,7 @@ impl SceneView for Viewport {
         Err(Error(text))
     }
 
-    fn compiling(&self) -> bool {
-        self.renderer.compiling()
-    }
-
-    fn render_view(&mut self, kind: ViewKind, size: [u32; 2]) -> Result<&wgpu::TextureView> {
+    fn render_scene(&mut self, kind: ViewKind, size: [u32; 2]) -> Result<&wgpu::TextureView> {
         if self.preview.is_none() {
             return self.draw_view(kind, size);
         }
@@ -3611,6 +3685,10 @@ impl Viewport {
         };
         let gizmo = self.gizmo(ui, &response, &view, session);
         let bone = self.draw_bones(ui, &response, &painter, &view, session);
+        if self.shows_interface {
+            self.canvas_snapshot(session);
+            ui_outlines(ui, rect, session, false);
+        }
         let on_axes = response
             .interact_pointer_pos()
             .is_some_and(|point| point.distance(axes_origin(rect)) < 46.0);
@@ -3641,6 +3719,11 @@ impl Viewport {
             }
         } else if primary || secondary {
             let selected = response.interact_pointer_pos().and_then(|point| {
+                if self.shows_interface {
+                    if let Some(id) = element_at(ui, rect, session, point) {
+                        return Some(id);
+                    }
+                }
                 let uv = Vec2::new(
                     (point.x - rect.min.x) / rect.width(),
                     (point.y - rect.min.y) / rect.height(),
@@ -3920,7 +4003,7 @@ impl Viewport {
         );
         // The Game view: Video Players on the camera's planes, UI
         // Documents over everything.
-        if kind == ViewKind::Game {
+        if kind == ViewKind::Game || self.shows_interface {
             let aspect = size[0].max(1) as f32 / size[1].max(1) as f32;
             if let Ok(view_projection) = camera.view_projection(aspect) {
                 let videos = &self.videos;
@@ -5046,12 +5129,14 @@ fn ui_outlines(ui: &egui::Ui, rect: egui::Rect, session: &ProjectSession, playin
         return;
     }
     let ppp = ui.ctx().pixels_per_point();
-    let layout = project.ui_layout([rect.width() * ppp, rect.height() * ppp]);
+    let screen = [rect.width() * ppp, rect.height() * ppp];
+    let layout = project.ui_layout_in(session.root(), screen);
     let painter = ui.painter_at(rect);
     let selection = session.selection();
     let to_view = |corner: [f32; 2]| rect.min + egui::vec2(corner[0], corner[1]) / ppp;
     let mut selected = Vec::new();
-    for item in layout.rects.values() {
+    let rects = layout.rects.values();
+    for item in rects.filter(|item| !project.scaffold.contains(&item.node)) {
         let Some(corners) = item.screen else {
             continue;
         };
@@ -5088,6 +5173,51 @@ fn ui_outlines(ui: &egui::Ui, rect: egui::Rect, session: &ProjectSession, playin
             );
         }
     }
+}
+
+/// The topmost element of an interface at a point of the view.
+fn element_at(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    session: &ProjectSession,
+    point: egui::Pos2,
+) -> Option<u32> {
+    let project = session.shown_project();
+    if project.ui.canvases.is_empty() {
+        return None;
+    }
+    let ppp = ui.ctx().pixels_per_point();
+    let screen = [rect.width() * ppp, rect.height() * ppp];
+    let layout = project.ui_layout_in(session.root(), screen);
+    let at = (point - rect.min) * ppp;
+    // Children are drawn over their parents, later ones over earlier ones.
+    let nodes = project.scene.nodes.iter().rev();
+    let mut found = None;
+    let mut deepest = 0;
+    let parents = project.parents();
+    for node in nodes.filter(|node| !project.scaffold.contains(&node.id)) {
+        let corners = layout.rects.get(&node.id).and_then(|item| item.screen);
+        let Some(corners) = corners else {
+            continue;
+        };
+        let side = |i: usize| {
+            let (a, b) = (corners[i], corners[(i + 1) % 4]);
+            (b[0] - a[0]) * (at.y - a[1]) - (b[1] - a[1]) * (at.x - a[0])
+        };
+        let sides = [side(0), side(1), side(2), side(3)];
+        if !(sides.iter().all(|side| *side >= 0.0) || sides.iter().all(|side| *side <= 0.0)) {
+            continue;
+        }
+        let above = |id: &u32| parents.get(id).copied();
+        let depth = std::iter::successors(above(&node.id), above)
+            .take(256)
+            .count()
+            + 1;
+        if depth > deepest {
+            (found, deepest) = (Some(node.id), depth);
+        }
+    }
+    found
 }
 
 /// Where the running game has every authored object (world matrices).

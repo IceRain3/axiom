@@ -21,6 +21,14 @@ pub struct Prefab {
     pub version: u32,
     /// The root object first; its transform is the default placement.
     pub clip: ObjectClip,
+    /// The highest number an object of the file ever had: new ones get
+    /// higher ones, so that scenes never take one for another.
+    #[serde(default, skip_serializing_if = "nothing")]
+    pub high_key: u32,
+}
+
+fn nothing(number: &u32) -> bool {
+    *number == 0
 }
 
 /// A relative `.aprefab` path inside the asset root.
@@ -106,43 +114,6 @@ impl Prefab {
             Error(error.to_string())
         })
     }
-
-    /// The structure and components, without the instance's own root name,
-    /// placement and ids: equal values mean an unmodified instance.
-    fn content(&self) -> serde_json::Value {
-        let keys: BTreeMap<u32, usize> = self
-            .clip
-            .objects
-            .iter()
-            .enumerate()
-            .map(|(index, object)| (object.key, index))
-            .collect();
-        let objects: Vec<serde_json::Value> = self
-            .clip
-            .objects
-            .iter()
-            .enumerate()
-            .map(|(index, object)| {
-                let mut value = serde_json::to_value(object).unwrap_or_default();
-                if let Some(map) = value.as_object_mut() {
-                    for key in ["key", "source_parent", "world"] {
-                        map.remove(key);
-                    }
-                    map.insert(
-                        "parent".into(),
-                        serde_json::json!(object.parent.and_then(|key| keys.get(&key))),
-                    );
-                    if index == 0 {
-                        for key in ["name", "transform", "prefab"] {
-                            map.remove(key);
-                        }
-                    }
-                }
-                value
-            })
-            .collect();
-        serde_json::json!({ "objects": objects, "materials": self.clip.materials })
-    }
 }
 
 impl Project {
@@ -180,13 +151,57 @@ impl Project {
         Ok(Prefab {
             version: PREFAB_VERSION,
             clip,
+            high_key: 0,
         })
     }
 
-    /// Whether an instance differs from its prefab (besides its own name
-    /// and root placement).
-    pub fn prefab_modified(&self, root: u32, prefab: &Prefab) -> Result<bool> {
-        Ok(self.export_prefab(root)?.content() != prefab.content())
+    /// A document of a prefab alone, for editing it: its objects have the
+    /// numbers of the file. Returns the root as well.
+    pub fn stage_unfold(&self, prefab: &Prefab) -> Result<(Project, u32)> {
+        let mut candidate = self.clone();
+        let objects = &prefab.clip.objects;
+        let numbers = objects.iter().map(|object| (object.key, object.key));
+        // The root itself is no instance here; links inside stay data.
+        let mut clip = prefab.clip.clone();
+        if let Some(first) = clip.objects.first_mut() {
+            first.prefab = None;
+            first.source_parent = None;
+        }
+        let (roots, _) = candidate.paste_as(&clip, PasteTarget::Under(None), &numbers.collect())?;
+        candidate.high_id = candidate.high_id.max(prefab.high_key);
+        candidate.settle_extras();
+        candidate.validated_scene()?;
+        let root = *roots.first().ok_or_else(|| Error("empty prefab".into()))?;
+        Ok((candidate, root))
+    }
+
+    /// Put an object on a canvas that is only there to show it
+    /// ([`Project::scaffold`]).
+    pub fn stage_canvas(&mut self, id: u32) -> Result<()> {
+        let canvas = self
+            .high_id
+            .checked_add(1)
+            .ok_or_else(|| Error("node IDs exhausted".into()))?;
+        self.high_id = canvas;
+        self.scene.nodes.insert(
+            0,
+            axiom_scene::Node {
+                id: canvas,
+                name: "Canvas".into(),
+                parent: None,
+                transform: Default::default(),
+                asset: None,
+            },
+        );
+        self.empty_nodes.insert(canvas);
+        self.ui.canvases.insert(canvas, Default::default());
+        self.scaffold.insert(canvas);
+        for node in &mut self.scene.nodes {
+            if node.id == id {
+                node.parent = Some(canvas);
+            }
+        }
+        self.validated_scene().map(|_| ())
     }
 
     /// Link `root` to the prefab at `path` (after saving it).
@@ -198,6 +213,13 @@ impl Project {
         let mut candidate = self.clone();
         // A prefab inside the new one is kept as data of the file.
         candidate.prefabs.insert(root, path.to_owned());
+        // The file was written from it: the same numbers in both.
+        let own = self.export_objects(&[root])?.objects.into_iter();
+        let link = crate::PrefabLink {
+            keys: own.map(|object| (object.key, object.key)).collect(),
+            ..Default::default()
+        };
+        candidate.prefab_links.insert(root, link);
         Ok(candidate)
     }
 
@@ -211,7 +233,14 @@ impl Project {
         at: Option<[f32; 3]>,
     ) -> Result<(Project, u32)> {
         check_prefab_path(path)?;
-        let (mut candidate, roots) = self.stage_paste(&prefab.clip, PasteTarget::Under(None))?;
+        let mut candidate = self.clone();
+        let mut clip = prefab.clip.clone();
+        if let Some(first) = clip.objects.first_mut() {
+            first.prefab = None;
+        }
+        let nothing = BTreeMap::new();
+        let (roots, keys) = candidate.paste_as(&clip, PasteTarget::Under(None), &nothing)?;
+        candidate.settle_extras();
         let root = *roots.first().ok_or_else(|| Error("empty prefab".into()))?;
         if let Some(at) = at {
             if let Some(node) = candidate
@@ -232,152 +261,15 @@ impl Project {
             candidate.scene = scene.document().clone();
         }
         candidate.prefabs.insert(root, path.to_owned());
+        let link = crate::PrefabLink {
+            keys,
+            stamp: prefab.stamp(),
+            ..Default::default()
+        };
+        candidate.prefab_links.insert(root, link);
         candidate.validated_scene()?;
+        candidate.surfaces.validate()?;
         Ok((candidate, root))
-    }
-
-    /// Replace an instance's content from its prefab, keeping the root's
-    /// id, name, parent, transform and place in the hierarchy.
-    pub fn stage_revert_instance(&self, root: u32, prefab: &Prefab) -> Result<Project> {
-        let path = self
-            .prefabs
-            .get(&root)
-            .cloned()
-            .ok_or_else(|| Error("the object is not a prefab instance".into()))?;
-        let index = self
-            .scene
-            .nodes
-            .iter()
-            .position(|node| node.id == root)
-            .ok_or_else(|| Error("unknown prefab object".into()))?;
-        let original = self.scene.nodes[index].clone();
-        let main = self.cameras.main;
-        let (deleted, _) = self.stage_delete(root)?;
-        let (mut candidate, roots) = deleted.stage_paste(&prefab.clip, PasteTarget::Under(None))?;
-        let pasted = *roots.first().ok_or_else(|| Error("empty prefab".into()))?;
-        candidate.renumber(pasted, root)?;
-        // The new subtree (appended at the end) goes back to the old place.
-        let first = candidate
-            .scene
-            .nodes
-            .iter()
-            .position(|node| node.id == root)
-            .ok_or_else(|| Error("lost prefab root".into()))?;
-        let block: Vec<_> = candidate.scene.nodes.drain(first..).collect();
-        let at = index.min(candidate.scene.nodes.len());
-        candidate.scene.nodes.splice(at..at, block);
-        if let Some(node) = candidate
-            .scene
-            .nodes
-            .iter_mut()
-            .find(|node| node.id == root)
-        {
-            node.name = original.name;
-            node.parent = original.parent;
-            node.transform = original.transform;
-        }
-        if main == Some(root) && candidate.cameras.components.contains_key(&root) {
-            candidate.cameras.main = Some(root);
-        }
-        candidate.prefabs.insert(root, path);
-        candidate.validated_scene()?;
-        Ok(candidate)
-    }
-
-    /// Every instance of `path` replaced from `prefab`.
-    pub fn stage_update_instances(&self, path: &str, prefab: &Prefab) -> Result<Project> {
-        let roots: Vec<u32> = self
-            .prefabs
-            .iter()
-            .filter(|(_, linked)| linked.as_str() == path)
-            .map(|(root, _)| *root)
-            .collect();
-        let mut candidate = self.clone();
-        for root in roots {
-            if candidate.scene.nodes.iter().any(|node| node.id == root) {
-                candidate = candidate.stage_revert_instance(root, prefab)?;
-            }
-        }
-        Ok(candidate)
-    }
-
-    /// Give a freshly pasted object `from` the id `to` (which must be free):
-    /// only the data a paste creates refers to it.
-    fn renumber(&mut self, from: u32, to: u32) -> Result<()> {
-        if self.scene.nodes.iter().any(|node| node.id == to) {
-            return Err(Error("prefab root id is in use".into()));
-        }
-        for node in &mut self.scene.nodes {
-            if node.id == from {
-                node.id = to;
-            }
-            if node.parent == Some(from) {
-                node.parent = Some(to);
-            }
-        }
-        fn rekey<T>(map: &mut BTreeMap<u32, T>, from: u32, to: u32) {
-            if let Some(value) = map.remove(&from) {
-                map.insert(to, value);
-            }
-        }
-        if self.empty_nodes.remove(&from) {
-            self.empty_nodes.insert(to);
-        }
-        rekey(&mut self.cameras.components, from, to);
-        if self.cameras.main == Some(from) {
-            self.cameras.main = Some(to);
-        }
-        rekey(&mut self.lights.components, from, to);
-        rekey(&mut self.audio.components, from, to);
-        rekey(&mut self.audio_effects.components, from, to);
-        rekey(&mut self.particles.components, from, to);
-        self.effects = self
-            .effects
-            .rekey(|id| Some(if id == from { to } else { id }));
-        self.events = self
-            .events
-            .rekey(|id| Some(if id == from { to } else { id }));
-        self.players = self
-            .players
-            .rekey(|id| Some(if id == from { to } else { id }));
-        self.ui = self.ui.rekey(|id| Some(if id == from { to } else { id }));
-        self.meshes = self
-            .meshes
-            .rekey(|id| Some(if id == from { to } else { id }));
-        self.navigation = self
-            .navigation
-            .rekey(|id| Some(if id == from { to } else { id }));
-        self.constraints = self
-            .constraints
-            .rekey(|id| Some(if id == from { to } else { id }));
-        self.physics = self
-            .physics
-            .rekey(|id| Some(if id == from { to } else { id }));
-        rekey(&mut self.animators.components, from, to);
-        rekey(&mut self.animators.legacy, from, to);
-        rekey(&mut self.scripts, from, to);
-        for component in self.scripts.values_mut().flatten() {
-            component.remap_objects(&|id| (id == from).then_some(to));
-        }
-        for extra in self.extras.values_mut() {
-            if extra.owner == from {
-                extra.owner = to;
-            }
-        }
-        rekey(&mut self.surfaces.assignments, from, to);
-        rekey(&mut self.prefabs, from, to);
-        rekey(&mut self.tags, from, to);
-        if self.inactive.remove(&from) {
-            self.inactive.insert(to);
-        }
-        if let Some(rules) = &mut self.rules {
-            for body in &mut rules.bodies {
-                if body.node == from {
-                    body.node = to;
-                }
-            }
-        }
-        Ok(())
     }
 
     pub(crate) fn validate_prefab_links(&self) -> Result<()> {
@@ -478,7 +370,7 @@ mod tests {
         assert!(edited.prefab_modified(1, &prefab).unwrap());
         let applied = edited.export_prefab(1).unwrap();
         let updated = edited
-            .stage_update_instances("Prefabs/Lamp.aprefab", &applied)
+            .stage_update_instances("Prefabs/Lamp.aprefab", &prefab, &applied)
             .unwrap();
         let child = updated
             .scene

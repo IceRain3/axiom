@@ -56,6 +56,21 @@ struct Snapshot {
     scene: String,
     #[serde(default)]
     dirty: bool,
+    /// The prefab that is open for editing.
+    #[serde(default)]
+    prefab: Option<OpenPrefab>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+struct OpenPrefab {
+    #[serde(default)]
+    path: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    dirty: bool,
+    #[serde(default)]
+    auto_save: bool,
 }
 
 #[derive(Default)]
@@ -202,20 +217,39 @@ impl Hierarchy {
         } else {
             snapshot.scene.as_str()
         };
-        let header = if snapshot.dirty {
+        let open = snapshot.prefab.as_ref();
+        let dirty = open.map_or(snapshot.dirty, |open| open.dirty);
+        let header = if dirty {
             format!("{scene}*")
         } else {
             scene.to_owned()
         };
-        let children = vec![Ui::tree(Tree {
+        // Over the objects of an open prefab: the way back to the scene.
+        let bar = open.map(|open| {
+            Ui::row([
+                Ui::button("Назад", "prefab/back").with_hint(open.path.as_str()),
+                Ui::label(open.name.as_str()),
+                Ui::checkbox("Сохранять сразу", open.auto_save, "prefab/auto")
+                    .with_hint("Каждая правка сразу попадает в файл и во все экземпляры"),
+                Ui::button("Сохранить", "prefab/save").disabled(!open.dirty),
+            ])
+        });
+        let tree = Ui::tree(Tree {
             id: TREE.into(),
             rows,
             selected: snapshot.selected.map(|id| id.to_string()),
             selection: snapshot.selection.iter().map(ToString::to_string).collect(),
             // The scene row: dropping an object on it moves it to the root.
             header: Some(header),
-            header_icon: "scene".into(),
-            root: Some("Отпустите — в корень сцены".into()),
+            header_icon: if open.is_some() { "prefab" } else { "scene" }.into(),
+            root: Some(
+                if open.is_some() {
+                    "Отпустите — в корень префаба"
+                } else {
+                    "Отпустите — в корень сцены"
+                }
+                .into(),
+            ),
             filter: Some(self.filter.clone()),
             rename: true,
             empty: if searching {
@@ -237,8 +271,8 @@ impl Hierarchy {
             // Scripts dragged from the Project browser attach to objects.
             accept: vec![axiom_plugin_sdk::ui::ASSET.into()],
             ..Tree::default()
-        })];
-        Ui::column(children)
+        });
+        Ui::column(bar.into_iter().chain([tree]))
     }
 
     /// Delete the whole selection when `node` is part of it.
@@ -259,6 +293,19 @@ impl Hierarchy {
     fn event(&mut self, event: UiEvent) -> PluginResult<()> {
         if event.panel != PANEL {
             return Err(PluginError::invalid(format!("no panel {}", event.panel)));
+        }
+        if let Some(action) = event.action.strip_prefix("prefab/") {
+            let (command, input) = match action {
+                "back" => ("close_prefab", json!({})),
+                "save" => ("save", json!({})),
+                "auto" => {
+                    let on = event.value.as_bool();
+                    let on = on.ok_or_else(|| PluginError::invalid("expected true or false"))?;
+                    ("prefab_mode", json!({ "auto_save": on }))
+                }
+                other => return Err(PluginError::invalid(format!("unknown action {other}"))),
+            };
+            return host::call(&format!("project_session.{command}"), input).map(|_| ());
         }
         if let Some((_, action)) = tree_action(&event.action, &event.value) {
             return match action {
@@ -819,5 +866,48 @@ mod tests {
         assert!(plugin
             .invoke("ui_panel", json!({"panel": "hierarchy", "context": cyclic}))
             .is_ok());
+    }
+
+    #[test]
+    fn an_open_prefab_has_a_way_back_over_its_objects() {
+        let sent = Rc::new(RefCell::new(Vec::new()));
+        let log = sent.clone();
+        mock::install(move |name, input| {
+            log.borrow_mut().push((name.to_owned(), input));
+            Ok(Value::Null)
+        });
+        let mut plugin = Hierarchy::default();
+        let mut context = snapshot();
+        context["prefab"] = json!({"path": "Prefabs/Car.aprefab", "name": "Car",
+            "dirty": true, "auto_save": false, "root": 1});
+        let ui = plugin
+            .invoke("ui_panel", json!({"panel": PANEL, "context": context}))
+            .unwrap();
+        let bar = ui["children"][0].to_string();
+        for part in ["Назад", "Car", "Сохранять сразу", "prefab/save"] {
+            assert!(bar.contains(part), "{part}: {bar}");
+        }
+        for (action, value) in [
+            ("prefab/back", Value::Null),
+            ("prefab/auto", json!(true)),
+            ("prefab/save", Value::Null),
+        ] {
+            let event = json!({"panel": PANEL, "action": action, "value": value});
+            plugin.invoke("ui_event", event).unwrap();
+        }
+        let wrong = json!({"panel": PANEL, "action": "prefab/none", "value": null});
+        assert!(plugin.invoke("ui_event", wrong).is_err());
+        assert_eq!(
+            *sent.borrow(),
+            [
+                ("project_session.close_prefab".to_owned(), json!({})),
+                (
+                    "project_session.prefab_mode".to_owned(),
+                    json!({"auto_save": true})
+                ),
+                ("project_session.save".to_owned(), json!({})),
+            ]
+        );
+        mock::clear();
     }
 }

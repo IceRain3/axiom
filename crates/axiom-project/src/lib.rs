@@ -22,6 +22,7 @@ mod limited;
 mod lost;
 mod materials;
 mod navigation;
+mod overrides;
 mod parenting;
 mod particles;
 mod physics;
@@ -42,6 +43,7 @@ pub use audio_effects::{
     AudioEffectSettings, AudioEffects, ChorusFilter, DistortionFilter, EchoFilter, PassFilter,
     ReverbFilter, ReverbZone, AUDIO_EFFECT_KINDS, MAX_AUDIO_EFFECT_OBJECTS,
 };
+pub use axiom_assets::surfaces::is_material_file;
 pub use axiom_game::constraints::{
     ConstraintComponents, ConstraintKind, ConstraintSettings, ConstraintSource, WorldUp,
 };
@@ -88,6 +90,7 @@ pub use glued::GluedPath;
 pub use lighting::LightingSettings;
 pub use lights::{LightKind, LightSettings, Lights, ResolvedLights};
 pub use lost::Lost;
+pub use overrides::{Override, OverrideKind, PrefabLink};
 pub use particles::{ParticleSettings, ParticleShape, Particles, MAX_PARTICLES, MAX_SYSTEMS};
 pub use play::Playable;
 pub use prefab::{check_prefab_path, Prefab, PREFAB_EXTENSION, PREFAB_VERSION};
@@ -260,6 +263,13 @@ pub struct Project {
     /// Prefab instance roots and their `.aprefab` files.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub prefabs: BTreeMap<u32, String>,
+    /// How each of them belongs to its file.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub prefab_links: BTreeMap<u32, PrefabLink>,
+    /// Objects an editor put there to show the others, like the canvas under
+    /// a lone button: tools do not list them. Never saved.
+    #[serde(skip)]
+    pub scaffold: BTreeSet<u32>,
     /// Objects switched off at the start (with their children).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub inactive: BTreeSet<u32>,
@@ -381,6 +391,8 @@ impl Project {
             physics: PhysicsComponents::default(),
             animators: Animators::default(),
             prefabs: BTreeMap::new(),
+            prefab_links: BTreeMap::new(),
+            scaffold: BTreeSet::new(),
             inactive: BTreeSet::new(),
             tags: BTreeMap::new(),
             pools: Vec::new(),
@@ -1120,6 +1132,8 @@ mod tests {
             physics: PhysicsComponents::default(),
             animators: Animators::default(),
             prefabs: BTreeMap::new(),
+            prefab_links: BTreeMap::new(),
+            scaffold: BTreeSet::new(),
             inactive: BTreeSet::new(),
             tags: BTreeMap::new(),
             pools: Vec::new(),

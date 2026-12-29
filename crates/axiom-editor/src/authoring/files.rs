@@ -415,6 +415,8 @@ fn relocate(
         return Err(Error(format!("«{name}» already exists there")));
     }
     let candidate = remap(session.project(), from, &to);
+    let prefab = session.in_prefab();
+    let scene = prefab.then(|| session.with_scene(|scene| remap(scene.project(), from, &to)));
     std::fs::rename(&source, &target).map_err(io)?;
     // The import settings of a model stay beside it.
     let settings = |path: &str| root.join(super::models::settings_path(path));
@@ -429,6 +431,10 @@ fn relocate(
                 "the scene would break after this change: {error}"
             )));
         }
+    }
+    if let Some(scene) = scene {
+        // The scene that is put aside while a prefab is open.
+        session.with_scene(|session| session.relocated(scene, Path::new(from), Path::new(&to)))?;
     }
     session.relocated(candidate, Path::new(from), Path::new(&to))?;
     Ok(to)
@@ -529,7 +535,18 @@ pub fn prepare_delete(session: &ProjectSession, path: &str) -> Result<FileDeleti
     if session.path().is_some_and(|open| open.starts_with(&target)) {
         return Err(Error("this scene is open; open another scene first".into()));
     }
-    let uses = references(session.project(), path);
+    if let Some(open) = session.prefab_state() {
+        if moved(&open.path, path, "").is_some() {
+            return Err(Error("this prefab is open; close it first".into()));
+        }
+    }
+    let mut uses = references(session.project(), path);
+    uses.extend(
+        session
+            .aside()
+            .iter()
+            .flat_map(|scene| references(scene, path)),
+    );
     if !uses.is_empty() {
         return Err(Error(format!(
             "used by the open scene: {}; remove those references first",

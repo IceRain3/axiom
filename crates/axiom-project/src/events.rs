@@ -259,7 +259,10 @@ impl Project {
     /// The scene's objects for UI layout, in hierarchy order.
     pub fn ui_nodes(&self) -> Vec<crate::UiNode> {
         let inactive = self.inactive_objects();
-        self.objects()
+        // With a canvas an editor put under a lone element.
+        let nodes = self.scene.nodes.iter();
+        nodes
+            .filter(|node| !self.extras.contains_key(&node.id))
             .map(|node| crate::UiNode {
                 node: node.id,
                 parent: node.parent,

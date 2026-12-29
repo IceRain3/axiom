@@ -161,6 +161,12 @@ Input: `id` (integer).
 
 *read* — What the Animator window shows: {open, in_game, near: the Animator of the selection {id, name, controller (.acontroller or null)} or null, error}; with an open controller also {path, id and name of the object whose Animator is watched, controller (see set_animator_graph), clips (names of the clips the Animator has), changed (not saved), running: {values (of the parameters, in their order), layers [{state, from, share (of the transition, 0..1), phase (0..1)}]} or null}.
 
+### apply_override
+
+*change* — Give one thing a prefab instance has of its own to its file and to the other instances. token: from overrides of the prefab command.
+
+Input: `id` (integer), `token` (string).
+
 ### apply_prefab
 
 *change* — Write the prefab instance containing the object to its file and update every other instance (they keep their own name, parent and position).
@@ -284,6 +290,12 @@ Input: `id` (integer).
 ### close_add_object
 
 *change* — Close the Add Object window.
+
+### close_prefab
+
+*change* — Go back from Prefab Mode to the scene as it was. save: true writes the changes first, false loses them; without it unsaved changes are an error on the control channel, elsewhere the window asks the user ({closed: false, waiting}). Returns {closed}.
+
+Input: `save` (boolean, optional).
 
 ### cloth
 
@@ -715,6 +727,12 @@ Input: `id` (integer / null, optional), `path` (string / null, optional).
 
 Input: `path` (string).
 
+### open_prefab
+
+*change* — Open a .aprefab file for editing (Prefab Mode): the Hierarchy and the Scene tab show only its objects, all other commands work on them, save writes the file and updates the instances of the scene, undo has a history of its own. The scene is put aside with its changes, history and running game. An open prefab with unsaved changes is an error on the control channel; elsewhere the window asks the user first and the reply is {opened: false, waiting}. Returns {opened, prefab: {path, name, root, dirty, auto_save, changed_outside, playing}}.
+
+Input: `path` (string).
+
 ### outline
 
 *read* — Layout and UI section context: {id, kind, settings (or null without the component), selection, canvas {id, render_mode, is_self} or null (the canvas the object is under), screen (reference size used), rect {size (canvas units), screen [x, y, w, h] pixels} laid out for that screen, driven_by (the parent's layout group) or null, playing}; the UI tab's graphics and controls (image … input_field) also get objects [{id, name}], images (project .png/.jpg) and functions {object id: [two-parameter script functions]}.
@@ -805,9 +823,15 @@ Input: `id` (integer).
 
 ### prefab
 
-*read* — Prefab section context: {id, instance: {root, path, is_root, exists, modified} or null} for the object or the instance it belongs to.
+*read* — Prefab section context: {id, instance: {root, path, is_root, exists, modified, count, overrides: [{token, kind: field|added|removed|material, object, name, path, before, now}]} or null} for the object or the instance it belongs to.
 
 Input: `id` (integer).
+
+### prefab_mode
+
+*change* — The prefab open for editing: {prefab: {path, name, root, dirty, auto_save, changed_outside, playing} or null}. auto_save: write every change to the file at once. keep: when another program changed the file (changed_outside), mine goes on with what is open, file takes what is in the file.
+
+Input: `auto_save` (boolean, optional), `keep` ("mine" / "file", optional).
 
 ### preview_animator
 
@@ -1043,6 +1067,12 @@ Input: `path` (string).
 
 *change* — Give up what was changed in the open clip since it was saved. Undoable.
 
+### revert_override
+
+*change* — Make one thing a prefab instance has of its own as in its file again. token: from overrides of the prefab command.
+
+Input: `id` (integer), `token` (string).
+
 ### revert_prefab
 
 *change* — Replace the prefab instance containing the object with the file's content (keeps its name, parent and position).
@@ -1057,7 +1087,7 @@ Input: `id` (integer).
 
 ### save
 
-*change* — Save the open scene over its file (Ctrl+S). Fails for a scene that was never saved; the person uses Save As then.
+*change* — Save the open scene, or the prefab that is open for editing, over its file (Ctrl+S). Fails for a scene that was never saved; the person uses Save As then.
 
 ### save_animation
 

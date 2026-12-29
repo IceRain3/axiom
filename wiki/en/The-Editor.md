@@ -92,7 +92,7 @@ At the top of the Inspector: a checkbox, whether the object is in the game from 
 | File | What it is |
 | --- | --- |
 | `.ascene` | a scene |
-| `.aprefab` | a prefab: an object with its children and components |
+| `.aprefab` | a [[prefab\|Prefabs]]: an object with its children and components; a double click opens it |
 | `.rhai` | a script |
 | `.adata` | a data asset |
 | `.amat` | a material |

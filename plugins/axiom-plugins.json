@@ -20,14 +20,6 @@
       "call:project_session.set_animation",
       "call:project_session.add_animation"
     ],
-    "animator_graph": [
-      "observe:project_session.animator_graph",
-      "call:project_session.open_animator_graph",
-      "call:project_session.new_animator_graph",
-      "call:project_session.set_animator_graph",
-      "call:project_session.save_animator_graph",
-      "call:project_session.try_animator_parameter"
-    ],
     "animation_window": [
       "observe:project_session.animation_window",
       "call:project_session.open_animation",
@@ -52,6 +44,14 @@
       "call:project_session.open_animator_graph",
       "call:project_session.new_animator_graph"
     ],
+    "animator_graph": [
+      "observe:project_session.animator_graph",
+      "call:project_session.open_animator_graph",
+      "call:project_session.new_animator_graph",
+      "call:project_session.set_animator_graph",
+      "call:project_session.save_animator_graph",
+      "call:project_session.try_animator_parameter"
+    ],
     "articulation_body": [
       "call:project_session.articulation_body",
       "call:project_session.set_physics",
@@ -66,14 +66,15 @@
     ],
     "asset_inspector": [
       "call:project_session.asset",
-      "call:project_session.create_data_asset",
       "call:project_session.edit_avatar",
       "call:project_session.edit_material",
+      "call:project_session.preview_clip",
       "call:project_session.open_animator_graph",
       "call:project_session.import_model",
-      "call:project_session.preview_clip",
       "call:project_session.reimport_model",
-      "call:project_session.set_data_field"
+      "call:project_session.create_data_asset",
+      "call:project_session.set_data_field",
+      "call:project_session.open_prefab"
     ],
     "audio_basic": [
       "call:project_session.audio",
@@ -453,7 +454,10 @@
       "call:project_session.apply_prefab",
       "call:project_session.revert_prefab",
       "call:project_session.unpack_prefab",
-      "call:project_session.select_file"
+      "call:project_session.select_file",
+      "call:project_session.open_prefab",
+      "call:project_session.apply_override",
+      "call:project_session.revert_override"
     ],
     "profiler": [
       "observe:project_session.profiler",
@@ -472,7 +476,8 @@
       "call:project_session.request_open",
       "call:project_session.reveal",
       "call:project_session.open_external",
-      "call:project_session.refresh_files"
+      "call:project_session.refresh_files",
+      "call:project_session.open_prefab"
     ],
     "projector_basic": [
       "call:project_session.projector",

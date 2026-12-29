@@ -338,6 +338,17 @@ impl Project {
         clip: &ObjectClip,
         target: PasteTarget,
     ) -> Result<Vec<u32>> {
+        Ok(self.paste_as(clip, target, &BTreeMap::new())?.0)
+    }
+
+    /// The same with the ids some objects are to have, by their keys. Returns
+    /// the roots and the ids of all.
+    pub(crate) fn paste_as(
+        &mut self,
+        clip: &ObjectClip,
+        target: PasteTarget,
+        chosen: &BTreeMap<u32, u32>,
+    ) -> Result<(Vec<u32>, BTreeMap<u32, u32>)> {
         let known: BTreeSet<u32> = self.scene.nodes.iter().map(|node| node.id).collect();
         let candidate = self;
         let mut ids: BTreeMap<u32, u32> = BTreeMap::new();
@@ -347,14 +358,20 @@ impl Project {
         let mut ui = crate::UiComponents::default();
         let mut effects = crate::EffectComponents::default();
         for object in &clip.objects {
-            let id = candidate
-                .high_id
-                .checked_add(1)
-                .ok_or_else(|| Error("node IDs exhausted".into()))?;
+            let id = match chosen.get(&object.key) {
+                Some(id) if known.contains(id) || *id == 0 => {
+                    return Err(Error(format!("the number {id} is taken")));
+                }
+                Some(id) => *id,
+                None => candidate
+                    .high_id
+                    .checked_add(1)
+                    .ok_or_else(|| Error("node IDs exhausted".into()))?,
+            };
             if ids.insert(object.key, id).is_some() {
                 return Err(Error("duplicate key in clip".into()));
             }
-            candidate.high_id = id;
+            candidate.high_id = candidate.high_id.max(id);
             let (parent, transform) = match object.parent {
                 Some(key) => (
                     Some(
@@ -584,7 +601,8 @@ impl Project {
             }
             candidate.scene = scene.document().clone();
         }
-        Ok(roots)
+        candidate.copy_links(clip, &ids);
+        Ok((roots, ids))
     }
 }
 

@@ -138,7 +138,8 @@ impl Project {
             return Err(Error(format!("there is no scene {path} in the project")));
         }
         let project = Project::load(&axiom_assets::resolve_file(root, Path::new(&path))?)?;
-        Ok(project.renewed(root))
+        // Its prefabs may have been edited since it was saved.
+        Ok(project.renewed(root).follow_prefabs(root).0)
     }
 
     /// The scenes this one leads to, directly or through others, by file.

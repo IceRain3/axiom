@@ -718,6 +718,7 @@ impl Project {
         out(&mut self.animators.components, gone);
         out(&mut self.animators.legacy, gone);
         out(&mut self.prefabs, gone);
+        out(&mut self.prefab_links, gone);
         for id in gone {
             self.inactive.remove(id);
         }

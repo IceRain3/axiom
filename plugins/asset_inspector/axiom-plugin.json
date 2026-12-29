@@ -18,6 +18,7 @@
     "call:project_session.import_model",
     "call:project_session.reimport_model",
     "call:project_session.create_data_asset",
-    "call:project_session.set_data_field"
+    "call:project_session.set_data_field",
+    "call:project_session.open_prefab"
   ]
 }

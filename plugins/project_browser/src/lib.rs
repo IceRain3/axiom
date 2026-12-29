@@ -500,6 +500,9 @@ impl Browser {
             Some("scene") => {
                 host::call("project_session.request_open", json!({ "path": path })).map(|_| ())
             }
+            Some("prefab") => {
+                host::call("project_session.open_prefab", json!({ "path": path })).map(|_| ())
+            }
             _ => host::call("project_session.open_external", json!({ "path": path })).map(|_| ()),
         }
     }
