@@ -1,6 +1,6 @@
 //! What large windows cost a frame: cells of a picture and a text, at rest
 //! and with changes in every tick. Run by hand:
-//! `cargo test --release -p axiom-project --all-features --test ui_speed --
+//! `cargo test --release -p axiom-editor --all-features --test ui_speed --
 //! --ignored --nocapture`.
 #![cfg(feature = "desktop")]
 use axiom_game::ui_canvas::{CanvasPainter, CanvasScene};

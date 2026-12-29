@@ -31,9 +31,6 @@ serde_json.workspace = true
 [dev-dependencies]
 axiom-runtime.workspace = true
 wat = "1"
-# The measurement of large windows draws them.
-pollster = "0.4"
-wgpu = "24.0.5"
 
 
 
