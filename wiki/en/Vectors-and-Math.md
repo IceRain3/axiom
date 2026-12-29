@@ -87,3 +87,7 @@ There are also `random_in_sphere()`, `random_direction()` and `random_seed(7)`, 
 ## Colours
 
 `color(1, 0.5, 0)`, `color("#ff8000")`, `hsv(0.1, 1, 1)`. The parts are `c.r`, `c.g`, `c.b`, `c.a`. `ctx.color` multiplies the material's colour, so it shows best on white.
+
+`"#rrggbb"` is a colour as screens and picture editors have it: `"#808080"` looks like grey 128 both on an object and on a button. The numbers of `color(r, g, b)` are amounts of light for objects, lights and fog: `color(0.5, 0.5, 0.5)` is 188 on the screen, and 128 in the interface. A field of a script with the colour `"#rrggbb"` keeps the amount of light, for objects.
+
+> The code of a colour used to be taken as amounts of light for objects and looked lighter. Old scripts with `"#rrggbb"` for objects get darker, which is as it was meant. The former look of `"#808080"` is `color(0.5, 0.5, 0.5)`. The interface has not changed.

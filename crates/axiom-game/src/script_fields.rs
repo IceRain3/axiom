@@ -178,7 +178,7 @@ fn spec(name: &str, value: &Dynamic) -> Result<FieldSpec> {
         spec.default = json!(vector.to_array().map(wide));
     } else if let Some(color) = value.clone().try_cast::<Color>() {
         spec.kind = FieldKind::Color;
-        spec.default = json!(color.0.map(wide));
+        spec.default = json!(color.world().map(wide));
     } else if let Some(map) = value.clone().try_cast::<Map>() {
         let kind = map
             .get(MARK)
@@ -387,7 +387,7 @@ fn to_dynamic(spec: &FieldSpec, value: &Value) -> Dynamic {
             if spec.kind == FieldKind::Vector {
                 Dynamic::from(glam::Vec3::new(part(0), part(1), part(2)))
             } else {
-                Dynamic::from(Color([part(0), part(1), part(2), part(3)]))
+                Dynamic::from(Color::plain([part(0), part(1), part(2), part(3)]))
             }
         }
         // An object id, −1 for none.

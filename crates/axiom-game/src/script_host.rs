@@ -12,7 +12,7 @@ use crate::saves::Saved;
 use crate::script_fields::json_to_dynamic;
 use crate::script_math::{
     color, fail, from_degrees, look_rotation, number, rotation, to_degrees, vector, Color, Outcome,
-    Random,
+    Random, Tone,
 };
 use crate::stage::{DebugLine, Stage, MAX_DEBUG_LINES};
 use axiom_core::fog::{Fog, FogKind};
@@ -384,7 +384,7 @@ fn vec(value: Vec3) -> Dynamic {
 }
 
 fn rgb(value: [f32; 3]) -> Dynamic {
-    Dynamic::from(Color([value[0], value[1], value[2], 1.0]))
+    Dynamic::from(Color::plain([value[0], value[1], value[2], 1.0]))
 }
 
 fn id(stage: &Stage, node: Option<u32>) -> Dynamic {
@@ -2316,7 +2316,11 @@ fn to_json(value: &Dynamic, depth: usize) -> Option<serde_json::Value> {
         return Some(json!({ "$vec3": vector.to_array().map(wide) }));
     }
     if let Some(color) = value.clone().try_cast::<Color>() {
-        return Some(json!({ "$color": color.0.map(wide) }));
+        let key = match color.1 {
+            Tone::Code => "$code",
+            _ => "$color",
+        };
+        return Some(json!({ key: color.0.map(wide) }));
     }
     if let Some(items) = value.clone().try_cast::<Array>() {
         return items
@@ -2343,7 +2347,11 @@ fn from_json(value: &serde_json::Value) -> Dynamic {
         }
         Value::Object(map) if map.len() == 1 && map.contains_key("$color") => {
             let v = &map["$color"];
-            Dynamic::from(Color([part(v, 0), part(v, 1), part(v, 2), part(v, 3)]))
+            Dynamic::from(Color::plain(std::array::from_fn(|at| part(v, at))))
+        }
+        Value::Object(map) if map.len() == 1 && map.contains_key("$code") => {
+            let v = &map["$code"];
+            Dynamic::from(Color(std::array::from_fn(|at| part(v, at)), Tone::Code))
         }
         Value::Object(map) => Dynamic::from(
             map.iter()

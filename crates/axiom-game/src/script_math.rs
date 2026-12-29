@@ -7,7 +7,73 @@ pub(crate) type Outcome<T> = std::result::Result<T, Box<EvalAltResult>>;
 
 /// A colour: red, green, blue and alpha, 0…1.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Color(pub [f32; 4]);
+pub struct Color(pub [f32; 4], pub Tone);
+
+/// What the numbers of a colour mean. Light in the world is counted in
+/// amounts of light, pictures and the interface in what a screen is told:
+/// "#808080" looks half as bright as white, yet sends a fifth of its light.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tone {
+    /// `color(r, g, b)`: taken by whoever uses it as its own.
+    #[default]
+    Plain,
+    /// Of an element of the interface.
+    Screen,
+    /// Written as "#rrggbb": looks the same everywhere.
+    Code,
+}
+
+impl Color {
+    pub fn plain(parts: [f32; 4]) -> Self {
+        Self(parts, Tone::Plain)
+    }
+
+    /// For the world: amounts of light.
+    pub fn world(self) -> [f32; 4] {
+        let [r, g, b, a] = self.0;
+        match self.1 {
+            Tone::Code => [to_light(r), to_light(g), to_light(b), a],
+            _ => self.0,
+        }
+    }
+
+    /// The same colour as if it was written "#rrggbb".
+    fn coded(self) -> Self {
+        let [r, g, b, a] = self.0;
+        match self.1 {
+            Tone::Plain => Self([to_code(r), to_code(g), to_code(b), a], Tone::Code),
+            _ => Self(self.0, Tone::Code),
+        }
+    }
+
+    /// Between two; one that is written as a code makes both so.
+    fn mix(self, other: Self, t: f32) -> Self {
+        let (a, b) = match (self.1, other.1) {
+            (Tone::Code, _) | (_, Tone::Code) => (self.coded(), other.coded()),
+            _ => (self, other),
+        };
+        let tone = if a.1 == b.1 { a.1 } else { Tone::Plain };
+        let parts = std::array::from_fn(|i| a.0[i] + (b.0[i] - a.0[i]) * t);
+        Self(parts, tone)
+    }
+}
+
+/// sRGB, as screens and pictures have it, to light and back.
+fn to_light(part: f32) -> f32 {
+    if part <= 0.04045 {
+        part / 12.92
+    } else {
+        ((part + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn to_code(part: f32) -> f32 {
+    if part <= 0.003_130_8 {
+        part * 12.92
+    } else {
+        part.powf(1.0 / 2.4) * 1.055 - 0.055
+    }
+}
 
 pub(crate) fn fail<T>(text: impl Into<String>) -> Outcome<T> {
     Err(text.into().into())
@@ -37,10 +103,20 @@ pub(crate) fn vector(value: &Dynamic) -> Option<Vec3> {
     Some(Vec3::from_array(out))
 }
 
-/// A colour: `color(r, g, b)`, `[r, g, b]`, `[r, g, b, a]` or `"#rrggbb"`.
+/// A colour of the world: `color(r, g, b)`, `[r, g, b]`, `[r, g, b, a]` or
+/// `"#rrggbb"`, which is what a screen shows and becomes light here.
 pub(crate) fn color(value: &Dynamic) -> Option<[f32; 4]> {
+    any_color(value).map(Color::world)
+}
+
+/// The same for the interface, which is drawn as a screen has it.
+pub(crate) fn screen_color(value: &Dynamic) -> Option<[f32; 4]> {
+    any_color(value).map(|color| color.0)
+}
+
+fn any_color(value: &Dynamic) -> Option<Color> {
     if let Some(color) = value.clone().try_cast::<Color>() {
-        return Some(color.0);
+        return Some(color);
     }
     if let Ok(text) = value.clone().into_string() {
         let hex = text.strip_prefix('#')?;
@@ -52,10 +128,10 @@ pub(crate) fn color(value: &Dynamic) -> Option<[f32; 4]> {
                 .ok()
                 .map(|v| f32::from(v) / 255.0)
         };
-        return Some([part(0)?, part(2)?, part(4)?, 1.0]);
+        return Some(Color([part(0)?, part(2)?, part(4)?, 1.0], Tone::Code));
     }
     if let Some(vector) = value.clone().try_cast::<Vec3>() {
-        return Some([vector.x, vector.y, vector.z, 1.0]);
+        return Some(Color::plain([vector.x, vector.y, vector.z, 1.0]));
     }
     let items = value.clone().try_cast::<Array>()?;
     let mut out = [1.0_f32; 4];
@@ -65,7 +141,7 @@ pub(crate) fn color(value: &Dynamic) -> Option<[f32; 4]> {
     for (slot, item) in out.iter_mut().zip(&items) {
         *slot = number(item)?;
     }
-    Some(out)
+    Some(Color::plain(out))
 }
 
 /// A rotation: a quaternion or angles in degrees.
@@ -275,10 +351,8 @@ fn blend(a: &Dynamic, b: &Dynamic, t: f32) -> Outcome<Dynamic> {
         return Ok(Dynamic::from(a.slerp(b, t)));
     }
     if a.is::<Color>() || b.is::<Color>() {
-        if let (Some(a), Some(b)) = (color(a), color(b)) {
-            return Ok(Dynamic::from(Color(std::array::from_fn(|i| {
-                a[i] + (b[i] - a[i]) * t
-            }))));
+        if let (Some(a), Some(b)) = (any_color(a), any_color(b)) {
+            return Ok(Dynamic::from(a.mix(b, t)));
         }
     }
     let [a, b] = vectors("lerp", [a, b])?;
@@ -433,14 +507,14 @@ fn register_rotation(engine: &mut Engine) {
 
 fn register_color(engine: &mut Engine) {
     engine.register_fn("color", |r: Dynamic, g: Dynamic, b: Dynamic| {
-        numbers("color", [&r, &g, &b]).map(|[r, g, b]| Color([r, g, b, 1.0]))
+        numbers("color", [&r, &g, &b]).map(|[r, g, b]| Color::plain([r, g, b, 1.0]))
     });
     engine.register_fn("color", |r: Dynamic, g: Dynamic, b: Dynamic, a: Dynamic| {
-        numbers("color", [&r, &g, &b, &a]).map(Color)
+        numbers("color", [&r, &g, &b, &a]).map(Color::plain)
     });
     engine.register_fn("color", |hex: ImmutableString| -> Outcome<Color> {
-        match color(&Dynamic::from(hex)) {
-            Some(color) => Ok(Color(color)),
+        match any_color(&Dynamic::from(hex)) {
+            Some(color) => Ok(color),
             None => fail("color(\"#rrggbb\") expected"),
         }
     });
@@ -451,7 +525,7 @@ fn register_color(engine: &mut Engine) {
                 let k = (n + h.rem_euclid(1.0) * 6.0) % 6.0;
                 v - v * s * k.min(4.0 - k).clamp(0.0, 1.0)
             };
-            Color([part(5.0), part(3.0), part(1.0), 1.0])
+            Color::plain([part(5.0), part(3.0), part(1.0), 1.0])
         })
     });
     for (index, name) in ["r", "g", "b", "a"].into_iter().enumerate() {
@@ -476,7 +550,7 @@ fn register_color(engine: &mut Engine) {
     );
     engine.register_fn("len", |_: &mut Color| 4 as INT);
     engine.register_fn("*", |a: Color, b: FLOAT| {
-        Color([a.0[0] * b, a.0[1] * b, a.0[2] * b, a.0[3]])
+        Color([a.0[0] * b, a.0[1] * b, a.0[2] * b, a.0[3]], a.1)
     });
     engine.register_fn("==", |a: Color, b: Color| a == b);
     engine.register_fn("!=", |a: Color, b: Color| a != b);
@@ -638,7 +712,7 @@ pub fn fog_map(fog: &axiom_core::fog::Fog) -> Dynamic {
     let entries: [(&str, Dynamic); 6] = [
         ("enabled", fog.enabled.into()),
         ("kind", fog.kind.name().into()),
-        ("color", Dynamic::from(Color([r, g, b, 1.0]))),
+        ("color", Dynamic::from(Color::plain([r, g, b, 1.0]))),
         ("density", fog.density.into()),
         ("start", fog.start.into()),
         ("end", fog.end.into()),
@@ -739,6 +813,25 @@ mod tests {
     #[test]
     fn colours_and_random_values_stay_in_range() {
         assert_eq!(color(&eval("color(\"#ff8000\")")).unwrap()[0], 1.0);
+        // A code is what the screen shows: light in the world, as it is in
+        // the interface; numbers are as they always were.
+        let both = |code: &str| {
+            let value = eval(code);
+            let part = |parts: Option<[f32; 4]>| (parts.unwrap()[1] * 1000.0).round();
+            (part(color(&value)), part(screen_color(&value)))
+        };
+        assert_eq!(both("color(\"#808080\")"), (216.0, 502.0));
+        assert_eq!(both("\"#808080\""), (216.0, 502.0));
+        assert_eq!(both("color(0.5, 0.5, 0.5)"), (500.0, 500.0));
+        assert_eq!(
+            both("lerp(color(\"#808080\"), color(\"#808080\"), 0.3)"),
+            (216.0, 502.0)
+        );
+        // Mixed with numbers it begins with the colour it began with.
+        assert_eq!(
+            both("lerp(color(0.5, 0.5, 0.5), color(\"#000000\"), 0)").0,
+            500.0
+        );
         assert_eq!(color(&eval("hsv(0, 1, 1)")).unwrap(), [1.0, 0.0, 0.0, 1.0]);
         assert_eq!(
             color(&eval("lerp(color(0,0,0), color(1,1,1), 0.5)")).unwrap(),

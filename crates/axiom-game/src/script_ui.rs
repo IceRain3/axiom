@@ -4,7 +4,7 @@
 //! settings of the scene back.
 use crate::growth::Kind;
 use crate::script_host::Host;
-use crate::script_math::{color, fail, number, vector, Color, Outcome};
+use crate::script_math::{fail, number, screen_color, vector, Color, Outcome, Tone};
 use crate::ui::UiComponents;
 use rhai::{Array, Dynamic, ImmutableString};
 
@@ -80,7 +80,7 @@ pub(crate) fn get(ui: Option<&UiComponents>, node: u32, key: &str) -> Dynamic {
     let rect = ui.rect_transforms.get(&node);
     let text = |text: &str| Dynamic::from(ImmutableString::from(text));
     let value = match key {
-        "color" => graphic(ui, node).map(|color| Dynamic::from(Color(color))),
+        "color" => graphic(ui, node).map(|color| Dynamic::from(Color(color, Tone::Screen))),
         "alpha" => ui
             .canvas_groups
             .get(&node)
@@ -146,7 +146,7 @@ impl Host {
         };
         match key {
             "color" => {
-                let Some(new) = color(value) else {
+                let Some(new) = screen_color(value) else {
                     return fail("color must be a color(r, g, b) or color(r, g, b, a)");
                 };
                 let new = new.map(|part| part.clamp(0.0, 1.0));

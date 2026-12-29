@@ -977,7 +977,7 @@ impl Host {
         let all = if name.ends_with(".rhai") {
             let script = self.script_at(index, name).map(|at| &self.scripts[at]);
             script
-                .map(|script| settings(&Dynamic::from(script.fields.clone()), 0))
+                .map(|script| settings(&Dynamic::from(script.fields.clone()), false, 0))
                 .transpose()?
         } else {
             self.live_settings(index, name, false)?
@@ -1004,7 +1004,8 @@ impl Host {
             }
             return Ok(calls);
         }
-        let serde_json::Value::Object(map) = settings(&Dynamic::from(map), 0)? else {
+        let serde_json::Value::Object(map) = settings(&Dynamic::from(map), on_screen(name), 0)?
+        else {
             return Ok(Vec::new());
         };
         self.change_component(index, name, Some(map), false)
@@ -1024,7 +1025,8 @@ impl Host {
                 "the object has no {name}: add_component gives it one"
             ));
         }
-        let serde_json::Value::Object(map) = settings(&Dynamic::from(map), 0)? else {
+        let serde_json::Value::Object(map) = settings(&Dynamic::from(map), on_screen(name), 0)?
+        else {
             return Ok(Vec::new());
         };
         self.change_component(index, name, Some(map), false)
@@ -1103,8 +1105,15 @@ fn plain(value: &serde_json::Value) -> Dynamic {
     }
 }
 
+/// Components of the interface have their colours as a screen has them.
+fn on_screen(name: &str) -> bool {
+    let plain: String = plain_name(name).collect();
+    let mut kinds = crate::ui::UiComponentKind::ALL.iter();
+    kinds.any(|kind| ui_name(*kind).eq(plain.chars()))
+}
+
 /// Settings a script gives a component: vectors and colours are lists.
-fn settings(value: &Dynamic, depth: usize) -> Outcome<serde_json::Value> {
+fn settings(value: &Dynamic, screen: bool, depth: usize) -> Outcome<serde_json::Value> {
     use serde_json::Value;
     if depth > 8 {
         return fail("the settings of a component are nested too deep");
@@ -1113,16 +1122,19 @@ fn settings(value: &Dynamic, depth: usize) -> Outcome<serde_json::Value> {
         return Ok(serde_json::json!(vector.to_array()));
     }
     if let Some(color) = value.clone().try_cast::<crate::script_math::Color>() {
-        return Ok(serde_json::json!(color.0));
+        return Ok(match screen {
+            true => serde_json::json!(color.0),
+            false => serde_json::json!(color.world()),
+        });
     }
     if let Some(items) = value.clone().try_cast::<rhai::Array>() {
-        let items = items.iter().map(|item| settings(item, depth + 1));
+        let items = items.iter().map(|item| settings(item, screen, depth + 1));
         return Ok(Value::Array(items.collect::<Outcome<_>>()?));
     }
     if let Some(map) = value.clone().try_cast::<rhai::Map>() {
         let entries = map
             .iter()
-            .map(|(key, value)| Ok((key.to_string(), settings(value, depth + 1)?)));
+            .map(|(key, value)| Ok((key.to_string(), settings(value, screen, depth + 1)?)));
         return Ok(Value::Object(entries.collect::<Outcome<_>>()?));
     }
     if value.is_unit() {
