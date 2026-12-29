@@ -88,6 +88,8 @@ pub struct MeshPainter {
     errors: Vec<String>,
     /// What the last mesh is drawn with.
     looks: Vec<Look>,
+    /// How often looks that were given out went away.
+    pub(crate) forgotten: u64,
     vertices: Vec<Vertex>,
 }
 
@@ -211,6 +213,19 @@ impl MeshPainter {
         };
         renderer.follow_mesh(handle, shown.0);
         Ok((handle, look.1))
+    }
+
+    /// Whether the look of an object with these stays the same from frame to
+    /// frame: the files were read, and no bones move the mesh.
+    pub(crate) fn settled(&self, model: Option<&str>, material: Option<&str>) -> bool {
+        model.is_none_or(|model| match self.models.get(model) {
+            Some(Model::Ready(_, (asset, _))) => !asset.material.deforms(),
+            Some(Model::Broken) => true,
+            _ => false,
+        }) && material.is_none_or(|name| {
+            let known = self.materials.get(name);
+            matches!(known, Some(Material::Ready(_) | Material::Broken))
+        })
     }
 
     /// Whether an object is drawn with a model a script gave it, not with
@@ -347,6 +362,7 @@ impl MeshPainter {
             let gone = shown == mesh || look == mesh;
             if gone {
                 result = renderer.remove_mesh_part(handle);
+                self.forgotten += 1;
             }
             !gone
         });
@@ -532,6 +548,7 @@ impl MeshPainter {
 
     /// Give everything back to a renderer that goes on (another game).
     pub fn unload(&mut self, renderer: &mut Renderer3d) -> Result<()> {
+        self.forgotten += 1;
         for (_, drawn) in self.meshes.drain() {
             drawn.unload(renderer)?;
         }

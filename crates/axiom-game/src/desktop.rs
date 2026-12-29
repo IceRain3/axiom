@@ -22,7 +22,7 @@ use axiom_render::{
 #[cfg(feature = "gamepad")]
 pub use gamepad::{GamepadControls, GamepadDevices};
 use rayon::prelude::*;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -174,6 +174,26 @@ struct Slot {
     /// Where the game has that name.
     at: (usize, usize),
     shown: Shown,
+    given: Option<FromScript>,
+}
+
+/// What an object with a mesh or material of a script is drawn with, as long
+/// as it has the same ones.
+struct FromScript {
+    model: Option<Arc<str>>,
+    material: Option<Arc<str>>,
+    /// How many looks went away until then.
+    forgotten: u64,
+    batch: usize,
+    tint: [f32; 4],
+}
+
+impl FromScript {
+    fn is_of(&self, object: &crate::RenderObject<'_>, forgotten: u64) -> bool {
+        self.forgotten == forgotten
+            && self.model.as_deref() == object.model
+            && self.material.as_deref() == object.material
+    }
 }
 
 impl Slot {
@@ -200,6 +220,10 @@ struct Slots {
     instances: Vec<Vec<Instance3d>>,
     /// Room for what the cores find.
     rest: Vec<Gathered>,
+    /// The numbers of the meshes scripts gave, after those of the batches.
+    given: HashMap<u32, usize>,
+    /// Their names: the same for all that have them.
+    names: BTreeSet<Arc<str>>,
 }
 
 impl Slots {
@@ -214,6 +238,7 @@ impl Slots {
         self.keys = batches.keys().cloned().collect();
         let look = |batch: &Batch| (batch.handle, batch.settings.tint);
         self.looks = batches.values().map(look).collect();
+        self.given.clear();
         self.instances.resize_with(self.keys.len(), Vec::new);
         let skin = |(key, mesh): &(String, crate::skinning::SkinnedMesh)| {
             let waits = !meshes.skin(mesh.node).update_when_offscreen;
@@ -239,6 +264,42 @@ impl Slots {
             asset: asset.map(str::to_owned),
             at: place_of(asset),
             shown,
+            given: None,
+        });
+    }
+
+    /// Remember what an object is drawn with that has it from a script.
+    fn keep_given(
+        &mut self,
+        object: &crate::RenderObject<'_>,
+        look: crate::mesh_painter::Look,
+        forgotten: u64,
+    ) {
+        let names = &mut self.names;
+        let [model, material] = [object.model, object.material].map(|name| {
+            let name = name?;
+            if !names.contains(name) {
+                names.insert(name.into());
+            }
+            names.get(name).cloned()
+        });
+        let slot = object
+            .place
+            .and_then(|at| self.objects.get_mut(at)?.as_mut());
+        let Some(slot) = slot.filter(|slot| slot.is_of(object.node, object.asset)) else {
+            return;
+        };
+        let batch = *self.given.entry(look.0).or_insert_with(|| {
+            self.looks.push(look);
+            self.instances.push(Vec::new());
+            self.looks.len() - 1
+        });
+        slot.given = Some(FromScript {
+            model,
+            material,
+            forgotten,
+            batch,
+            tint: look.1,
         });
     }
 }
@@ -2348,6 +2409,7 @@ impl DesktopGame {
         // on all cores; the rest in turn.
         let slots = &mut self.slots;
         let known = &slots.objects;
+        let forgotten = self.meshes.forgotten;
         slots
             .rest
             .resize_with(objects.len().div_ceil(GATHERED), Default::default);
@@ -2362,8 +2424,17 @@ impl DesktopGame {
                 let slot = object.place.and_then(|at| known.get(at)?.as_ref());
                 let slot = slot.filter(|slot| slot.is_of(object.node, object.asset));
                 let shown = slot.map(|slot| slot.shown);
+                let given = slot.and_then(|slot| slot.given.as_ref());
+                let given = given.filter(|given| given.is_of(&object, forgotten));
                 let own = object.mesh.is_some() || object.model.is_some();
                 match shown {
+                    Some(Shown {
+                        draw: Some(draw), ..
+                    }) if given.is_some() && object.mesh.is_none() && lod_hidden.is_empty() => {
+                        if let Some(given) = given {
+                            plain.push((given.batch, instance_of(&object, draw, given.tint)));
+                        }
+                    }
                     Some(shown) if !own && (shown.hidden || shown.draw.is_none()) => {}
                     Some(Shown {
                         batch: Some((batch, look)),
@@ -2457,6 +2528,9 @@ impl DesktopGame {
                 if changed && own.0 != look.0 {
                     let instances = self.mesh_instances.entry(own.0).or_default();
                     instances.push(instance(own.1));
+                    if self.meshes.settled(object.model, object.material) {
+                        self.slots.keep_given(&object, own, self.meshes.forgotten);
+                    }
                 } else {
                     self.slots.instances[batch].push(instance(own.1));
                 }
@@ -3377,6 +3451,53 @@ mod tests {
         until_there(&mut game);
         assert_eq!(ticks(&game), 0);
         game.runtime.shutdown().unwrap();
+    }
+
+    /// An object with a mesh of a script is found again as long as it has
+    /// the same one, the look is there, and nobody else took its number.
+    #[test]
+    fn meshes_of_scripts_are_found_once() {
+        let object = |node: u32, model: Option<&'static str>, material| crate::RenderObject {
+            node,
+            place: Some(3),
+            entity: 1,
+            asset: Some("own.json"),
+            matrix: glam::Mat4::IDENTITY,
+            tint: [1.0; 4],
+            mesh: None,
+            model,
+            material,
+            opacity: 1.0,
+            values: [0.0; 4],
+            glow: None,
+            front: false,
+        };
+        let mut slots = Slots::default();
+        slots.renew(&BTreeMap::new(), &[], &Default::default());
+        let shown = Shown {
+            batch: None,
+            draw: Some(crate::meshes::RendererDraw::DEFAULT),
+            hidden: false,
+        };
+        let cube = object(7, Some("Cube"), Some("red.amat"));
+        // Nothing is known of it yet.
+        slots.keep_given(&cube, (40, [1.0; 4]), 0);
+        assert!(slots.given.is_empty());
+        slots.keep(3, 7, Some("own.json"), shown);
+        slots.keep_given(&cube, (40, [0.5; 4]), 0);
+        slots.keep_given(&object(8, Some("Cube"), None), (41, [1.0; 4]), 0);
+        assert_eq!((slots.looks.len(), slots.instances.len()), (1, 1));
+        let given = slots.objects[3].as_ref().unwrap().given.as_ref().unwrap();
+        assert_eq!((given.batch, given.tint), (0, [0.5; 4]));
+        assert!(given.is_of(&cube, 0));
+        assert!(!given.is_of(&cube, 1), "looks went away");
+        assert!(!given.is_of(&object(7, Some("Sphere"), Some("red.amat")), 0));
+        assert!(!given.is_of(&object(7, Some("Cube"), None), 0));
+        // The same look again is the same batch.
+        slots.keep_given(&object(7, Some("Cube"), None), (40, [1.0; 4]), 0);
+        assert_eq!(slots.looks.len(), 1);
+        slots.renew(&BTreeMap::new(), &[], &Default::default());
+        assert!(slots.given.is_empty() && slots.instances.is_empty());
     }
 
     /// R and Space restart and pause only games run without a build.
