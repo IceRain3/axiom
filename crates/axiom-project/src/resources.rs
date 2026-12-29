@@ -137,7 +137,8 @@ impl Project {
         if !file(root, &path) {
             return Err(Error(format!("there is no scene {path} in the project")));
         }
-        Project::load(&axiom_assets::resolve_file(root, Path::new(&path))?)
+        let project = Project::load(&axiom_assets::resolve_file(root, Path::new(&path))?)?;
+        Ok(project.renewed(root))
     }
 
     /// The scenes this one leads to, directly or through others, by file.

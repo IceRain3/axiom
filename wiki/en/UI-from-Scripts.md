@@ -126,6 +126,23 @@ fn update(ctx) {
 
 Put a `.ttf` or `.otf` file into the project and choose it in the **Font** field of a Text or Text Mesh component. From a script: `ctx.font = "Fonts/Title.ttf"`. Letters the file lacks come from the built-in font. A built game takes the file along by itself.
 
+## Size, line breaks and tags
+
+- The **size** is that of the letters, as in Unity: 24 here is 24 there.
+- A text goes to the next line at spaces, and a word wider than the line is cut by letters.
+- Signs a font lacks (₽, ✓, arrows) come from the fonts of the engine. A letter that none of them has is named once in the Console.
+- Letters of a text that is not turned stand on whole pixels, so small ones are sharp. Large letters are sharp up to 512 pixels.
+
+**Rich Text** changes the look of a part of the text:
+
+```
+Plain <b>bold</b> <i>italic</i> <color=#ff8000>coloured</color> <size=40>large</size>
+```
+
+A colour is `#rrggbb`, `#rrggbbaa` or a name: `red`, `lime`, `blue`, `yellow`, `orange`, `white`, `black`, `grey`. A tag that is not closed is shown as it is. Input fields have no tags.
+
+> The size used to be the height of a line, and letters were 10 to 25 % smaller, depending on the font. Old scenes and prefabs are worked out anew when they are opened: they look the same, but the number in the Inspector is another one, such as 19.9 for 24. In scripts `ctx.font_size = 24` makes larger letters than before: look at such places. Rich Text is off in old scenes.
+
 ## Keyboard and gamepad
 
 Select the first button when a menu opens, and the arrows, WASD or the stick take the selection to the nearest button that way:

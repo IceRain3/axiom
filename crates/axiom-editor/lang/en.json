@@ -1609,5 +1609,6 @@
   "Список с прокруткой: кладите строки в Content": "A list that scrolls: put the rows into Content",
   "Выпадающий список": "A dropdown",
   "Поле, в которое печатают": "A field to type into",
-  "Подложка во весь холст": "A ground as large as the canvas"
+  "Подложка во весь холст": "A ground as large as the canvas",
+  "Разметка": "Rich text"
 }

@@ -23,6 +23,35 @@ const HAIR: f32 = 0.01;
 /// A font with those that stand in for letters it lacks.
 pub(crate) struct Face {
     fonts: Vec<FontArc>,
+    /// How high a line of each is for letters of the size 1.
+    lines: Vec<f32>,
+}
+
+/// Letters no font has: those to tell of, and all that were told.
+static LACKING: Mutex<(String, BTreeSet<char>)> = Mutex::new((String::new(), BTreeSet::new()));
+
+/// The letters that no font had since the last time, each of them once.
+pub(crate) fn take_lacking() -> Option<String> {
+    let letters = std::mem::take(&mut held(&LACKING).0);
+    (!letters.is_empty())
+        .then(|| format!("no font has these letters: {letters}; give the text a font with them"))
+}
+
+/// How large letters are.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Size {
+    /// Of a line of the main font, in units of the canvas.
+    pub line: f32,
+    /// Letters that stand in are as large as those of the main font; before
+    /// that their lines were.
+    pub even: bool,
+}
+
+impl Size {
+    /// Lines of this height in every font.
+    pub fn of_line(line: f32) -> Self {
+        Self { line, even: false }
+    }
 }
 
 impl Face {
@@ -31,12 +60,12 @@ impl Face {
         static FACE: OnceLock<Arc<Face>> = OnceLock::new();
         let load = |bytes| FontArc::try_from_slice(bytes).expect("bundled font");
         FACE.get_or_init(|| {
-            Arc::new(Self {
-                fonts: vec![
-                    load(epaint_default_fonts::UBUNTU_LIGHT),
-                    load(epaint_default_fonts::HACK_REGULAR),
-                ],
-            })
+            Arc::new(Self::with(vec![
+                load(epaint_default_fonts::UBUNTU_LIGHT),
+                load(epaint_default_fonts::HACK_REGULAR),
+                // Signs: roubles, arrows, check marks (fonts/LICENSE-symbols.txt).
+                load(include_bytes!("../fonts/symbols.ttf")),
+            ]))
         })
         .clone()
     }
@@ -44,8 +73,33 @@ impl Face {
     fn of(font: FontArc) -> Self {
         let others = Self::bundled();
         let others = others.fonts.iter().cloned();
+        Self::with(std::iter::once(font).chain(others).collect())
+    }
+
+    fn with(fonts: Vec<FontArc>) -> Self {
+        let line = |font: &FontArc| {
+            let em = font.units_per_em().unwrap_or(1000.0).max(1.0);
+            (font.height_unscaled() / em).clamp(0.1, 10.0)
+        };
         Self {
-            fonts: std::iter::once(font).chain(others).collect(),
+            lines: fonts.iter().map(line).collect(),
+            fonts,
+        }
+    }
+
+    /// Letters of this size, as in Unity: the height of their square.
+    pub fn of_letters(&self, size: f32) -> Size {
+        Size {
+            line: size * self.lines[0],
+            even: true,
+        }
+    }
+
+    /// The size of a line of one of the fonts.
+    fn scale(&self, at: usize, size: Size) -> f32 {
+        match size.even {
+            true => size.line * self.lines[at] / self.lines[0],
+            false => size.line,
         }
     }
 
@@ -54,7 +108,16 @@ impl Face {
         let found = self.fonts.iter().enumerate();
         let mut found = found.map(|(at, font)| (at, font.glyph_id(character)));
         let found = found.find(|(_, id)| id.0 != 0);
-        found.unwrap_or((0, GlyphId(0)))
+        found.unwrap_or_else(|| {
+            let unseen = character.is_control()
+                || character.is_whitespace()
+                || matches!(character, '\u{200b}'..='\u{200f}' | '\u{2060}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}');
+            let mut lacking = held(&LACKING);
+            if !unseen && lacking.1.len() < 1000 && lacking.1.insert(character) {
+                lacking.0.push(character);
+            }
+            (0, GlyphId(0))
+        })
     }
 
     pub fn font(&self, at: usize) -> &FontArc {
@@ -68,38 +131,193 @@ impl Face {
     /// From one line to the next.
     pub fn line(&self, size: f32) -> f32 {
         let main = self.fonts[0].as_scaled(PxScale::from(size));
-        (main.ascent() - main.descent() + main.line_gap()).ceil()
+        // A hair more than whole is whole.
+        (main.ascent() - main.descent() + main.line_gap() - 0.01).ceil()
     }
 
-    /// The letters of one line from `x` on.
-    pub fn letters(&self, text: impl Iterator<Item = char>, size: f32, out: &mut Vec<Letter>) {
-        let main = self.fonts[0].as_scaled(PxScale::from(size));
+    /// The letters of one line, each with the number of its style.
+    fn letters(&self, words: &[(char, u16)], styles: &[Style], size: Size, out: &mut Vec<Letter>) {
         let mut x = 0.0;
-        let mut previous = None;
-        for character in text {
-            let (at, id) = self.pick(character);
-            if let Some(previous) = previous.filter(|_| at == 0) {
-                x += main.kern(previous, id);
-            }
-            previous = (at == 0).then_some(id);
-            let advance = match at {
-                0 => main.h_advance(id),
-                _ => self.fonts[at].as_scaled(PxScale::from(size)).h_advance(id),
+        let mut previous: Option<(GlyphId, u16)> = None;
+        for &(character, style) in words {
+            let own = &styles[usize::from(style)];
+            let size = Size {
+                line: size.line * own.size,
+                ..size
             };
+            let (at, id) = self.pick(character);
+            let scale = self.scale(at, size);
+            let font = self.fonts[at].as_scaled(PxScale::from(scale));
+            if let Some((before, _)) = previous.filter(|own| at == 0 && own.1 == style) {
+                x += font.kern(before, id);
+            }
+            previous = (at == 0).then_some((id, style));
+            let bold = if own.bold { scale * BOLD } else { 0.0 };
+            let advance = font.h_advance(id) + bold;
             out.push(Letter {
                 character,
                 x,
                 advance,
+                scale,
+                style,
             });
             x += advance;
         }
     }
 
+    /// The letters of a line without styles.
+    pub fn plain(&self, text: &str, size: f32) -> Vec<Letter> {
+        let words: Vec<(char, u16)> = text.chars().map(|own| (own, 0)).collect();
+        let mut letters = Vec::with_capacity(words.len());
+        self.letters(
+            &words,
+            &[Style::default()],
+            Size::of_line(size),
+            &mut letters,
+        );
+        letters
+    }
+
     /// Width and line height of one line.
     pub fn measure(&self, text: &str, size: f32) -> [f32; 2] {
-        let mut letters = Vec::with_capacity(text.len());
-        self.letters(text.chars(), size, &mut letters);
-        [end_of(&letters), self.line(size)]
+        [end_of(&self.plain(text, size)), self.line(size)]
+    }
+}
+
+/// How much further apart the two strokes of a bold letter are, in sizes.
+pub(crate) const BOLD: f32 = 0.035;
+
+/// What a tag makes of the letters in it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Style {
+    pub bold: bool,
+    pub italic: bool,
+    pub color: Option<[f32; 4]>,
+    /// Of the size of the text.
+    pub size: f32,
+}
+
+impl Default for Style {
+    fn default() -> Self {
+        Self {
+            bold: false,
+            italic: false,
+            color: None,
+            size: 1.0,
+        }
+    }
+}
+
+/// A text without its tags, each letter with the number of its style.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Words {
+    letters: Vec<(char, u16)>,
+    styles: Vec<Style>,
+}
+
+/// Most different styles of a text; tags after that are shown.
+const MAX_STYLES: usize = 1024;
+
+fn color_of(value: &str) -> Option<[f32; 4]> {
+    let value = value.trim_matches('"');
+    let named = [
+        ("red", [1.0, 0.0, 0.0]),
+        ("green", [0.0, 0.5, 0.0]),
+        ("lime", [0.0, 1.0, 0.0]),
+        ("blue", [0.0, 0.0, 1.0]),
+        ("yellow", [1.0, 0.92, 0.0]),
+        ("orange", [1.0, 0.65, 0.0]),
+        ("purple", [0.5, 0.0, 0.5]),
+        ("cyan", [0.0, 1.0, 1.0]),
+        ("magenta", [1.0, 0.0, 1.0]),
+        ("white", [1.0; 3]),
+        ("black", [0.0; 3]),
+        ("grey", [0.5; 3]),
+        ("gray", [0.5; 3]),
+    ];
+    if let Some((_, [r, g, b])) = named.iter().find(|own| own.0.eq_ignore_ascii_case(value)) {
+        return Some([*r, *g, *b, 1.0]);
+    }
+    let hex = value.strip_prefix('#').filter(|hex| hex.is_ascii())?;
+    let part = |at: usize| u8::from_str_radix(hex.get(at..at + 2)?, 16).ok();
+    let alpha = if hex.len() == 8 { part(6)? } else { 255 };
+    matches!(hex.len(), 6 | 8).then_some(())?;
+    Some([part(0)?, part(2)?, part(4)?, alpha].map(|part| f32::from(part) / 255.0))
+}
+
+impl Words {
+    fn plain(text: &str) -> Self {
+        Self {
+            letters: text.chars().map(|own| (own, 0)).collect(),
+            styles: vec![Style::default()],
+        }
+    }
+
+    /// Tags that are closed change what is in them; everything else that
+    /// looks like one is shown. `size` is that of the text.
+    fn rich(text: &str, size: f32) -> Self {
+        if !text.contains('<') {
+            return Self::plain(text);
+        }
+        let mut out = Self {
+            letters: Vec::with_capacity(text.len()),
+            styles: vec![Style::default()],
+        };
+        // The tags that are open, with the style before them.
+        let mut open: Vec<(&str, u16)> = Vec::new();
+        let mut style = 0;
+        let mut rest = text;
+        while let Some(at) = rest.find('<') {
+            out.letters
+                .extend(rest[..at].chars().map(|own| (own, style)));
+            rest = &rest[at..];
+            let tag = rest[1..].find(['>', '<']).map(|end| &rest[1..end + 1]);
+            let tag = tag.filter(|tag| rest[tag.len() + 1..].starts_with('>'));
+            let known = tag.and_then(|tag| {
+                if let Some(name) = tag.strip_prefix('/') {
+                    let (_, before) = open.pop_if(|own| own.0 == name)?;
+                    return Some(before);
+                }
+                let (name, value) = tag.split_once('=').unwrap_or((tag, ""));
+                let mut own = out.styles[usize::from(style)];
+                match name {
+                    "b" => own.bold = true,
+                    "i" => own.italic = true,
+                    "color" => own.color = Some(color_of(value)?),
+                    "size" => {
+                        let wanted: f32 = value.trim_matches('"').parse().ok()?;
+                        own.size = (wanted / size.max(0.1)).clamp(0.02, 50.0);
+                    }
+                    _ => return None,
+                }
+                let closing = format!("</{name}>");
+                if out.styles.len() >= MAX_STYLES || !rest.contains(&closing) {
+                    return None;
+                }
+                open.push((name, style));
+                out.styles.push(own);
+                Some(out.styles.len() as u16 - 1)
+            });
+            match (known, tag) {
+                (Some(next), Some(tag)) => {
+                    style = next;
+                    rest = &rest[tag.len() + 2..];
+                }
+                _ => {
+                    out.letters.push(('<', style));
+                    rest = &rest[1..];
+                }
+            }
+        }
+        out.letters.extend(rest.chars().map(|own| (own, style)));
+        out
+    }
+
+    fn of(text: &TextSettings, content: &str, typed: bool) -> Self {
+        match text.rich_text && !typed {
+            true => Self::rich(content, text.font_size),
+            false => Self::plain(content),
+        }
     }
 }
 
@@ -113,6 +331,9 @@ pub(crate) struct Letter {
     pub character: char,
     pub x: f32,
     pub advance: f32,
+    /// The size of a line of its font.
+    pub scale: f32,
+    pub style: u16,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -121,8 +342,12 @@ pub(crate) struct Line {
     pub first: usize,
     pub letters: Range<usize>,
     pub width: f32,
-    /// Its left end in the rectangle of the text.
+    /// Its left end in the rectangle of the text, its upper one from the
+    /// first line on, how high it is and where its letters stand.
     pub x: f32,
+    pub top: f32,
+    pub height: f32,
+    pub ascent: f32,
 }
 
 /// The Input Field a Text shows, as far as drawing it goes.
@@ -147,12 +372,14 @@ impl Typed {
 /// A text in lines, where they are in its rectangle.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Lines {
+    /// The size of its lines.
     pub font: f32,
-    /// From line to line.
-    pub height: f32,
     pub top: f32,
     pub lines: Vec<Line>,
     pub letters: Vec<Letter>,
+    pub styles: Vec<Style>,
+    /// A word was cut in two.
+    broken: bool,
 }
 
 impl Lines {
@@ -172,8 +399,8 @@ impl Lines {
 
     /// The character place nearest to a point.
     pub fn nearest(&self, [x, y]: [f32; 2]) -> usize {
-        let line = ((y - self.top) / self.height.max(1e-4)).floor().max(0.0) as usize;
-        let Some(line) = self.lines.get(line.min(self.lines.len().max(1) - 1)) else {
+        let below = |line: &&Line| y < self.top + line.top + line.height;
+        let Some(line) = self.lines.iter().find(below).or(self.lines.last()) else {
             return 0;
         };
         let own = &self.letters[line.letters.clone()];
@@ -185,84 +412,124 @@ impl Lines {
         let widths = self.lines.iter().map(|line| line.width);
         widths.fold(0.0, f32::max)
     }
+
+    pub fn high(&self) -> f32 {
+        self.lines.iter().map(|line| line.height).sum()
+    }
 }
 
 /// The lines of a text of this size within a width.
-fn flow(face: &Face, text: &TextSettings, content: &str, font: f32, width: Option<f32>) -> Lines {
+fn flow(face: &Face, words: &Words, size: Size, spacing: f32, width: Option<f32>) -> Lines {
     let mut out = Lines {
-        font,
-        height: face.line(font) * text.line_spacing,
+        font: size.line,
+        styles: words.styles.clone(),
         ..Lines::default()
     };
     let mut first = 0;
-    for paragraph in content.split('\n') {
+    for paragraph in words.letters.split(|(letter, _)| *letter == '\n') {
         let begin = out.letters.len();
-        face.letters(paragraph.chars(), font, &mut out.letters);
+        face.letters(paragraph, &words.styles, size, &mut out.letters);
         let end = out.letters.len();
+        let cut = |out: &mut Lines, letters: Range<usize>| {
+            let own = &mut out.letters[letters.clone()];
+            let from = own.first().map_or(0.0, |letter| letter.x);
+            own.iter_mut().for_each(|letter| letter.x -= from);
+            let sizes = own
+                .iter()
+                .map(|own| words.styles[usize::from(own.style)].size);
+            let large = sizes.fold(f32::MIN, f32::max);
+            let large = size.line * if own.is_empty() { 1.0 } else { large };
+            out.lines.push(Line {
+                first: first + letters.start - begin,
+                width: end_of(own),
+                letters,
+                x: 0.0,
+                top: 0.0,
+                height: face.line(large) * spacing,
+                ascent: face.ascent(large),
+            });
+        };
         let mut start = begin;
         let mut space = None;
-        let mut at = begin;
-        while let (Some(width), true) = (width, at < end) {
+        for at in begin..end {
             let letter = out.letters[at];
-            let from = out.letters[start].x;
+            let Some(width) = width else { break };
             if letter.character == ' ' {
                 space = Some(at);
-            } else if letter.x + letter.advance - from > width + HAIR {
-                if let Some(space) = space.take().filter(|space| *space > start) {
-                    out.cut(first + start - begin, start..space);
-                    start = space + 1;
-                }
+                continue;
             }
-            at += 1;
+            // At the last space, or in the middle of a word that has a line
+            // of its own.
+            while at > start && letter.x + letter.advance - out.letters[start].x > width + HAIR {
+                let (to, next) = match space.take().filter(|space| *space > start) {
+                    Some(space) => (space, space + 1),
+                    None => {
+                        out.broken = true;
+                        (at, at)
+                    }
+                };
+                cut(&mut out, start..to);
+                start = next;
+            }
         }
-        out.cut(first + start - begin, start..end);
+        cut(&mut out, start..end);
         first += end - begin + 1;
+    }
+    let mut top = 0.0;
+    for line in &mut out.lines {
+        line.top = top;
+        top += line.height;
     }
     out
 }
 
-impl Lines {
-    /// These letters are a line of their own.
-    fn cut(&mut self, first: usize, letters: Range<usize>) {
-        let own = &mut self.letters[letters.clone()];
-        let from = own.first().map_or(0.0, |letter| letter.x);
-        own.iter_mut().for_each(|letter| letter.x -= from);
-        self.lines.push(Line {
-            first,
-            width: end_of(own),
-            letters,
-            x: 0.0,
-        });
+fn size_of(face: &Face, text: &TextSettings, size: f32) -> Size {
+    match text.line_sized {
+        true => Size::of_line(size),
+        false => face.of_letters(size),
     }
 }
 
 /// The width a text has without breaks, or its height in `width`.
 fn preferred(face: &Face, text: &TextSettings, content: &str, width: Option<f32>) -> f32 {
     let wraps = text.horizontal_overflow == HorizontalOverflow::Wrap;
-    let lines = flow(face, text, content, text.font_size, width.filter(|_| wraps));
+    let words = Words::of(text, content, false);
+    let size = size_of(face, text, text.font_size);
+    let lines = flow(
+        face,
+        &words,
+        size,
+        text.line_spacing,
+        width.filter(|_| wraps),
+    );
     match width {
         None => lines.widest(),
-        Some(_) => lines.height * lines.lines.len() as f32,
+        Some(_) => lines.high(),
     }
 }
 
 /// The font size and lines a Text uses in its rectangle.
 pub(crate) fn fit(face: &Face, text: &TextSettings, content: &str, size: [f32; 2]) -> Lines {
     let width = (text.horizontal_overflow == HorizontalOverflow::Wrap).then_some(size[0]);
-    let lay = |font: f32| flow(face, text, content, font, width);
+    let words = Words::of(text, content, false);
+    let lay = |size: Size| flow(face, &words, size, text.line_spacing, width);
     if !text.best_fit {
-        return lay(text.font_size);
+        return lay(size_of(face, text, text.font_size));
     }
-    let mut font = text.max_size.floor();
-    while font > text.min_size {
-        let lines = lay(font);
-        let height = lines.height * lines.lines.len() as f32;
-        if height <= size[1] && lines.widest() <= size[0] {
+    // Whole heights of lines, the largest that goes in.
+    let (least, most) = (
+        size_of(face, text, text.min_size),
+        size_of(face, text, text.max_size),
+    );
+    let mut line = (most.line + HAIR).floor();
+    while line > least.line {
+        let lines = lay(Size { line, ..most });
+        if !lines.broken && lines.high() <= size[1] && lines.widest() <= size[0] {
             return lines;
         }
-        font -= 1.0;
+        line -= 1.0;
     }
-    lay(text.min_size)
+    lay(least)
 }
 
 /// The lines of a text where they are in its rectangle.
@@ -276,12 +543,24 @@ pub(crate) fn lines_of(
     // One line that is typed into goes on beyond the rectangle.
     let single = typed.is_some_and(|typed| !typed.multi_line);
     let mut out = if single {
-        let font = if text.best_fit {
-            text.max_size.min(h.max(text.min_size))
+        let size = if text.best_fit {
+            let most = size_of(face, text, text.max_size);
+            let least = size_of(face, text, text.min_size);
+            Size {
+                line: most.line.min(h.max(least.line)),
+                ..most
+            }
         } else {
-            text.font_size
+            size_of(face, text, text.font_size)
         };
-        flow(face, text, content, font, None)
+        flow(face, &Words::plain(content), size, text.line_spacing, None)
+    } else if typed.is_some() {
+        let plain = TextSettings {
+            rich_text: false,
+            text: String::new(),
+            ..text.clone()
+        };
+        fit(face, &plain, content, [w, h])
     } else {
         fit(face, text, content, [w, h])
     };
@@ -302,14 +581,22 @@ pub(crate) fn lines_of(
         }
     }
     if text.vertical_overflow == VerticalOverflow::Truncate && !single {
-        let fits = ((h + HAIR) / out.height.max(1e-4)).floor().max(0.0) as usize;
         // The line with the caret stays in sight.
-        let line = out.place(caret.unwrap_or(0)).map(|(line, _)| line);
-        let skip = line.map_or(0, |line| (line + 1).saturating_sub(fits.max(1)));
+        let line = out.place(caret.unwrap_or(0)).map_or(0, |(line, _)| line);
+        let ends = |line: &Line| line.top + line.height;
+        let shown = |first: usize, last: usize, lines: &[Line]| {
+            ends(&lines[last]) - lines[first].top <= h + HAIR
+        };
+        let mut skip = 0;
+        while skip < line && !shown(skip, line, &out.lines) {
+            skip += 1;
+        }
+        let from = out.lines.get(skip).map_or(0.0, |line| line.top);
         out.lines.drain(..skip);
-        out.lines.truncate(fits);
+        out.lines.retain(|line| ends(line) - from <= h + HAIR);
+        out.lines.iter_mut().for_each(|line| line.top -= from);
     }
-    let total = out.height * out.lines.len() as f32;
+    let total = out.high();
     out.top = match vertical {
         1 => (h - total) / 2.0,
         2 => h - total,
@@ -509,6 +796,8 @@ pub(crate) fn same_shape(a: &TextSettings, b: &TextSettings) -> bool {
         min_size,
         max_size,
         raycast_target: _,
+        rich_text,
+        line_sized,
     } = a;
     *font_size == b.font_size
         && *alignment == b.alignment
@@ -518,6 +807,8 @@ pub(crate) fn same_shape(a: &TextSettings, b: &TextSettings) -> bool {
         && *best_fit == b.best_fit
         && *min_size == b.min_size
         && *max_size == b.max_size
+        && *rich_text == b.rich_text
+        && *line_sized == b.line_sized
         && *font == b.font
 }
 
@@ -593,6 +884,20 @@ impl Sizes for Contents<'_> {
     }
 }
 
+/// Sizes of old files, which are those of whole lines, as sizes of letters:
+/// the texts look as they did.
+pub fn renew(root: &Path, components: &mut UiComponents) {
+    let old = |text: &&mut TextSettings| text.line_sized;
+    for text in components.texts.values_mut().filter(old) {
+        let face = Book::of(root).face(&text.font, true);
+        let line = face.map_or(1.0, |face| face.lines[0]);
+        for size in [&mut text.font_size, &mut text.min_size, &mut text.max_size] {
+            *size = (*size / line * 1000.0).round() / 1000.0;
+        }
+        text.line_sized = false;
+    }
+}
+
 /// Lay out an interface that is not running, with its texts and pictures.
 pub fn layout_of(
     root: &Path,
@@ -657,6 +962,121 @@ mod tests {
         assert_eq!(TextAnchor::MiddleCenter.split(), (1, 1));
     }
 
+    /// The size is that of the letters, as in Unity, and old sizes look as
+    /// they did.
+    #[test]
+    fn sizes_are_those_of_letters() {
+        let face = Face::bundled();
+        assert!((face.of_letters(100.0).line - 112.1).abs() < 0.1);
+        let of = |text: &TextSettings| {
+            let lines = fit(&face, text, "Size of a text", [900.0, 100.0]);
+            (lines.lines[0].width, lines.lines[0].height)
+        };
+        let mut ui = UiComponents::default();
+        for best_fit in [false, true] {
+            let old = TextSettings {
+                font_size: 24.0,
+                max_size: 33.0,
+                best_fit,
+                line_sized: true,
+                horizontal_overflow: HorizontalOverflow::Overflow,
+                ..Default::default()
+            };
+            let was = of(&old);
+            ui.texts.insert(1, old);
+            renew(Path::new("."), &mut ui);
+            let new = &ui.texts[&1];
+            assert!(!new.line_sized && (new.font_size - 21.41).abs() < 0.01);
+            assert_eq!(of(new).1, was.1);
+            assert!((of(new).0 - was.0).abs() < 0.1, "{:?} {was:?}", of(new));
+        }
+    }
+
+    #[test]
+    fn long_words_are_cut_by_letters() {
+        let face = Face::bundled();
+        let mut text = TextSettings {
+            font_size: 20.0,
+            ..Default::default()
+        };
+        let content = "a verylongwordwithoutanyspaces end";
+        let lines = fit(&face, &text, content, [70.0, 500.0]);
+        assert!(lines.lines.len() >= 4, "{:?}", told(&lines));
+        assert!(lines.lines.iter().all(|line| line.width <= 70.1));
+        let all = told(&lines).concat().replace(' ', "");
+        assert_eq!(all, "averylongwordwithoutanyspacesend");
+        assert_eq!(told(&lines)[0], "a");
+        // Narrower than a letter: one in each line, for ever is no way.
+        assert_eq!(fit(&face, &text, "abc", [1.0, 500.0]).lines.len(), 3);
+        // A text that finds its size does not cut words for a larger one.
+        (text.best_fit, text.min_size, text.max_size) = (true, 5.0, 60.0);
+        let lines = fit(&face, &text, "wide words", [80.0, 500.0]);
+        assert_eq!(told(&lines), ["wide", "words"]);
+    }
+
+    #[test]
+    fn tags_change_what_is_in_them() {
+        let words = Words::rich(
+            "a<b>b<i>c</i></b><color=#ff000080>d</color><size=40>e</size>",
+            20.0,
+        );
+        let text: String = words.letters.iter().map(|own| own.0).collect();
+        assert_eq!(text, "abcde");
+        let style = |at: usize| words.styles[usize::from(words.letters[at].1)];
+        assert_eq!(style(0), Style::default());
+        assert!(style(1).bold && !style(1).italic && style(2).bold && style(2).italic);
+        assert_eq!(style(3).color, Some([1.0, 0.0, 0.0, 128.0 / 255.0]));
+        assert_eq!((style(3).bold, style(4).size), (false, 2.0));
+        // What is no tag, or is never closed, is a text.
+        for plain in [
+            "1 < 2 > 1",
+            "<b>",
+            "<u>x</u>",
+            "</b>",
+            "<color=no>x</color>",
+            "a<",
+            "<b<i>",
+        ] {
+            let words = Words::rich(plain, 20.0);
+            let text: String = words.letters.iter().map(|own| own.0).collect();
+            assert_eq!(text, plain);
+        }
+        let face = Face::bundled();
+        let mut text = TextSettings {
+            font_size: 20.0,
+            ..Default::default()
+        };
+        let lines = fit(&face, &text, "one\n<size=40>two</size> x", [900.0, 500.0]);
+        let [one, two] = &lines.lines[..] else {
+            panic!("two lines")
+        };
+        assert!(two.height > one.height * 1.8 && two.top == one.height);
+        let wide = |content: &str| fit(&face, &text, content, [900.0, 500.0]).lines[0].width;
+        assert!(wide("<b>mmm</b>") > wide("mmm"));
+        let shown = wide("<b>");
+        text.rich_text = false;
+        assert!(
+            shown > 0.0 && fit(&face, &text, "<b>m</b>", [900.0, 500.0]).lines[0].width > shown
+        );
+    }
+
+    #[test]
+    fn signs_are_there_and_what_is_lacking_is_told_once() {
+        let face = Face::bundled();
+        for sign in "₽✓✔→★€▼".chars() {
+            assert_ne!(face.pick(sign).1 .0, 0, "{sign}");
+        }
+        let _ = face.pick('\u{a840}');
+        let told = take_lacking().unwrap();
+        assert!(told.contains('\u{a840}'), "{told}");
+        let _ = (
+            face.pick('\u{a840}'),
+            face.pick('\u{fe0f}'),
+            face.pick('\t'),
+        );
+        assert!(take_lacking().is_none_or(|told| !told.contains('\u{a840}')));
+    }
+
     /// Every place is found again where it is drawn.
     #[test]
     fn places_of_letters_go_there_and_back() {
@@ -671,12 +1091,14 @@ mod tests {
         assert!(lines.lines.len() >= 4);
         for (at, character) in content.chars().enumerate() {
             let (line, x) = lines.place(at).unwrap();
-            let y = lines.top + lines.height * (line as f32 + 0.5);
+            let own = &lines.lines[line];
+            let y = lines.top + own.top + own.height * 0.5;
             assert_eq!(lines.nearest([x + 0.1, y]), at, "{character:?}");
         }
         let end = content.chars().count();
         let (line, x) = lines.place(end).unwrap();
-        let y = lines.top + lines.height * (line as f32 + 0.5);
+        let own = &lines.lines[line];
+        let y = lines.top + own.top + own.height * 0.5;
         assert_eq!(lines.nearest([x + 50.0, y]), end);
     }
 
@@ -727,10 +1149,11 @@ mod tests {
             layout_of(&root, ui, &tree, [800.0, 600.0]).rects[&node].size
         };
         let face = Face::bundled();
-        let [wide, line] = face.measure(words, 24.0);
+        let letters = face.of_letters(24.0).line;
+        let [wide, line] = face.measure(words, letters);
         assert_eq!(size(&ui, 2), [wide, line]);
         assert_eq!(size(&ui, 5), [40.0, 20.0]);
-        let play = face.measure("Play", 24.0)[0];
+        let play = face.measure("Play", letters)[0];
         assert_eq!(size(&ui, 3), [40.0 + play + 11.0, line + 4.0]);
         assert_eq!(size(&ui, 7)[0], play);
         let [w, h] = size(&ui, 4);
@@ -772,7 +1195,8 @@ mod tests {
             let layout = layout_placed(&ui, &tree, [800.0, 600.0], &BTreeMap::new(), &contents);
             layout.rects[&2].size[0]
         };
-        let own = Face::bundled().measure("iii", 14.0)[0];
+        let face = Face::bundled();
+        let own = face.measure("iii", face.of_letters(14.0).line)[0];
         let first = width(false);
         let stamp = book.stamp();
         let last = width(true);

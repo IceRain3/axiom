@@ -3175,7 +3175,7 @@ impl ProjectSession {
         let path = path
             .canonicalize()
             .map_err(|error| Error(error.to_string()))?;
-        let project = Project::load(&path)?;
+        let project = Project::load(&path)?.renewed(&root);
         // Material files may have changed since the scene was saved.
         let (project, material_errors) = project.refresh_material_files(&root);
         // Files that are gone do not take the scene with them.
@@ -4714,11 +4714,11 @@ mod tests {
         assert!(session.open(&path, &bad).is_err());
         let mut fresh = ProjectSession::new(&root.0).unwrap();
         fresh.open(&path, &root.0).unwrap();
-        assert_eq!(fresh.project().version, 1);
+        assert_eq!(fresh.project().version, axiom_project::PROJECT_VERSION);
         fresh.save_new(&root.0.join("copy.ascene")).unwrap();
         assert_eq!(std::fs::read(root.0.join("copy.ascene")).unwrap(), bytes);
         fresh.open(&root.0.join("copy.ascene"), &root.0).unwrap();
-        assert_eq!(fresh.project().version, 1);
+        assert_eq!(fresh.project().version, axiom_project::PROJECT_VERSION);
     }
 
     #[test]

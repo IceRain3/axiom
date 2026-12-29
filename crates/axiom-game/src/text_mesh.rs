@@ -127,8 +127,9 @@ impl TextMeshPainter {
         if self.fonts.poll() {
             self.laid.clear();
         }
-        for _ in RASTERS {
-            let mut full = false;
+        // Larger atlases first, then smaller letters.
+        for _ in 0..RASTERS.len() + 2 {
+            let mut full = None;
             for (&id, &(settings, text, _)) in &shown {
                 if self
                     .laid
@@ -143,7 +144,7 @@ impl TextMeshPainter {
                 };
                 let slot = self.fonts.slot(&settings.font);
                 let glyphs = lay_out(self.fonts.atlas(slot), &settings, RASTERS[self.raster]);
-                full |= glyphs.is_none();
+                full = full.or(glyphs.is_none().then_some(slot));
                 self.laid.insert(
                     id,
                     Laid {
@@ -154,12 +155,14 @@ impl TextMeshPainter {
                     },
                 );
             }
-            if !full || self.raster + 1 == RASTERS.len() {
-                break;
+            let Some(slot) = full else { break };
+            if !self.fonts.reset(slot) {
+                if self.raster + 1 == RASTERS.len() {
+                    break;
+                }
+                // Too many different letters for this size.
+                self.raster += 1;
             }
-            // Too many different letters for this size: all again, smaller.
-            self.raster += 1;
-            self.fonts.reset();
             self.laid.clear();
         }
         for (id, (.., world)) in &shown {
@@ -283,7 +286,9 @@ mod tests {
         let count = letters.chars().count();
         let texts = BTreeMap::from([(1, text(&letters, TextAnchor::MiddleCenter))]);
         painter.lay(&texts, |_| Some(Mat4::IDENTITY), |_| None);
-        assert!(painter.raster > 0);
+        // In a larger atlas, or smaller ones when that is full too.
+        let side = painter.fonts.atlas(0).texture().width;
+        assert!(painter.raster > 0 || side > 1024, "{side}");
         assert!(painter.laid[&1].glyphs.len() > count * 9 / 10);
     }
 }

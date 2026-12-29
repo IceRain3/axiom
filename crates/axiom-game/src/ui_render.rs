@@ -5,7 +5,7 @@ use crate::effects::{EffectComponents, PanelScale, UiDocumentSettings};
 use crate::media::DocumentState;
 use crate::ui_document::beside;
 use crate::ui_document::{UiDraw, UiFrame, UiTree};
-use crate::ui_text::{Book, Face, Letter};
+use crate::ui_text::{Book, Face, Letter, Style, BOLD};
 use ab_glyph::{Font, PxScale};
 use axiom_assets::Texture;
 use axiom_core::{Error, Result};
@@ -16,8 +16,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 const ATLAS: u32 = 1024;
+/// An atlas that is full gets twice as large, up to this.
+const MAX_ATLAS: u32 = 4096;
 /// Largest rasterized glyph size (bigger text is scaled up).
-const MAX_GLYPH_PX: f32 = 128.0;
+pub(crate) const MAX_GLYPH_PX: f32 = 512.0;
+/// Letters begin a hair beside the edges of pixels: the rasterizer loses
+/// strokes that are exactly on them (the "1" of some fonts at 6 and 12).
+const ASIDE: f32 = 1.0 / 64.0;
 
 #[derive(Debug, Clone, Copy)]
 struct Glyph {
@@ -29,7 +34,8 @@ struct Glyph {
 
 /// A white spot every atlas has in its corner: plain colours are drawn with
 /// the letters.
-const SPOT: u32 = 4;
+/// Its side is this part of that of the atlas, so it is always at one place.
+const SPOT: u32 = 256;
 pub(crate) const WHITE: [f32; 2] = [2.0 / ATLAS as f32; 2];
 
 /// A glyph atlas filled on demand.
@@ -54,6 +60,19 @@ impl Default for FontAtlas {
     }
 }
 
+/// A letter of an interface: its rectangle, its place in the atlas, how far
+/// its upper edge leans to the right, and its style.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct LetterBox {
+    pub rect: [f32; 4],
+    pub uv: [[f32; 2]; 2],
+    pub lean: f32,
+    pub style: u16,
+    /// Its pixels in the atlas, when they are meant to be those of the
+    /// screen.
+    pub pixels: Option<[f32; 2]>,
+}
+
 /// A glyph's rectangle (x, y, w, h) and its atlas UV corners.
 pub(crate) type GlyphBox = ([f32; 4], [[f32; 2]; 2]);
 
@@ -69,7 +88,7 @@ impl FontAtlas {
             texture: Texture {
                 width: ATLAS,
                 height: ATLAS,
-                rgba: vec![0; (ATLAS * ATLAS * 4) as usize],
+                rgba: Vec::new(),
             },
             glyphs: BTreeMap::new(),
             cursor: [1, 1],
@@ -97,7 +116,8 @@ impl FontAtlas {
         }
         let (font, id) = self.face.pick(character);
         let scale = PxScale::from(px as f32);
-        let glyph = id.with_scale_and_position(scale, ab_glyph::point(0.0, 0.0));
+        let side = self.texture.width;
+        let glyph = id.with_scale_and_position(scale, ab_glyph::point(ASIDE, ASIDE));
         let made = match self.face.font(font).outline_glyph(glyph) {
             None => Glyph {
                 cell: [0; 4],
@@ -107,22 +127,22 @@ impl FontAtlas {
                 let bounds = outline.px_bounds();
                 let width = bounds.width().ceil() as u32 + 1;
                 let height = bounds.height().ceil() as u32 + 1;
-                if width + 2 > ATLAS || height + 2 > ATLAS {
+                if width + 2 > side || height + 2 > side {
                     return None;
                 }
-                if self.cursor[0] + width + 1 > ATLAS {
+                if self.cursor[0] + width + 1 > side {
                     self.cursor = [1, self.cursor[1] + self.row + 1];
                     self.row = 0;
                 }
-                if self.cursor[1] + height + 1 > ATLAS {
+                if self.cursor[1] + height + 1 > side {
                     return None;
                 }
                 let [x0, y0] = self.cursor;
                 let texture = &mut self.texture;
                 outline.draw(|x, y, coverage| {
                     let (x, y) = (x0 + x, y0 + y);
-                    if x < ATLAS && y < ATLAS {
-                        let at = ((y * ATLAS + x) * 4) as usize;
+                    if x < side && y < side {
+                        let at = ((y * side + x) * 4) as usize;
                         let alpha = (coverage.clamp(0.0, 1.0) * 255.0).round() as u8;
                         texture.rgba[at..at + 4].copy_from_slice(&[255, 255, 255, alpha]);
                     }
@@ -140,18 +160,20 @@ impl FontAtlas {
         Some(made)
     }
 
-    /// Forget every glyph (the atlas is full).
+    /// Forget every glyph.
     fn clear(&mut self) {
-        self.texture.rgba.fill(0);
-        for y in 0..SPOT {
-            let from = (y * ATLAS * 4) as usize;
-            self.texture.rgba[from..from + SPOT as usize * 4].fill(255);
+        let side = self.texture.width;
+        self.texture.rgba.clear();
+        self.texture.rgba.resize((side * side * 4) as usize, 0);
+        for y in 0..side / SPOT {
+            let from = (y * side * 4) as usize;
+            self.texture.rgba[from..from + (side / SPOT) as usize * 4].fill(255);
         }
         self.glyphs.clear();
-        self.cursor = [SPOT + 1, 1];
-        self.row = SPOT;
+        self.cursor = [side / SPOT + 1, 1];
+        self.row = side / SPOT;
         self.emptied += 1;
-        self.touch(0..ATLAS);
+        self.touch(0..self.texture.height);
     }
 
     /// Glyph boxes of one line of text in its own units (top-left at
@@ -165,44 +187,61 @@ impl FontAtlas {
         raster: f32,
         snap: bool,
     ) -> Option<Vec<GlyphBox>> {
-        let mut letters = Vec::new();
-        self.face.letters(text.chars(), size, &mut letters);
-        self.letter_boxes(&letters, origin, size, raster, snap)
+        let letters = self.face.plain(text, size);
+        let line = [origin[0], origin[1] + self.face.ascent(size)];
+        let boxes = self.letter_boxes(&letters, &[], line, raster / size.max(1e-3))?;
+        let place = |own: LetterBox| {
+            let [mut x, mut y, w, h] = own.rect;
+            if snap {
+                (x, y) = (x.round(), y.round());
+            }
+            ([x, y, w, h], own.uv)
+        };
+        Some(boxes.into_iter().map(place).collect())
     }
 
-    /// The same of letters that have their places.
+    /// The same of letters that have their places on a line that begins at
+    /// `from`; a unit is `scale` pixels.
     pub(crate) fn letter_boxes(
         &mut self,
         letters: &[Letter],
-        origin: [f32; 2],
-        size: f32,
-        raster: f32,
-        snap: bool,
-    ) -> Option<Vec<GlyphBox>> {
-        let px = raster.round().clamp(1.0, MAX_GLYPH_PX) as u32;
-        let stretch = size / px as f32;
-        let baseline = origin[1] + self.face.ascent(size);
+        styles: &[Style],
+        from: [f32; 2],
+        scale: f32,
+    ) -> Option<Vec<LetterBox>> {
         let mut out = Vec::with_capacity(letters.len());
         for letter in letters {
             if letter.character.is_whitespace() {
                 continue;
             }
+            let wanted = (letter.scale * scale).round();
+            let px = wanted.clamp(6.0, MAX_GLYPH_PX) as u32;
+            let stretch = letter.scale / px as f32;
             let glyph = self.glyph(letter.character, px)?;
             if glyph.cell[2] == 0 {
                 continue;
             }
+            let side = self.texture.width as f32;
             let [x, y, w, h] = glyph.cell.map(|v| v as f32);
-            let mut left = origin[0] + letter.x + glyph.offset[0] * stretch;
-            let mut top = baseline + glyph.offset[1] * stretch;
-            if snap {
-                left = left.round();
-                top = top.round();
+            let left = from[0] + letter.x + glyph.offset[0] * stretch;
+            let top = from[1] + glyph.offset[1] * stretch;
+            let style = styles.get(usize::from(letter.style));
+            let style = style.copied().unwrap_or_default();
+            let lean = if style.italic { 0.2 } else { 0.0 };
+            let mut own = LetterBox {
+                rect: [left, top, w * stretch, h * stretch],
+                uv: [[x / side, y / side], [(x + w) / side, (y + h) / side]],
+                lean: h * stretch * lean,
+                style: letter.style,
+                pixels: (px as f32 == wanted).then_some([w, h]),
+            };
+            // What is under the line leans to the left.
+            own.rect[0] -= (top + h * stretch - from[1]) * lean;
+            out.push(own);
+            if style.bold {
+                own.rect[0] += letter.scale * BOLD;
+                out.push(own);
             }
-            let atlas = ATLAS as f32;
-            out.push((
-                [left, top, w * stretch, h * stretch],
-                [[x / atlas, y / atlas], [(x + w) / atlas, (y + h) / atlas]],
-            ));
         }
         Some(out)
     }
@@ -246,13 +285,17 @@ impl FontAtlas {
         self.dirty = true;
     }
 
-    /// Forget every glyph (the atlas is full).
-    pub(crate) fn reset(&mut self) {
+    /// The atlas is full: a larger one (true), or an empty one.
+    pub(crate) fn reset(&mut self) -> bool {
+        let side = (self.texture.width * 2).min(MAX_ATLAS);
+        let grown = side > self.texture.width;
+        (self.texture.width, self.texture.height) = (side, side);
         self.clear();
+        grown
     }
 
     pub(crate) fn mark_dirty(&mut self) {
-        self.touch(0..ATLAS);
+        self.touch(0..self.texture.height);
     }
 }
 
@@ -263,6 +306,8 @@ struct FontSlot {
     path: String,
     atlas: FontAtlas,
     handle: Option<u32>,
+    /// The side of the atlas on the card.
+    side: u32,
     /// The file is being read; the bundled font stands in.
     waits: bool,
 }
@@ -293,6 +338,7 @@ impl Fonts {
                 path: String::new(),
                 atlas: FontAtlas::new(),
                 handle: None,
+                side: 0,
                 waits: false,
             });
         }
@@ -310,6 +356,7 @@ impl Fonts {
             waits: face.is_none(),
             atlas: face.map_or_else(FontAtlas::new, FontAtlas::of),
             handle: None,
+            side: 0,
         });
         self.slots.len() - 1
     }
@@ -352,7 +399,15 @@ impl Fonts {
     pub fn upload(&mut self, renderer: &mut dyn axiom_render::gpu3d::TextureTaker) -> Result<()> {
         for slot in &mut self.slots {
             let rows = slot.atlas.rows.clone();
+            let side = slot.atlas.texture().width;
             if slot.atlas.take_dirty() {
+                if slot.side != side {
+                    // Another texture for one that grew.
+                    if let Some(handle) = slot.handle.take() {
+                        renderer.unload_effect_texture(handle)?;
+                    }
+                    slot.side = side;
+                }
                 match slot.handle {
                     // A new letter is some rows, not four megabytes.
                     Some(handle) => {
@@ -379,9 +434,10 @@ impl Fonts {
         self.slots.get(slot)?.handle
     }
 
-    /// Every atlas empty again: one was full.
-    pub fn reset(&mut self) {
-        self.slots.iter_mut().for_each(|slot| slot.atlas.reset());
+    /// An atlas was full: a larger one.
+    pub fn reset(&mut self, slot: usize) -> bool {
+        let slot = self.slots.get_mut(slot);
+        slot.is_some_and(|slot| slot.atlas.reset())
     }
 
     /// Forget the GPU textures (a new renderer).
@@ -395,7 +451,9 @@ impl Fonts {
     }
 
     pub fn take_errors(&mut self) -> Vec<String> {
-        std::mem::take(&mut self.errors)
+        let mut errors = std::mem::take(&mut self.errors);
+        errors.extend(crate::ui_text::take_lacking());
+        errors
     }
 }
 
@@ -612,7 +670,7 @@ impl UiDocuments {
             self.images.insert(path, handle);
         }
         let mut batches = Vec::new();
-        for attempt in 0..2 {
+        for attempt in 0..4 {
             batches.clear();
             let atlas = self.atlas.as_mut().expect("atlas");
             let mut full = false;
@@ -625,10 +683,10 @@ impl UiDocuments {
                     &mut full,
                 );
             }
-            if !full || attempt == 1 {
+            if !full || attempt == 3 {
                 break;
             }
-            atlas.clear();
+            atlas.reset();
         }
         let atlas = self.atlas.as_mut().expect("atlas");
         if atlas.dirty {
@@ -782,6 +840,48 @@ mod tests {
         assert_eq!(beside("UI/menu.uxml", "menu.uss"), "UI/menu.uss");
         assert_eq!(beside("UI/Menus/a.uxml", "../style.uss"), "UI/style.uss");
         assert_eq!(beside("a.uxml", "b.uss"), "b.uss");
+    }
+
+    /// No letter loses a stroke at any small size, an atlas that is full
+    /// grows, and the white spot stays where it is.
+    #[test]
+    fn letters_are_whole_at_every_size() {
+        let mut atlas = FontAtlas::new();
+        let mut ink = |character: char, px: u32| {
+            let glyph = atlas.glyph(character, px).unwrap();
+            let [x, y, w, h] = glyph.cell;
+            let side = atlas.texture.width;
+            let rows = (y..y + h).flat_map(|y| (x..x + w).map(move |x| (y * side + x) * 4 + 3));
+            let sum: u32 = rows
+                .map(|at| u32::from(atlas.texture.rgba[at as usize]))
+                .sum();
+            sum as f32 / 255.0 / (px * px) as f32
+        };
+        for character in "0123456789lIHTЕГПШ".chars() {
+            let whole = ink(character, 90);
+            for px in 6..=32 {
+                let own = ink(character, px);
+                assert!(
+                    (own / whole - 1.0).abs() < 0.25,
+                    "{character} {px}: {own} {whole}"
+                );
+            }
+        }
+        let spot = |atlas: &FontAtlas| {
+            let side = atlas.texture.width as f32;
+            let at = WHITE.map(|part| (part * side) as u32);
+            atlas.texture.rgba[((at[1] * side as u32 + at[0]) * 4 + 3) as usize]
+        };
+        assert_eq!(spot(&atlas), 255);
+        while atlas.glyph('W', 400).is_some() && atlas.glyph('M', 401).is_some() {
+            assert!(atlas.reset() || atlas.texture.width == MAX_ATLAS);
+            assert_eq!(spot(&atlas), 255);
+            if atlas.texture.width == MAX_ATLAS {
+                break;
+            }
+        }
+        assert_eq!(atlas.texture.width, MAX_ATLAS);
+        assert!(!atlas.reset());
     }
 
     #[test]

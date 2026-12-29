@@ -9,8 +9,9 @@ use axiom_scene::{Node, Scene, Transform};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Version 1 had the angles of old scenes ([`axiom_scene::angles_of_old`]).
-pub const CLIP_VERSION: u32 = 2;
+/// Version 1 had the angles of old scenes ([`axiom_scene::angles_of_old`]),
+/// and up to 2 the sizes of texts were those of whole lines.
+pub const CLIP_VERSION: u32 = 3;
 const MAX_CLIP_OBJECTS: usize = axiom_scene::MAX_NODES;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -40,6 +41,10 @@ impl From<AsWritten> for ObjectClip {
         for object in &mut objects {
             object.transform = object.transform.of_version(own.version);
             object.world = object.world.map(|world| world.of_version(own.version));
+            if own.version < 3 {
+                let texts = object.ui.iter_mut().flat_map(|ui| ui.texts.values_mut());
+                texts.for_each(|text| text.line_sized = true);
+            }
         }
         let known = (1..=CLIP_VERSION).contains(&own.version);
         Self {
@@ -734,5 +739,59 @@ mod tests {
         assert!(
             serde_json::from_str::<crate::Prefab>(&text(9)).is_ok_and(|own| own.clip.version == 9)
         );
+    }
+
+    /// Texts of old files look as they did: a size was that of a line.
+    #[test]
+    fn old_sizes_of_texts_are_changed_with_their_fonts() {
+        let root = std::env::temp_dir().join(format!("axiom-sizes-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let project = |version: u32| {
+            let mut project = tests_scene();
+            project.ui.texts.insert(1, Default::default());
+            let mut text = serde_json::to_value(&project).unwrap();
+            text["version"] = version.into();
+            let text = serde_json::to_vec(&text).unwrap();
+            crate::Project::from_json(&text).unwrap()
+        };
+        let size = |project: &crate::Project| project.ui.texts[&1].font_size;
+        let old = project(1);
+        assert!(old.ui.texts[&1].line_sized && size(&old) == 14.0);
+        // It may be written before anybody knew its fonts.
+        let kept = serde_json::to_vec(&old).unwrap();
+        assert!(crate::Project::from_json(&kept).unwrap().ui.texts[&1].line_sized);
+        let new = old.renewed(&root);
+        assert!((size(&new) - 12.489).abs() < 0.002, "{}", size(&new));
+        assert_eq!(size(&project(2).renewed(&root)), 14.0);
+        // And in prefabs.
+        let mut value = serde_json::to_value(project(2).export_prefab(1).unwrap()).unwrap();
+        for (version, wanted) in [(3, 14.0), (2, 12.489)] {
+            value["clip"]["version"] = version.into();
+            std::fs::write(root.join("a.aprefab"), value.to_string()).unwrap();
+            let prefab = crate::Prefab::load(&root, "a.aprefab").unwrap();
+            let ui = prefab.clip.objects[0].ui.as_ref().unwrap();
+            let text = ui.texts.values().next().unwrap();
+            assert!((text.font_size - wanted).abs() < 0.002, "{version}");
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    fn tests_scene() -> crate::Project {
+        let node = Node {
+            id: 1,
+            name: "A".into(),
+            parent: None,
+            transform: Transform::default(),
+            asset: None,
+        };
+        let scene = axiom_scene::Scene::new(Document {
+            version: 1,
+            nodes: vec![node],
+        });
+        let root = std::path::Path::new(".");
+        let mut project = crate::Project::from_scene(root, &scene.unwrap(), None, None).unwrap();
+        project.empty_nodes.insert(1);
+        project.ui.canvases.insert(1, Default::default());
+        project
     }
 }

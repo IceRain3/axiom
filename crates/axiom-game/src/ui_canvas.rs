@@ -6,7 +6,7 @@
 use crate::jobs::Job;
 use crate::ui::{RenderMode, UiComponents, UiLayout, UiRect};
 use crate::ui_batches::{seen, Batches, Paint, Placed, Region};
-use crate::ui_render::{FontAtlas, Fonts, GlyphBox, WHITE};
+use crate::ui_render::{FontAtlas, Fonts, LetterBox, WHITE};
 use crate::ui_text::{lines_of, same_shape, Lines, Typed};
 use crate::ui_widgets::{
     FillMethod, HorizontalOverflow, ImageType, Said, ShadowSettings, TextSettings,
@@ -74,6 +74,8 @@ struct Painter {
     /// its order.
     worlds: Vec<(usize, [f32; 3], i32)>,
     full: bool,
+    /// The slot of the font whose atlas is.
+    full_at: usize,
 }
 
 /// Something thinner than a pixel of the screen covers one: between two
@@ -118,7 +120,6 @@ impl Painter {
             return;
         }
         let [x, y, w, h] = rect;
-        let [[u0, v0], [u1, v1]] = uv;
         let mut corners = [
             frame.point(x, y),
             frame.point(x + w, y),
@@ -128,7 +129,18 @@ impl Painter {
         if clip.is_some() && w > 0.0 && h > 0.0 {
             keep_thin(&mut corners);
         }
-        let [a, b, c, d] = corners;
+        self.corners(corners, uv, color, texture, clip);
+    }
+
+    /// Upper left, upper right, lower right, lower left.
+    fn corners(
+        &mut self,
+        [a, b, c, d]: [Vec3; 4],
+        [[u0, v0], [u1, v1]]: [[f32; 2]; 2],
+        color: [f32; 4],
+        texture: Option<u32>,
+        clip: Option<[f32; 4]>,
+    ) {
         for (points, uv) in [
             ([a, b, c], [[u0, v0], [u1, v0], [u1, v1]]),
             ([a, c, d], [[u0, v0], [u1, v1], [u0, v1]]),
@@ -678,16 +690,16 @@ impl CanvasPainter {
     ) -> Result<Painted> {
         let mut sprites = Vec::<SpriteBatch>::new();
         let mut painter = Painter::default();
-        for attempt in 0..2 {
+        for attempt in 0..4 {
             painter = Painter {
                 tints: scene.widgets.tints(scene.components, scene.layout),
                 ..Painter::default()
             };
             self.paint(renderer, scene, &mut painter, touched);
-            if !painter.full || attempt == 1 {
+            if !painter.full || attempt == 3 {
                 break;
             }
-            self.fonts.reset();
+            self.fonts.reset(painter.full_at);
             self.drawn.clear();
         }
         // Texts that are gone.
@@ -962,7 +974,7 @@ impl CanvasPainter {
                 let Some(()) =
                     known.follow(atlas, frame.size, text, (content, typed), raster_scale)
                 else {
-                    painter.full = true;
+                    (painter.full, painter.full_at) = (true, slot);
                     return;
                 };
                 let atlas = ATLAS - slot as u32;
@@ -970,9 +982,9 @@ impl CanvasPainter {
                     let copy = shifted(frame, *offset);
                     let color = shadow_color(effect, color);
                     let typed = typed.map(|typed| typed.without_caret());
-                    paint_text(painter, known, atlas, &copy, typed, color, clip);
+                    paint_text(painter, known, atlas, &copy, typed, (color, false), clip);
                 }
-                paint_text(painter, known, atlas, frame, typed, color, clip);
+                paint_text(painter, known, atlas, frame, typed, (color, true), clip);
             }
         }
     }
@@ -1053,11 +1065,19 @@ impl CanvasPainter {
                 .follow(atlas, own.size, &text, (label, None), list.scale)
                 .is_none()
             {
-                painter.full = true;
+                (painter.full, painter.full_at) = (true, slot);
                 return;
             }
             let atlas = ATLAS - slot as u32;
-            paint_text(painter, &letters, atlas, &own, None, ink, Some(clip));
+            paint_text(
+                painter,
+                &letters,
+                atlas,
+                &own,
+                None,
+                (ink, true),
+                Some(clip),
+            );
         }
         if let Some(bar) = &list.bar {
             fill(painter, bar.track, faint(0.1), inner);
@@ -1319,7 +1339,7 @@ fn clip_in(
 struct Letters {
     made_of: Option<LettersOf>,
     laid: Lines,
-    boxes: Vec<GlyphBox>,
+    boxes: Vec<LetterBox>,
 }
 
 struct LettersOf {
@@ -1360,11 +1380,10 @@ impl Letters {
         self.made_of = None;
         self.laid = lines_of(atlas.face(), size, text, content, typed);
         self.boxes.clear();
-        let raster = (self.laid.font * scale).clamp(6.0, 128.0);
-        for (index, line) in self.laid.lines.iter().enumerate() {
-            let origin = [line.x, self.laid.top + self.laid.height * index as f32];
+        for line in &self.laid.lines {
+            let from = [line.x, self.laid.top + line.top + line.ascent];
             let letters = &self.laid.letters[line.letters.clone()];
-            let boxes = atlas.letter_boxes(letters, origin, self.laid.font, raster, false)?;
+            let boxes = atlas.letter_boxes(letters, &self.laid.styles, from, scale)?;
             self.boxes.extend(boxes);
         }
         self.made_of = Some(LettersOf {
@@ -1388,7 +1407,7 @@ fn paint_text(
     texture: u32,
     frame: &Frame,
     typed: Option<Typed>,
-    color: [f32; 4],
+    (color, tags): ([f32; 4], bool),
     clip: Option<[f32; 4]>,
 ) {
     let laid = &letters.laid;
@@ -1404,10 +1423,10 @@ fn paint_text(
             }
             let (left, right) = (laid.along(index, from), laid.along(index, to));
             let (left, right) = (left.max(0.0), right.min(width));
-            let top = laid.top + laid.height * index as f32;
+            let top = laid.top + line.top;
             painter.quad(
                 frame,
-                [left, top, right - left, laid.height],
+                [left, top, right - left, line.height],
                 none,
                 [0.35, 0.6, 1.0, 0.45 * color[3]],
                 None,
@@ -1415,21 +1434,60 @@ fn paint_text(
             );
         }
     }
-    for (rect, uv) in &letters.boxes {
+    // On the screen, neither turned nor stretched: letters are on whole
+    // pixels, each pixel of the atlas on one of the screen.
+    let unit = [
+        frame.right.x / frame.size[0].max(1e-6),
+        frame.down.y / frame.size[1].max(1e-6),
+    ];
+    let straight = clip.is_some()
+        && frame.right.y.abs() + frame.down.x.abs() < 1e-3
+        && letters.made_of.as_ref().is_some_and(|of| {
+            unit.iter()
+                .all(|unit| (unit - of.scale).abs() < of.scale * 1e-3)
+        });
+    for own in &letters.boxes {
+        let rect = own.rect;
         // What is beyond a field is not seen.
         if single && (rect[0] < -1.0 || rect[0] + rect[2] > width + 1.0) {
             continue;
         }
-        painter.quad(frame, *rect, *uv, color, Some(texture), clip);
+        let style = laid.styles.get(usize::from(own.style));
+        let color = match style.and_then(|style| style.color).filter(|_| tags) {
+            Some([r, g, b, alpha]) => [r, g, b, alpha * color[3]],
+            None => color,
+        };
+        if color[3] <= 0.0 {
+            continue;
+        }
+        let corners = match own.pixels.filter(|_| straight) {
+            Some([w, h]) => {
+                let x = (frame.origin.x + rect[0] * unit[0]).round();
+                let y = (frame.origin.y + rect[1] * unit[1]).round();
+                let lean = own.lean * unit[1];
+                [[x + lean, y], [x + w + lean, y], [x + w, y + h], [x, y + h]]
+                    .map(|[x, y]| Vec3::new(x, y, 0.0))
+            }
+            None => {
+                let [x, y, w, h] = rect;
+                let lean = own.lean;
+                [[x + lean, y], [x + w + lean, y], [x + w, y + h], [x, y + h]]
+                    .map(|[x, y]| frame.point(x, y))
+            }
+        };
+        painter.corners(corners, own.uv, color, Some(texture), clip);
     }
     let caret = typed.filter(|typed| !typed.off);
     if let Some((at, ..)) = caret.and_then(|typed| typed.caret) {
         let (line, x) = laid.place(at).unwrap_or((0, 0.0));
         let wide = (laid.font * 0.07).max(1.0);
-        let y = laid.top + laid.height * line as f32;
+        let own = laid.lines.get(line);
+        let (y, high) = own.map_or((laid.top, laid.font), |own| {
+            (laid.top + own.top, own.height)
+        });
         painter.quad(
             frame,
-            [x.clamp(0.0, (width - wide).max(0.0)), y, wide, laid.height],
+            [x.clamp(0.0, (width - wide).max(0.0)), y, wide, high],
             none,
             color,
             None,

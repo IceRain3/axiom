@@ -83,7 +83,12 @@ impl Prefab {
             .take(MAX_PREFAB_BYTES + 1)
             .read_to_end(&mut bytes)
             .map_err(|error| Error(error.to_string()))?;
-        Self::from_json(&bytes)
+        let mut prefab = Self::from_json(&bytes)?;
+        let interfaces = prefab.clip.objects.iter_mut();
+        for ui in interfaces.filter_map(|object| object.ui.as_mut()) {
+            axiom_game::ui_text::renew(root, ui);
+        }
+        Ok(prefab)
     }
 
     /// Write the file (through a temporary file, so a failure leaves the

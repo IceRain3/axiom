@@ -17,7 +17,7 @@ const RESTART_ON: &[&str] = &[];
 /// The engine's defaults (tests and presets).
 #[allow(dead_code)]
 fn defaults() -> Value {
-    json!({"text": "New Text", "font_size": 14.0, "color": [0.2, 0.2, 0.2, 1.0], "alignment": "upper_left", "line_spacing": 1.0, "horizontal_overflow": "wrap", "vertical_overflow": "truncate", "best_fit": false, "min_size": 10.0, "max_size": 40.0, "raycast_target": true})
+    json!({"text": "New Text", "font_size": 14.0, "color": [0.2, 0.2, 0.2, 1.0], "alignment": "upper_left", "line_spacing": 1.0, "horizontal_overflow": "wrap", "vertical_overflow": "truncate", "best_fit": false, "min_size": 10.0, "max_size": 40.0, "raycast_target": true, "rich_text": true})
 }
 
 const FIELDS: &[Field] = &[
@@ -33,6 +33,7 @@ const FIELDS: &[Field] = &[
     number("max_size", "Макс. размер", 1.0, 1.0, 512.0)
         .when(|settings| settings["best_fit"] == true),
     toggle("raycast_target", "Ловит лучи"),
+    toggle("rich_text", "Разметка"),
 ];
 
 const HINT: &str = "Текст в прямоугольнике объекта (шрифт — встроенный или файл .ttf, .otf из проекта; размер — в единицах холста). По ширине: «Переносить» по словам или «Выходить» за край; по высоте: «Обрезать» строки, что не влезли, или «Выходить». Подгонка — наибольший размер от Мин. до Макс., при котором текст влезает. Скрипт на этом объекте читает и меняет ctx.text, ctx.color, ctx.font_size и ctx.font (поле ввода и выпадающий список пишут в свой текст сами).";

@@ -887,7 +887,10 @@ impl UiComponents {
         }
         macro_rules! apply {
             ($map:ident) => {
-                match settings {
+                apply!($map, settings)
+            };
+            ($map:ident, $settings:expr) => {
+                match $settings {
                     None => {
                         self.$map
                             .remove(&id)
@@ -912,7 +915,18 @@ impl UiComponents {
             UiComponentKind::AspectRatioFitter => apply!(aspect_fitters),
             UiComponentKind::Image => apply!(images),
             UiComponentKind::RawImage => apply!(raw_images),
-            UiComponentKind::Text => apply!(texts),
+            UiComponentKind::Text => {
+                // Who says nothing makes a new one.
+                let settings = settings.map(|value| {
+                    value.map(|mut value| {
+                        if let Some(map) = value.as_object_mut() {
+                            map.entry("rich_text").or_insert(true.into());
+                        }
+                        value
+                    })
+                });
+                apply!(texts, settings)
+            }
             UiComponentKind::Mask => apply!(masks),
             UiComponentKind::RectMask2d => apply!(rect_masks),
             UiComponentKind::Outline => apply!(outlines),

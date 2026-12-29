@@ -224,6 +224,7 @@ Text in the object's rectangle (the font is the built-in one or a .ttf or .otf f
 | Height | choice: Truncate, Overflow | Truncate |
 | Fit | checkbox | off |
 | Catches rays | checkbox | on |
+| Rich text | checkbox | on |
 
 ## Toggle
 

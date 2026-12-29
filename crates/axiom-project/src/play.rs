@@ -193,6 +193,9 @@ impl Project {
     /// inactive instances. Hosts (the editor's Play and built games) run
     /// this one.
     pub fn for_play(&self, root: &Path) -> Result<Playable> {
+        if self.ui.texts.values().any(|text| text.line_sized) {
+            return self.clone().renewed(root).for_play(root);
+        }
         let mut playable = match self.lacks_files(root) {
             // The game goes on without them, as it does without prefabs.
             true => {

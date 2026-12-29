@@ -216,6 +216,18 @@ pub struct TextSettings {
     pub min_size: f32,
     pub max_size: f32,
     pub raycast_target: bool,
+    /// `<b>`, `<i>`, `<color=#ff0000>` and `<size=30>` change what is in
+    /// them. Texts that were made before that was known show them.
+    #[serde(default = "no")]
+    pub rich_text: bool,
+    /// The sizes are those of whole lines, as in old files, not of the
+    /// letters ([`crate::ui_text::renew`] changes them).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub line_sized: bool,
+}
+
+fn no() -> bool {
+    false
 }
 
 impl Default for TextSettings {
@@ -233,6 +245,8 @@ impl Default for TextSettings {
             min_size: 10.0,
             max_size: 40.0,
             raycast_target: true,
+            rich_text: true,
+            line_sized: false,
         }
     }
 }

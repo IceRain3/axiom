@@ -194,9 +194,18 @@ impl View {
     }
 }
 
+/// The version scene files are written in. In version 1 the sizes of texts
+/// were those of whole lines.
+pub const PROJECT_VERSION: u32 = 2;
+
+fn present<S: serde::Serializer>(_: &u32, to: S) -> std::result::Result<S::Ok, S::Error> {
+    to.serialize_u32(PROJECT_VERSION)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Project {
+    #[serde(serialize_with = "present")]
     pub version: u32,
     pub scene: Document,
     pub high_id: u32,
@@ -352,7 +361,7 @@ impl Project {
             .max()
             .unwrap_or(0);
         let project = Self {
-            version: 1,
+            version: PROJECT_VERSION,
             scene: scene.document().clone(),
             high_id,
             empty_nodes: BTreeSet::new(),
@@ -405,9 +414,9 @@ impl Project {
     /// [`Self::validated_scene`]; without `game` nobody tries whether a game
     /// can be made of it, as whoever asks makes one at once.
     fn checked_scene(&self, game: bool) -> Result<Scene> {
-        if self.version != 1 {
+        if !(1..=PROJECT_VERSION).contains(&self.version) {
             return Err(Error(format!(
-                "the scene is of version {}, this engine reads version 1",
+                "the scene is of version {}, this engine reads up to version {PROJECT_VERSION}",
                 self.version
             )));
         }
@@ -980,10 +989,22 @@ impl Project {
                 MAX_BYTES >> 20
             )));
         }
-        let project: Self =
+        let mut project: Self =
             serde_json::from_slice(bytes).map_err(|error| Error(error.to_string()))?;
+        if project.version == 1 {
+            let texts = project.ui.texts.values_mut();
+            texts.for_each(|text| text.line_sized = true);
+            project.version = PROJECT_VERSION;
+        }
         project.validated_scene()?;
         Ok(project)
+    }
+
+    /// What of an old file can only be changed with the files of the project
+    /// at hand: the sizes of texts by their fonts. It looks the same.
+    pub fn renewed(mut self, root: &Path) -> Self {
+        axiom_game::ui_text::renew(root, &mut self.ui);
+        self
     }
 
     pub fn load(path: &Path) -> Result<Self> {
