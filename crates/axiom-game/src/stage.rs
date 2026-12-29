@@ -1166,9 +1166,13 @@ impl Stage {
                 *slot = self.animators.local(object.node);
             }
         }
-        let (index, animated) = (&self.index, &mut self.animated);
-        self.animators.take_changed(|node, local| {
-            if let Some(slot) = index.get(&node).and_then(|&at| animated.get_mut(at)) {
+        let (index, objects, animated) = (&self.index, &self.objects, &mut self.animated);
+        let find = |node: u32, at: usize| match objects.get(at) {
+            Some(object) if object.node == node => Some(at),
+            _ => index.get(&node).copied(),
+        };
+        self.animators.take_changed(find, |at, local| {
+            if let Some(slot) = animated.get_mut(at) {
                 *slot = local;
             }
         });
@@ -1572,6 +1576,13 @@ impl Stage {
             .components()
             .column::<Body3d>(BODY_COMPONENT)
             .expect("initialized physics");
+        // Nothing but bodies places most objects, if anything does.
+        let others = self.navigation.is_some() || self.animation.is_some();
+        let placed = |index: usize| {
+            let body = bodies.get(self.objects[index].entity);
+            let any = others || body.is_some();
+            any.then(|| self.driven_matrix(index, body)).flatten()
+        };
         // One without a place yet keeps the one it had.
         let mut worlds = self.old_matrices();
         let mut known = vec![false; self.objects.len()];
@@ -1589,15 +1600,13 @@ impl Stage {
             }
             for &index in chain.iter().rev() {
                 let object = &self.objects[index];
-                worlds[index] = self
-                    .driven_matrix(index, bodies.get(object.entity))
-                    .unwrap_or_else(|| {
-                        let local = self.local_of(index);
-                        match object.parent.filter(|&parent| known[parent]) {
-                            Some(parent) => worlds[parent] * local,
-                            None => local,
-                        }
-                    });
+                worlds[index] = placed(index).unwrap_or_else(|| {
+                    let local = self.local_of(index);
+                    match object.parent.filter(|&parent| known[parent]) {
+                        Some(parent) => worlds[parent] * local,
+                        None => local,
+                    }
+                });
                 known[index] = true;
             }
         }

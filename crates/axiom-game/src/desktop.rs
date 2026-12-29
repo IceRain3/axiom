@@ -21,6 +21,7 @@ use axiom_render::{
 };
 #[cfg(feature = "gamepad")]
 pub use gamepad::{GamepadControls, GamepadDevices};
+use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
@@ -39,7 +40,6 @@ struct Batch {
     maps: [Option<Arc<Picture>>; 2],
     shader: Option<CustomShader>,
     handle: u32,
-    instances: Vec<Instance3d>,
     /// The batch whose mesh and look it has, if the card can share them.
     like: Option<String>,
     skin: Option<SkinPlayer>,
@@ -96,7 +96,6 @@ impl Batch {
             maps: self.maps.clone(),
             shader: self.shader.clone(),
             handle: 0,
-            instances: Vec::new(),
             like: None,
             skin: None,
             skin_stamp: None,
@@ -108,22 +107,141 @@ impl Batch {
 /// Which batch draws an object: its own copy of the mesh (skinned, cloth,
 /// video) or that of its asset and material. Also whether it is skinned.
 fn batch_key(
-    skins: &[(String, crate::skinning::SkinnedMesh)],
     batches: &BTreeMap<String, Batch>,
     surfaces: &axiom_assets::surfaces::MaterialLibrary,
     node: u32,
     asset: Option<&str>,
 ) -> (Option<String>, String, bool) {
-    let skinned = skins.iter().find(|(_, mesh)| mesh.node == node);
+    let skin = format!("#skin/{node}");
+    if batches.contains_key(&skin) {
+        return (asset.map(str::to_owned), skin, true);
+    }
     let own = [format!("#cloth/{node}"), video_key(node)];
-    let key = match skinned {
-        Some((key, _)) => key.clone(),
-        None => own
-            .into_iter()
-            .find(|key| batches.contains_key(key.as_str()))
-            .unwrap_or_else(|| surfaces.key(asset.unwrap_or(""), node).into_owned()),
-    };
-    (asset.map(str::to_owned), key, skinned.is_some())
+    let key = own
+        .into_iter()
+        .find(|key| batches.contains_key(key.as_str()))
+        .unwrap_or_else(|| surfaces.key(asset.unwrap_or(""), node).into_owned());
+    (asset.map(str::to_owned), key, false)
+}
+
+/// How an object is drawn as long as no batch comes or goes.
+#[derive(Clone, Copy)]
+struct Shown {
+    /// The number of its batch and what that looks like.
+    batch: Option<(usize, crate::mesh_painter::Look)>,
+    /// None: its renderer is off.
+    draw: Option<crate::meshes::RendererDraw>,
+    /// One without a mesh of its own is hidden until it gets one.
+    hidden: bool,
+}
+
+/// Objects that are one piece of work for a core.
+const GATHERED: usize = 1024;
+
+/// Instances with the numbers of their batches, and the objects that need
+/// more than that.
+type Gathered = (Vec<(usize, Instance3d)>, Vec<usize>);
+
+fn instance_of(
+    object: &crate::RenderObject<'_>,
+    draw: crate::meshes::RendererDraw,
+    look: [f32; 4],
+) -> Instance3d {
+    use axiom_render::scene3d::{faded, shadow_alpha, IN_FRONT};
+    let mut tint = object.tint;
+    for (value, material) in tint.iter_mut().zip(look) {
+        *value *= material;
+    }
+    tint[3] = shadow_alpha(draw.cast, draw.receive, draw.shadows_only);
+    tint[3] = faded(tint[3], object.opacity);
+    if object.front {
+        tint[3] += IN_FRONT;
+    }
+    Instance3d {
+        model: object.matrix.to_cols_array_2d(),
+        color: tint,
+        values: object.values,
+        glow: Instance3d::glowing(object.glow),
+    }
+}
+
+fn place_of(asset: Option<&str>) -> (usize, usize) {
+    asset.map_or((0, 0), |asset| (asset.as_ptr() as usize, asset.len()))
+}
+
+struct Slot {
+    node: u32,
+    asset: Option<String>,
+    /// Where the game has that name.
+    at: (usize, usize),
+    shown: Shown,
+}
+
+impl Slot {
+    fn is_of(&self, node: u32, asset: Option<&str>) -> bool {
+        // The game keeps the name where it is for as long as the object is.
+        self.node == node && (self.at == place_of(asset) || self.asset.as_deref() == asset)
+    }
+}
+
+/// The batches by number and how the objects are drawn in them: found once
+/// and not every frame.
+#[derive(Default)]
+struct Slots {
+    /// False: batches, renderers or meshes with bones came or went.
+    ready: bool,
+    /// By [`crate::RenderObject::place`].
+    objects: Vec<Option<Slot>>,
+    /// Of each mesh with bones the uploaded one, and whether it waits off
+    /// screen.
+    skins: Vec<Option<(u32, bool)>>,
+    keys: Vec<String>,
+    looks: Vec<crate::mesh_painter::Look>,
+    /// What each batch draws in this frame.
+    instances: Vec<Vec<Instance3d>>,
+    /// Room for what the cores find.
+    rest: Vec<Gathered>,
+}
+
+impl Slots {
+    fn renew(
+        &mut self,
+        batches: &BTreeMap<String, Batch>,
+        skins: &[(String, crate::skinning::SkinnedMesh)],
+        meshes: &crate::meshes::MeshComponents,
+    ) {
+        self.ready = true;
+        self.objects.clear();
+        self.keys = batches.keys().cloned().collect();
+        let look = |batch: &Batch| (batch.handle, batch.settings.tint);
+        self.looks = batches.values().map(look).collect();
+        self.instances.resize_with(self.keys.len(), Vec::new);
+        let skin = |(key, mesh): &(String, crate::skinning::SkinnedMesh)| {
+            let waits = !meshes.skin(mesh.node).update_when_offscreen;
+            Some((batches.get(key)?.handle, waits))
+        };
+        self.skins = skins.iter().map(skin).collect();
+    }
+
+    fn batch(&self, key: &str) -> Option<(usize, crate::mesh_painter::Look)> {
+        let at = self
+            .keys
+            .binary_search_by(|own| own.as_str().cmp(key))
+            .ok()?;
+        Some((at, self.looks[at]))
+    }
+
+    fn keep(&mut self, at: usize, node: u32, asset: Option<&str>, shown: Shown) {
+        if self.objects.len() <= at {
+            self.objects.resize_with(at + 1, || None);
+        }
+        self.objects[at] = Some(Slot {
+            node,
+            asset: asset.map(str::to_owned),
+            at: place_of(asset),
+            shown,
+        });
+    }
 }
 
 fn video_key(node: u32) -> String {
@@ -596,6 +714,9 @@ pub struct DesktopGame {
     presentation: Presentation,
     batches: BTreeMap<String, Batch>,
     /// The batch each object was drawn with, for the asset it had then.
+    /// The view and projection of the last frame.
+    view: Option<glam::Mat4>,
+    slots: Slots,
     batch_keys: std::collections::HashMap<u32, (Option<String>, String, bool)>,
     /// Skinned objects: batch key and deformation; the game tick they
     /// were last deformed at.
@@ -839,6 +960,8 @@ impl DesktopGame {
             presentation: Presentation::default(),
             batches,
             batch_keys: Default::default(),
+            slots: Default::default(),
+            view: None,
             skins,
             skin_stamp: None,
             cloth_stamps: BTreeMap::new(),
@@ -922,7 +1045,6 @@ impl DesktopGame {
                 maps: [None, None],
                 shader: None,
                 handle: 0,
-                instances: Vec::new(),
                 like: None,
                 skin: None,
                 skin_stamp: None,
@@ -946,7 +1068,6 @@ impl DesktopGame {
                         maps: [None, None],
                         shader: None,
                         handle: 0,
-                        instances: Vec::new(),
                         like: None,
                         skin: None,
                         skin_stamp: None,
@@ -973,7 +1094,6 @@ impl DesktopGame {
                         maps: [resolved.metallic, resolved.roughness],
                         shader: surface_shader(root, material)?,
                         handle: 0,
-                        instances: Vec::new(),
                         like: None,
                         skin: None,
                         skin_stamp: None,
@@ -995,6 +1115,7 @@ impl DesktopGame {
                 name,
             })
             .collect();
+        let tree = crate::skinning::BoneTree::new(&nodes);
         let mut skins = Vec::new();
         let mut files = crate::skinning::SkinFiles::default();
         for (node, path) in game.mesh_objects() {
@@ -1005,7 +1126,7 @@ impl DesktopGame {
                 continue;
             };
             let Some(mesh) =
-                crate::skinning::SkinnedMesh::bind(root, &nodes, node, asset, &mut files)?
+                crate::skinning::SkinnedMesh::bind_in(root, &tree, node, asset, &mut files)?
             else {
                 continue;
             };
@@ -1270,6 +1391,7 @@ impl DesktopGame {
         for (_, mesh) in &mut self.skins {
             mesh.reset();
         }
+        self.slots.ready = false;
         let (copies, whole): (Vec<_>, Vec<_>) = std::mem::take(&mut self.batches)
             .into_iter()
             .partition(|(_, batch)| batch.like.is_some());
@@ -1378,6 +1500,7 @@ impl DesktopGame {
                 }
             }
         }
+        self.slots.ready = false;
         // They wait for the next deformation in their new places.
         self.skin_stamp = None;
         self.library = Arc::new(self.settings.surfaces.clone());
@@ -2100,8 +2223,14 @@ impl DesktopGame {
             self.videos.upload_planes(renderer)?;
         }
         let stamp = (game.reset_epoch(), game.world().tick());
+        if !self.slots.ready {
+            let meshes = &self.settings.meshes;
+            self.slots.renew(&self.batches, &self.skins, meshes);
+        }
+        for instances in &mut self.slots.instances {
+            instances.clear();
+        }
         for batch in self.batches.values_mut() {
-            batch.instances.clear();
             if let Some(skin) = &mut batch.skin {
                 if batch.skin_stamp != Some(stamp) {
                     let time = (stamp.1 as f64 * crate::FIXED_DT)
@@ -2125,18 +2254,16 @@ impl DesktopGame {
             });
             let places = game.places();
             let mut character = crate::skinning::Character::default();
-            for (key, mesh) in &mut self.skins {
+            for ((_, mesh), slot) in self.skins.iter_mut().zip(&self.slots.skins) {
+                let Some((handle, waits)) = *slot else {
+                    continue;
+                };
                 // Nobody sees it under a model a script gave the object.
                 let given = game.look(mesh.node).and_then(|look| look.model.as_deref());
                 if given.is_some_and(|model| self.meshes.wears(model)) {
                     continue;
                 }
-                let settings = self.settings.meshes.skin(mesh.node);
-                if let (false, Some(view), Some(world)) = (
-                    settings.update_when_offscreen,
-                    view,
-                    places.world(mesh.node),
-                ) {
+                if let (true, Some(view), Some(world)) = (waits, view, places.world(mesh.node)) {
                     let (min, max) = mesh.bind_bounds();
                     let grow = (max - min).max_element() * 0.5;
                     if !crate::meshes::maybe_visible(
@@ -2148,12 +2275,8 @@ impl DesktopGame {
                         continue;
                     }
                 }
-                if let Some(batch) = self.batches.get(key.as_str()) {
-                    mesh.set_shapes(game.shapes(mesh.node));
-                    mesh.show_of(&mut character, renderer, batch.handle, |id| {
-                        places.world(id)
-                    })?;
-                }
+                mesh.set_shapes(game.shapes(mesh.node));
+                mesh.show_of(&mut character, renderer, handle, |id| places.world(id))?;
             }
             self.skin_stamp = Some(stamp);
         }
@@ -2205,63 +2328,103 @@ impl DesktopGame {
         let ready =
             self.meshes
                 .prepare(renderer, &self.root, &self.library, game.wanted_materials());
-        for object in game.render_objects() {
-            // An empty object is hidden, unless a script gave it a mesh.
-            if self.settings.hidden_nodes.contains(&object.node)
-                && object.mesh.is_none()
-                && object.model.is_none()
-                || lod_hidden.contains(&object.node)
-            {
+        let objects = game.shown_objects();
+        // Those that look as their batch does, which most do, are looked at
+        // on all cores; the rest in turn.
+        let slots = &mut self.slots;
+        let known = &slots.objects;
+        slots
+            .rest
+            .resize_with(objects.len().div_ceil(GATHERED), Default::default);
+        let gather = |(piece, (plain, rest)): (usize, &mut Gathered)| {
+            plain.clear();
+            rest.clear();
+            let from = piece * GATHERED;
+            for at in from..(from + GATHERED).min(objects.len()) {
+                let Some(object) = objects.get(at) else {
+                    continue;
+                };
+                let slot = object.place.and_then(|at| known.get(at)?.as_ref());
+                let slot = slot.filter(|slot| slot.is_of(object.node, object.asset));
+                let shown = slot.map(|slot| slot.shown);
+                let own = object.mesh.is_some() || object.model.is_some();
+                match shown {
+                    Some(shown) if !own && (shown.hidden || shown.draw.is_none()) => {}
+                    Some(Shown {
+                        batch: Some((batch, look)),
+                        draw: Some(draw),
+                        ..
+                    }) if !own && object.material.is_none() && lod_hidden.is_empty() => {
+                        plain.push((batch, instance_of(&object, draw, look.1)));
+                    }
+                    _ => rest.push(at),
+                }
+            }
+        };
+        match slots.rest.len() > 1 {
+            true => slots.rest.par_iter_mut().enumerate().for_each(gather),
+            false => slots.rest.iter_mut().enumerate().for_each(gather),
+        }
+        for (plain, _) in &slots.rest {
+            for (batch, instance) in plain {
+                slots.instances[*batch].push(*instance);
+            }
+        }
+        let rest = std::mem::take(&mut slots.rest);
+        let left = rest.iter().flat_map(|(_, rest)| rest);
+        let left = left.filter_map(|at| objects.get(*at));
+        for object in left.chain(game.spawned_objects()) {
+            if lod_hidden.contains(&object.node) {
                 continue;
             }
             // Found once per object, not every frame.
-            let known = self
-                .batch_keys
-                .get(&object.node)
-                .is_some_and(|(asset, ..)| asset.as_deref() == object.asset);
-            if !known {
-                let found = batch_key(
-                    &self.skins,
-                    &self.batches,
-                    &self.settings.surfaces,
-                    object.node,
-                    object.asset,
-                );
-                self.batch_keys.insert(object.node, found);
-            }
-            let (_, key, skinned) = &self.batch_keys[&object.node];
-            // Mesh Renderer / Skinned Mesh Renderer: drawn, shadows.
-            let draw = if object.asset.is_some() && object.node != 0 {
-                self.settings.meshes.draw(object.node, *skinned)
-            } else {
-                Some(crate::meshes::RendererDraw::DEFAULT)
+            let kept = object
+                .place
+                .and_then(|at| self.slots.objects.get(at)?.as_ref())
+                .filter(|slot| slot.is_of(object.node, object.asset));
+            let shown = match kept {
+                Some(slot) => slot.shown,
+                None => {
+                    let keys = &mut self.batch_keys;
+                    let known = keys
+                        .get(&object.node)
+                        .is_some_and(|(asset, ..)| asset.as_deref() == object.asset);
+                    if !known {
+                        let surfaces = &self.settings.surfaces;
+                        let found = batch_key(&self.batches, surfaces, object.node, object.asset);
+                        keys.insert(object.node, found);
+                    }
+                    let (_, key, skinned) = &keys[&object.node];
+                    let hidden = self.settings.hidden_nodes.contains(&object.node);
+                    // Mesh Renderer / Skinned Mesh Renderer: drawn, shadows.
+                    let draw = if object.asset.is_some() && object.node != 0 {
+                        self.settings.meshes.draw(object.node, *skinned)
+                    } else {
+                        Some(crate::meshes::RendererDraw::DEFAULT)
+                    };
+                    let shown = Shown {
+                        batch: self.slots.batch(key),
+                        draw,
+                        hidden,
+                    };
+                    if let Some(at) = object.place {
+                        self.slots.keep(at, object.node, object.asset, shown);
+                    }
+                    shown
+                }
             };
-            let Some(draw) = draw else {
+            // An empty object is hidden, unless a script gave it a mesh.
+            if shown.hidden && object.mesh.is_none() && object.model.is_none() {
+                continue;
+            }
+            let Some(draw) = shown.draw else {
                 continue;
             };
-            let batch = self
-                .batches
-                .get_mut(key)
+            let (batch, look) = shown
+                .batch
                 .ok_or_else(|| Error("missing render batch".into()))?;
-            let instance = |look: [f32; 4]| {
-                let mut tint = object.tint;
-                for (value, material) in tint.iter_mut().zip(look) {
-                    *value *= material;
-                }
-                tint[3] =
-                    axiom_render::scene3d::shadow_alpha(draw.cast, draw.receive, draw.shadows_only);
-                tint[3] = axiom_render::scene3d::faded(tint[3], object.opacity);
-                if object.front {
-                    tint[3] += axiom_render::scene3d::IN_FRONT;
-                }
-                Instance3d {
-                    model: object.matrix.to_cols_array_2d(),
-                    color: tint,
-                    values: object.values,
-                    glow: Instance3d::glowing(object.glow),
-                }
-            };
-            let mut own = (batch.handle, batch.settings.tint);
+            let instance = |look: [f32; 4]| instance_of(&object, draw, look);
+            let mut own = look;
             let changed = object.model.is_some() || object.material.is_some();
             if changed {
                 let wearer = crate::mesh_painter::Wearer {
@@ -2276,11 +2439,11 @@ impl DesktopGame {
                     .worn(renderer, &self.root, &self.library, &wearer, own)?;
             }
             let Some(mesh) = object.mesh else {
-                if changed && own.0 != batch.handle {
+                if changed && own.0 != look.0 {
                     let instances = self.mesh_instances.entry(own.0).or_default();
                     instances.push(instance(own.1));
                 } else {
-                    batch.instances.push(instance(own.1));
+                    self.slots.instances[batch].push(instance(own.1));
                 }
                 continue;
             };
@@ -2292,6 +2455,7 @@ impl DesktopGame {
                 instances.push(instance(look));
             }
         }
+        self.slots.rest = rest;
         let camera = frame_camera(&self.settings, &self.presentation, game)?;
         let front = self
             .settings
@@ -2299,6 +2463,9 @@ impl DesktopGame {
             .and_then(|node| game.look(node)?.camera?.front_fov);
         renderer.set_front_view(Some(front.unwrap_or(camera.fov_degrees)));
         self.last_camera = Some(camera);
+        let size = renderer.size();
+        let view = camera.view_projection(size[0].max(1) as f32 / size[1].max(1) as f32);
+        self.view = view.ok();
         // Lights shine from where their objects are now.
         if !self.settings.lights.is_empty() {
             let size = renderer.size();
@@ -2431,9 +2598,11 @@ impl DesktopGame {
             )?;
         }
         let batches: Vec<_> = self
-            .batches
-            .values()
-            .map(|batch| (batch.handle, batch.instances.as_slice()))
+            .slots
+            .looks
+            .iter()
+            .zip(&self.slots.instances)
+            .map(|(look, instances)| (look.0, instances.as_slice()))
             .chain(
                 self.mesh_instances
                     .iter()
@@ -2454,6 +2623,7 @@ impl DesktopGame {
         }
         renderer.render_batches(&batches, &camera)?;
         self.runtime.set_ready_materials(ready);
+        self.runtime.set_view(self.view);
         let game = self.runtime.game();
         if let Some(window) = &self.window {
             let status = if game.won() {
@@ -3287,7 +3457,7 @@ mod tests {
         assert_eq!(batches["#skin/12"].settings.tint, [1.0, 0.0, 0.0, 1.0]);
         // Skinned objects draw their own copy, the others what they share.
         let key = |node: u32, asset: Option<&str>| {
-            let (_, key, skinned) = batch_key(&skins, &batches, &settings.surfaces, node, asset);
+            let (_, key, skinned) = batch_key(&batches, &settings.surfaces, node, asset);
             (key, skinned)
         };
         assert_eq!(key(12, Some("any")), ("#skin/12".into(), true));

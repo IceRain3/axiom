@@ -6,6 +6,7 @@
 use crate::stage::{check_matrix, Matrices, Stage};
 use axiom_core::Result;
 use glam::{Mat3, Mat4, Quat, Vec3};
+use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -23,20 +24,34 @@ struct Touched {
 /// Who an object was at a tick: another one is not on its way from it.
 type Who = (u32, Option<usize>, bool);
 
+/// So many objects are one piece of work for a core.
+const PIECE: usize = 1024;
+
 /// A matrix that can be mixed: scale, turn, place.
 type Parts = (Vec3, Quat, Vec3);
+
+/// A tick and what an object was to its parent then.
+type Piece = (u32, Option<Parts>);
+
+/// A [`Way`] with where it leads.
+enum Go {
+    There,
+    Carried,
+    World(Parts, Parts),
+    Beside(Parts, Parts),
+}
 
 /// How an object goes from one tick to the next.
 #[derive(Clone, Copy)]
 enum Way {
     /// It is there at once, in the world or as it is to its parent.
     There,
-    /// With its parent, to which it is as before.
-    Carried(Mat4),
-    /// On its own in the world.
-    World(Parts, Parts),
+    /// With its parent, to which it is as `Smooth::own` says.
+    Carried,
+    /// On its own in the world: the number of its way in `Smooth::ways`.
+    World(u32),
     /// On its own relative to its parent, which may be on its way too.
-    Beside(Parts, Parts),
+    Beside(u32),
 }
 
 #[derive(Default)]
@@ -50,8 +65,26 @@ pub(crate) struct Smooth {
     who: Vec<Who>,
     /// Room for the next `who`.
     old: Vec<Who>,
-    /// What each object was to its parent after the last tick.
+    /// What each object was to its parent after the last tick; no number
+    /// where something else placed it.
     own: Vec<Mat4>,
+    /// Room for the next `own`.
+    next: Vec<Mat4>,
+    /// `own` in parts, and the tick they are of: most bones move all the time.
+    pieces: Vec<Piece>,
+    /// Room for the next `pieces`.
+    next_pieces: Vec<Piece>,
+    /// Those that are somewhere else than they were, by pieces of work.
+    moved: Vec<Vec<usize>>,
+    /// From where to where those go that are on a way of their own.
+    ways: Vec<(Parts, Parts)>,
+    /// Where they are on it in this frame.
+    mixed: Vec<Mat4>,
+    tick: u32,
+    /// What the host shows. Bones of characters outside of it go from tick to
+    /// tick without the steps between.
+    pub view: Option<Mat4>,
+    unseen: Vec<bool>,
     /// How far each object went in the last tick, in the world and to its
     /// parent.
     stride: Vec<[f32; 2]>,
@@ -82,12 +115,21 @@ pub(crate) struct Smooth {
 
 fn parts(matrix: Mat4) -> Option<Parts> {
     let parts = matrix.to_scale_rotation_translation();
-    let again = Mat4::from_scale_rotation_translation(parts.0, parts.1, parts.2);
+    let size = parts.0.abs().max_element();
+    if size.max(1.0) * 1e-3 > parts.0.abs().min_element() {
+        // One without a size has no turn to tell the rest by.
+        let again = Mat4::from_scale_rotation_translation(parts.0, parts.1, parts.2);
+        let same = again.abs_diff_eq(matrix, 1e-3 * size.max(1.0));
+        return same.then_some(parts);
+    }
     // One that is sheared has no parts.
-    let size = parts.0.abs().max_element().max(1e-6);
-    again
-        .abs_diff_eq(matrix, 1e-3 * size.max(1.0))
-        .then_some(parts)
+    let sides = Mat3::from_mat4(matrix);
+    let sheared = |a: Vec3, b: Vec3, sizes: f32| a.dot(b).abs() > 1e-3 * sizes.abs();
+    let (x, y, z) = (sides.x_axis, sides.y_axis, sides.z_axis);
+    let even = !(sheared(x, y, parts.0.x * parts.0.y)
+        || sheared(x, z, parts.0.x * parts.0.z)
+        || sheared(y, z, parts.0.y * parts.0.z));
+    (even && matrix.is_finite()).then_some(parts)
 }
 
 /// `share` of the way from one to the other.
@@ -147,15 +189,10 @@ impl Stage {
         }
         let now = self.matrices();
         let count = now.len();
-        let awake = self.awake();
         // What it says of those that wait in a pool is old, and does not
         // count: they come back in another incarnation.
-        let mut who = std::mem::take(&mut self.smooth.old);
-        who.resize(count, (u32::MAX, None, false));
-        for &index in awake.iter() {
-            let times = self.incarnations.get(index).copied().unwrap_or_default();
-            who[index] = (times, self.objects[index].parent, self.alive(index));
-        }
+        self.mark_unseen(&now);
+        let who = self.look_at_all(&now);
         let others = self.stock.take_changed();
         let smooth = &mut self.smooth;
         smooth.shown = false;
@@ -184,57 +221,152 @@ impl Stage {
                 seen[*index] = now[*index];
             }
         }
-        for (index, ..) in std::mem::take(&mut smooth.moving) {
-            if let Some(slot) = self.smooth.slot.get_mut(index) {
+        for (index, ..) in smooth.moving.drain(..) {
+            if let Some(slot) = smooth.slot.get_mut(index) {
                 *slot = 0;
             }
         }
+        smooth.ways.clear();
         self.smooth.stride.clear();
         self.smooth.stride.resize(count, [0.0; 2]);
-        let before = &self.smooth.before;
-        let moved = |at: &usize| before[*at] != now[*at];
-        let wanted: Vec<usize> = awake.iter().copied().filter(moved).collect();
-        let mut order = Vec::with_capacity(wanted.len());
-        for index in wanted {
+        let wanted = std::mem::take(&mut self.smooth.moved);
+        let mut order = Vec::with_capacity(wanted.iter().map(Vec::len).sum());
+        for &index in wanted.iter().flatten() {
             self.queue(index, &mut order);
         }
-        // Looked up once: every object asks for its body.
-        let follows: Vec<Option<usize>> = {
-            let components = self.world.components();
-            let bodies = components
-                .column::<axiom_physics::Body3d>(axiom_physics::BODY_COMPONENT)
-                .ok();
-            let follows = |index: &usize| {
-                let object = &self.objects[*index];
-                let body = bodies.and_then(|bodies| bodies.get(object.entity));
-                object
-                    .parent
-                    .filter(|_| self.driven_matrix(*index, body).is_none())
-            };
-            order.iter().map(follows).collect()
-        };
+        self.smooth.moved = wanted;
         self.smooth.moving.reserve(order.len());
-        for (index, parent) in order.into_iter().zip(follows) {
+        for index in order {
+            // Something else than its parent places it.
+            let driven = self.smooth.next[index].is_nan();
+            let parent = self.objects[index].parent.filter(|_| !driven);
             let same = old.get(index).is_some_and(|old| {
                 let new = &self.smooth.who[index];
                 (old.0, old.2) == (new.0, new.2)
             });
             let moved = old.get(index).map(|old| old.1) != Some(self.smooth.who[index].1);
+            let rough = &self.smooth.rough;
             let at_once = !same
-                || teleported.contains(&index)
-                || self.smooth.rough.contains(&self.objects[index].node);
+                || (!teleported.is_empty() && teleported.contains(&index))
+                || (!rough.is_empty() && rough.contains(&self.objects[index].node));
             if at_once || moved {
                 self.smooth.odd.insert(index, (at_once, moved));
             }
-            self.plan(index, parent);
+            self.plan(index, parent, true);
         }
         self.smooth.old = old;
-        let mut own = std::mem::take(&mut self.smooth.own);
-        own.resize(count, Mat4::ZERO);
-        for &index in awake.iter() {
-            own[index] = self.local_of(index);
+        let smooth = &mut self.smooth;
+        std::mem::swap(&mut smooth.own, &mut smooth.next);
+        std::mem::swap(&mut smooth.pieces, &mut smooth.next_pieces);
+    }
+
+    /// Who each object is, what it is to its parent now and whether it is
+    /// somewhere else than after the last tick.
+    fn look_at_all(&mut self, now: &[Mat4]) -> Vec<Who> {
+        let count = self.objects.len();
+        let smooth = &mut self.smooth;
+        smooth.tick = smooth.tick.wrapping_add(1).max(1);
+        // What it says of those that wait in a pool is old, and does not
+        // count: they come back in another incarnation.
+        let mut who = std::mem::take(&mut smooth.old);
+        let mut next = std::mem::take(&mut smooth.next);
+        let mut pieces = std::mem::take(&mut smooth.next_pieces);
+        let mut moved = std::mem::take(&mut smooth.moved);
+        who.resize(count, (u32::MAX, None, false));
+        next.resize(count, Mat4::ZERO);
+        pieces.resize(count, (0, None));
+        moved.resize_with(count.div_ceil(PIECE), Vec::new);
+        let stage = &*self;
+        let smooth = &stage.smooth;
+        let components = stage.world.components();
+        let bodies = components
+            .column::<axiom_physics::Body3d>(axiom_physics::BODY_COMPONENT)
+            .ok()
+            .filter(|bodies| !bodies.is_empty());
+        let others = stage.navigation.is_some() || stage.animation.is_some();
+        let work = |(piece, (((who, next), pieces), moved)): (usize, _)| {
+            let (who, next): (&mut [Who], &mut [Mat4]) = (who, next);
+            let (pieces, moved): (&mut [Piece], &mut Vec<usize>) = (pieces, moved);
+            moved.clear();
+            for at in 0..who.len() {
+                let index = piece * PIECE + at;
+                if stage.stock.waits(index) {
+                    continue;
+                }
+                let object = &stage.objects[index];
+                let times = stage.incarnations.get(index).copied().unwrap_or_default();
+                who[at] = (times, object.parent, stage.alive(index));
+                // It was nowhere before when it is new.
+                if smooth.now.get(index).is_some_and(|was| *was != now[index]) {
+                    moved.push(index);
+                }
+                let body = bodies.and_then(|bodies| bodies.get(object.entity));
+                let driven = object.parent.is_some()
+                    && (body.is_some() || others)
+                    && stage.driven_matrix(index, body).is_some();
+                let own = match driven {
+                    true => Mat4::NAN,
+                    false => stage.local_of(index),
+                };
+                next[at] = own;
+                // In parts when it will be on its way from there or to it.
+                let goes = !driven
+                    && object.parent.is_some()
+                    && smooth.unseen.get(index) != Some(&true)
+                    && smooth.own.get(index).is_some_and(|was| *was != own);
+                pieces[at] = match goes {
+                    true => (smooth.tick, parts(own)),
+                    false => (0, None),
+                };
+            }
+        };
+        if count > PIECE {
+            (who.par_chunks_mut(PIECE))
+                .zip(next.par_chunks_mut(PIECE))
+                .zip(pieces.par_chunks_mut(PIECE))
+                .zip(moved.par_iter_mut())
+                .enumerate()
+                .for_each(work);
+        } else if let Some(moved) = moved.first_mut() {
+            work((0, (((&mut who[..], &mut next[..]), &mut pieces[..]), moved)));
         }
-        self.smooth.own = own;
+        let smooth = &mut self.smooth;
+        (smooth.next, smooth.next_pieces, smooth.moved) = (next, pieces, moved);
+        who
+    }
+
+    /// Find the characters that are nowhere near what is shown.
+    fn mark_unseen(&mut self, now: &[Mat4]) {
+        let mut unseen = std::mem::take(&mut self.smooth.unseen);
+        unseen.clear();
+        // Nobody asks when it is empty.
+        if let Some(view) = self.smooth.view.filter(|_| !self.animators.is_empty()) {
+            unseen.resize(self.objects.len(), false);
+            let (index, objects) = (&self.index, &self.objects);
+            let find = |node: u32, at: usize| match objects.get(at) {
+                Some(object) if object.node == node => Some(at),
+                _ => index.get(&node).copied(),
+            };
+            self.animators.places(find, |places| {
+                let known = || places.iter().filter_map(|at| now.get(*at as usize));
+                let (mut min, mut max) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
+                for matrix in known() {
+                    let place = matrix.w_axis.truncate();
+                    (min, max) = (min.min(place), max.max(place));
+                }
+                // Meshes go farther than the bones they hang on. One that is
+                // larger still is only shown as of the last tick.
+                let more = Vec3::splat((max - min).max_element() * 0.5 + 0.5);
+                if !crate::meshes::maybe_visible(view, Mat4::IDENTITY, min - more, max + more) {
+                    for at in places.iter().skip(1) {
+                        if let Some(unseen) = unseen.get_mut(*at as usize) {
+                            *unseen = true;
+                        }
+                    }
+                }
+            });
+        }
+        self.smooth.unseen = unseen;
     }
 
     /// Put an object that moves behind those above it that do.
@@ -254,8 +386,9 @@ impl Stage {
         order[from..].reverse();
     }
 
-    /// Find out how an object goes from the last tick but one to the last.
-    fn plan(&mut self, index: usize, parent: Option<usize>) {
+    /// Find out how an object goes from the last tick but one to the last;
+    /// `fresh`: right after that, and not after a script changed something.
+    fn plan(&mut self, index: usize, parent: Option<usize>, fresh: bool) {
         let smooth = &self.smooth;
         let (at_once, other_parent) = smooth.odd.get(&index).copied().unwrap_or_default();
         let (a, b) = (smooth.before[index], smooth.now[index]);
@@ -265,21 +398,33 @@ impl Stage {
         // Constraints put it elsewhere than its parent and its place say.
         let plain = self.constraints.is_none();
         let free = |at_once: bool| match ends(a, b, touched) {
-            Some((from, to)) if !at_once => Way::World(from, to),
-            _ => Way::There,
+            Some((from, to)) if !at_once => Go::World(from, to),
+            _ => Go::There,
         };
         let (way, aside) = match parent {
             None => (free(at_once || jumps(went, last[0])), 0.0),
+            Some(_) if fresh && plain && smooth.unseen.get(index) == Some(&true) => {
+                (Go::Carried, 0.0)
+            }
             Some(parent) => {
-                let carried = plain
-                    && !other_parent
-                    && !smooth.touched.contains_key(&index)
-                    && smooth.own[index] == self.local_of(index);
-                if carried {
-                    (Way::Carried(smooth.own[index]), 0.0)
+                let own = match fresh {
+                    true => smooth.next[index],
+                    false => self.local_of(index),
+                };
+                let kept = plain && !other_parent && !smooth.touched.contains_key(&index);
+                // What it was and is to its parent is known: no need to find
+                // that out of where it is in the world.
+                let known = fresh && kept && !at_once && smooth.own[index].is_finite();
+                if kept && smooth.own[index] == own {
+                    (Go::Carried, 0.0)
                 } else {
-                    let from = smooth.before[parent].inverse() * a;
-                    let to = smooth.now[parent].inverse() * b;
+                    let (from, to) = match known {
+                        true => (smooth.own[index], own),
+                        false => (
+                            smooth.before[parent].inverse() * a,
+                            smooth.now[parent].inverse() * b,
+                        ),
+                    };
                     let aside = smooth.now[parent]
                         .transform_vector3((to.w_axis - from.w_axis).truncate())
                         .length();
@@ -291,13 +436,25 @@ impl Stage {
                     let back = went < aside && (leapt || jumps(aside, last[1]));
                     let own = other_parent || back;
                     let way = if at_once {
-                        Way::There
+                        Go::There
                     } else if own {
                         free(jumps(went, last[0]))
+                    } else if known {
+                        let piece = |pieces: &[Piece], tick: u32, whole: Mat4| {
+                            let piece = pieces.get(index).filter(|piece| piece.0 == tick);
+                            piece.map_or_else(|| parts(whole), |piece| piece.1)
+                        };
+                        let tick = smooth.tick;
+                        let from = piece(&smooth.pieces, tick.wrapping_sub(1), from);
+                        let to = piece(&smooth.next_pieces, tick, to);
+                        match from.zip(to) {
+                            Some((from, to)) if !jumps(aside, last[1]) => Go::Beside(from, to),
+                            _ => Go::There,
+                        }
                     } else {
                         match ends(from, to, touched) {
-                            Some((from, to)) if !jumps(aside, last[1]) => Way::Beside(from, to),
-                            _ => Way::There,
+                            Some((from, to)) if !jumps(aside, last[1]) => Go::Beside(from, to),
+                            _ => Go::There,
                         }
                     };
                     (way, aside)
@@ -306,6 +463,19 @@ impl Stage {
         };
         let smooth = &mut self.smooth;
         smooth.stride[index] = [went, aside];
+        let number = smooth.ways.len() as u32;
+        let way = match way {
+            Go::There => Way::There,
+            Go::Carried => Way::Carried,
+            Go::World(from, to) => {
+                smooth.ways.push((from, to));
+                Way::World(number)
+            }
+            Go::Beside(from, to) => {
+                smooth.ways.push((from, to));
+                Way::Beside(number)
+            }
+        };
         match smooth.slot[index] {
             0 | u32::MAX => {
                 smooth.moving.push((index, parent, way));
@@ -330,11 +500,20 @@ impl Stage {
         }
         let share = smooth.share;
         let seen = Arc::make_mut(&mut smooth.seen);
+        let halfway = |(from, to): &(Parts, Parts)| mix(from, to, share);
+        smooth.mixed.clear();
+        match smooth.ways.len() > PIECE {
+            true => (smooth.ways.par_iter().with_min_len(PIECE / 2))
+                .map(halfway)
+                .collect_into_vec(&mut smooth.mixed),
+            false => smooth.mixed.extend(smooth.ways.iter().map(halfway)),
+        }
+        let mixed = |way: &u32| smooth.mixed[*way as usize];
         for (index, parent, way) in &smooth.moving {
             seen[*index] = match (way, parent) {
-                (Way::World(from, to), _) => mix(from, to, share),
-                (Way::Carried(own), Some(parent)) => seen[*parent] * *own,
-                (Way::Beside(from, to), Some(parent)) => seen[*parent] * mix(from, to, share),
+                (Way::World(way), _) => mixed(way),
+                (Way::Beside(way), Some(parent)) => seen[*parent] * mixed(way),
+                (Way::Carried, Some(parent)) => seen[*parent] * smooth.own[*index],
                 (Way::There, Some(parent)) => {
                     seen[*parent] * (smooth.now[*parent].inverse() * smooth.now[*index])
                 }
@@ -455,7 +634,7 @@ impl Stage {
             .any(|index| matches!(self.smooth.slot[*index], 0) || self.parent_later(*index));
         for &index in &order {
             let was = self.smooth.stride[index];
-            self.plan(index, self.followed(index));
+            self.plan(index, self.followed(index), false);
             self.smooth.stride[index] = was;
         }
         if late {
@@ -819,6 +998,54 @@ mod tests {
             steps(&mut game, 100);
             let tick = start.elapsed() / 100;
             eprintln!("4000 objects, {what}: {frame:?} a frame, {tick:?} a tick");
+        }
+    }
+
+    #[test]
+    fn a_sheared_matrix_has_no_parts() {
+        use super::parts;
+        use glam::Quat;
+        let turn = Quat::from_euler(glam::EulerRot::XYZ, 0.4, 1.2, -2.0);
+        for scale in [[1.0; 3], [2.0, 0.5, 30.0], [-1.0, 1.0, 1.0], [1e-3; 3]] {
+            let whole = Mat4::from_scale_rotation_translation(scale.into(), turn, Vec3::ONE * 9.0);
+            let (size, turn, place) = parts(whole).unwrap();
+            let again = Mat4::from_scale_rotation_translation(size, turn, place);
+            assert!(again.abs_diff_eq(whole, 1e-3), "{scale:?}");
+        }
+        let turned = Mat4::from_quat(Quat::from_rotation_z(0.5));
+        let sheared = Mat4::from_scale(Vec3::new(1.0, 3.0, 1.0)) * turned;
+        assert!(parts(sheared).is_none());
+        assert!(parts(Mat4::NAN).is_none());
+    }
+
+    /// Many objects are shared out among the cores: each is where it is when
+    /// it is one of a few.
+    #[test]
+    fn a_crowd_moves_as_one_does() {
+        let run = |count: u32| {
+            let places: Vec<_> = (1..=count)
+                .map(|id| {
+                    let parent = (id % 3 != 1).then(|| id - 1);
+                    (id, "One", parent, [0.0, 0.0, 1.0])
+                })
+                .collect();
+            let code = "fn update(ctx) { for id in 1..=ctx.globals.most ?? 9 {
+                if id % 3 != 0 { id.x += 0.01 * (id % 50); id.yaw += 2.0; } } }";
+            let code = code.replace("ctx.globals.most ?? 9", &count.to_string());
+            let scripts = [script(1, "One", &code)];
+            let mut game = game_with(&scene(&places), vec![], &scripts, |_| Ok(()));
+            game.set_smooth(true);
+            steps(&mut game, 3);
+            game.frame(0.3, DT).unwrap();
+            (1..=count)
+                .map(|id| game.node_world(id).unwrap())
+                .collect::<Vec<_>>()
+        };
+        let (few, many) = (run(30), run(3000));
+        assert_eq!(few[..], many[..30]);
+        // Those that go alike are alike wherever they are among the rest.
+        for at in 0..2700 {
+            assert_eq!(many[at], many[at + 300], "{at}");
         }
     }
 }

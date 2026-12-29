@@ -1327,3 +1327,37 @@ fn bones_that_carry_nothing_do_not_take_the_object_along() {
     assert!(run(vec![hips([0.0, 1.0, 2.0])], chosen("tail")) > 1.5);
     assert!(chosen(" ").validate().is_err());
 }
+
+/// Bones are on their way between two ticks where somebody looks, and where
+/// they are at the tick where nobody does.
+#[test]
+fn bones_out_of_sight_go_from_tick_to_tick() {
+    use glam::Mat4;
+    let project = Mat4::perspective_rh(1.0, 1.0, 0.1, 100.0);
+    let there = project * Mat4::look_at_rh(Vec3::new(0.0, 0.0, 9.0), Vec3::ZERO, Vec3::Y);
+    let away =
+        project * Mat4::look_at_rh(Vec3::new(0.0, 0.0, 9.0), Vec3::new(0.0, 0.0, 20.0), Vec3::Y);
+    let code = "fn update(ctx) { ctx.x += 0.06; }";
+    let mut game = animated(
+        vec![clip("Walk", 1.0, 1.0)],
+        AnimatorSettings::default(),
+        code,
+    );
+    game.set_smooth(true);
+    let tick = 1.0 / 60.0;
+    for (view, still) in [(None, false), (Some(there), false), (Some(away), true)] {
+        game.set_view(view);
+        steps(&mut game, 2);
+        let seen = [0.25, 0.75].map(|share| {
+            game.frame(share, 0.004).unwrap();
+            (at(&game, 1).x, at(&game, 2))
+        });
+        let (first, last) = (seen[0], seen[1]);
+        // The character itself is on its way in any case, with its bones.
+        assert!((last.0 - first.0 - 0.03).abs() < 1e-4, "{first:?} {last:?}");
+        assert!((last.1.x - last.0).abs() < 1e-5);
+        let went = last.1.z - first.1.z;
+        let wanted = if still { 0.0 } else { tick / 2.0 };
+        assert!((went - wanted).abs() < 1e-4, "{view:?}: {went}");
+    }
+}

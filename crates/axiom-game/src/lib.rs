@@ -318,6 +318,9 @@ impl Input {
 pub struct RenderObject<'a> {
     /// Authored node ID, or zero for a runtime-spawned entity.
     pub node: u32,
+    /// Its number among the objects of the scene, for tables of a host; an
+    /// object that comes later may have the number of one that is gone.
+    pub place: Option<usize>,
     pub entity: u32,
     pub asset: Option<&'a str>,
     pub matrix: Mat4,
@@ -3156,6 +3159,13 @@ impl Game {
         result
     }
 
+    /// What the host shows (its view and projection): characters outside of
+    /// it are not made to move smoothly between the ticks. None: anything may
+    /// be seen.
+    pub fn set_view(&mut self, view_projection: Option<Mat4>) {
+        self.stage.smooth.view = view_projection.filter(Mat4::is_finite);
+    }
+
     /// How far scripts have moved the whole world since the start
     /// (`ctx.shift_world`): hosts move what they keep of it along.
     pub fn world_shift(&self) -> Vec3 {
@@ -3271,96 +3281,42 @@ impl Game {
 
     /// Resolve render transforms from live physics rather than rewriting the scene file.
     pub fn render_objects(&self) -> impl Iterator<Item = RenderObject<'_>> {
+        let shown = self.shown_objects();
+        let authored = (0..shown.len()).filter_map(move |at| shown.get(at));
+        authored.chain(self.spawned_objects())
+    }
+
+    /// The objects of the scene by number, for hosts that look at them on
+    /// several cores; [`Self::spawned_objects`] has the others.
+    pub fn shown_objects(&self) -> ShownObjects<'_> {
+        let looks = &self.stage.looks;
+        ShownObjects {
+            game: self,
+            bodies: self
+                .stage
+                .world
+                .components()
+                .column::<Body3d>(BODY_COMPONENT)
+                .expect("initialized physics"),
+            worlds: self.stage.shown(),
+            awake: self.stage.awake(),
+            ticked: std::sync::OnceLock::new(),
+            hidden: self.timeline_hidden(),
+            fronts: looks.values().any(|look| look.front),
+            bare: !self.stage.runtime_meshes.is_empty()
+                || looks.values().any(|look| look.model.is_some()),
+        }
+    }
+
+    /// Entities native code made without an object of the scene.
+    pub fn spawned_objects(&self) -> impl Iterator<Item = RenderObject<'_>> {
         let bodies = self
             .stage
             .world
             .components()
             .column::<Body3d>(BODY_COMPONENT)
             .expect("initialized physics");
-        let worlds = self.stage.shown();
-        let awake = self.stage.awake();
-        // Few ask where the simulation has them.
-        let ticked = std::sync::OnceLock::new();
-        let hidden = self.timeline_hidden();
-        let fronts = self.stage.looks.values().any(|look| look.front);
-        let authored = (0..awake.len())
-            .map(move |at| (awake[at], &self.stage.objects[awake[at]]))
-            .filter_map(move |(index, object)| {
-                let matrix = *worlds.get(index)?;
-                let look = self.stage.looks.get(&object.node);
-                if !self.stage.world.contains(object.entity)
-                    || look.is_some_and(|look| look.hidden)
-                    || hidden.contains(&index)
-                    || object.extra_of.is_some()
-                {
-                    return None;
-                }
-                let mesh = self.stage.runtime_meshes.get(&object.node);
-                let model = look.and_then(|look| look.model.as_deref());
-                let body = bodies.get(object.entity);
-                if body.is_none()
-                    && object.asset.is_none()
-                    && mesh.is_none()
-                    && model.is_none()
-                    && !object.pickup
-                    && !object.render_proxy
-                {
-                    return None;
-                }
-                // A collider-only node renders as its collider box.
-                let matrix = match body {
-                    Some(body)
-                        if object.asset.is_none()
-                            && mesh.is_none()
-                            && model.is_none()
-                            && matches!(body.shape, ColliderShape::Box | ColliderShape::Sphere) =>
-                    {
-                        let boxed = Mat4::from_scale_rotation_translation(
-                            Vec3::from_array(body.half_extents) * 2.0,
-                            body.orientation(),
-                            Vec3::from_array(body.position),
-                        );
-                        let ticked: &stage::Matrices = ticked.get_or_init(|| self.stage.matrices());
-                        match ticked[index] == matrix {
-                            true => boxed,
-                            false => matrix * ticked[index].inverse() * boxed,
-                        }
-                    }
-                    _ => matrix,
-                };
-                let mut tint = if self.native_mode {
-                    [1.0; 4]
-                } else if object.entity == self.player {
-                    [0.08, 0.65, 0.9, 1.0]
-                } else if object.pickup {
-                    [1.0, 0.82, 0.18, 1.0]
-                } else if body.is_some_and(|body| body.inverse_mass == 0.0) {
-                    [0.15, 0.2, 0.28, 1.0]
-                } else {
-                    [1.0; 4]
-                };
-                if let Some(color) = look.and_then(|look| look.color) {
-                    for (value, factor) in tint.iter_mut().zip(color) {
-                        *value *= factor;
-                    }
-                }
-                Some(RenderObject {
-                    node: object.node,
-                    entity: object.entity,
-                    asset: object.asset.as_deref(),
-                    matrix,
-                    tint,
-                    mesh,
-                    model,
-                    material: look.and_then(|look| look.material.as_deref()),
-                    opacity: look.and_then(|look| look.opacity).unwrap_or(1.0),
-                    values: look.map_or([0.0; 4], |look| look.values),
-                    glow: look.and_then(|look| look.glow),
-                    front: fronts && self.stage.in_front(index),
-                })
-            });
-        let spawned = self
-            .stage
+        self.stage
             .world
             .components()
             .column::<RuntimeVisual>(RUNTIME_VISUAL)
@@ -3388,6 +3344,7 @@ impl Game {
                     }
                 }
                 Some(RenderObject {
+                    place: None,
                     node: 0,
                     entity,
                     asset: visual.asset.as_deref(),
@@ -3401,8 +3358,117 @@ impl Game {
                     glow: None,
                     front: false,
                 })
-            });
-        authored.chain(spawned)
+            })
+    }
+}
+
+/// See [`Game::shown_objects`].
+pub struct ShownObjects<'a> {
+    game: &'a Game,
+    bodies: &'a axiom_runtime::Column<Body3d>,
+    worlds: stage::Matrices,
+    awake: std::sync::Arc<Vec<usize>>,
+    /// Few ask where the simulation has them.
+    ticked: std::sync::OnceLock<stage::Matrices>,
+    hidden: BTreeSet<usize>,
+    fronts: bool,
+    /// Whether scripts gave objects without a mesh one.
+    bare: bool,
+}
+
+impl<'a> ShownObjects<'a> {
+    #[allow(clippy::len_without_is_empty)]
+    pub fn len(&self) -> usize {
+        self.awake.len()
+    }
+
+    /// None: it does not show.
+    pub fn get(&self, at: usize) -> Option<RenderObject<'a>> {
+        let index = *self.awake.get(at)?;
+        let stage = &self.game.stage;
+        let object = &stage.objects[index];
+        // Bones and other empty objects are most of a crowd.
+        if object.asset.is_none()
+            && !object.pickup
+            && !object.render_proxy
+            && !self.bare
+            && self.bodies.get(object.entity).is_none()
+        {
+            return None;
+        }
+        let matrix = *self.worlds.get(index)?;
+        let look = stage.looks.get(&object.node);
+        if !stage.world.contains(object.entity)
+            || look.is_some_and(|look| look.hidden)
+            || self.hidden.contains(&index)
+            || object.extra_of.is_some()
+        {
+            return None;
+        }
+        let mesh = stage.runtime_meshes.get(&object.node);
+        let model = look.and_then(|look| look.model.as_deref());
+        let body = self.bodies.get(object.entity);
+        if body.is_none()
+            && object.asset.is_none()
+            && mesh.is_none()
+            && model.is_none()
+            && !object.pickup
+            && !object.render_proxy
+        {
+            return None;
+        }
+        // A collider-only node renders as its collider box.
+        let matrix = match body {
+            Some(body)
+                if object.asset.is_none()
+                    && mesh.is_none()
+                    && model.is_none()
+                    && matches!(body.shape, ColliderShape::Box | ColliderShape::Sphere) =>
+            {
+                let boxed = Mat4::from_scale_rotation_translation(
+                    Vec3::from_array(body.half_extents) * 2.0,
+                    body.orientation(),
+                    Vec3::from_array(body.position),
+                );
+                let ticked: &stage::Matrices = self.ticked.get_or_init(|| stage.matrices());
+                match ticked[index] == matrix {
+                    true => boxed,
+                    false => matrix * ticked[index].inverse() * boxed,
+                }
+            }
+            _ => matrix,
+        };
+        let mut tint = if self.game.native_mode {
+            [1.0; 4]
+        } else if object.entity == self.game.player {
+            [0.08, 0.65, 0.9, 1.0]
+        } else if object.pickup {
+            [1.0, 0.82, 0.18, 1.0]
+        } else if body.is_some_and(|body| body.inverse_mass == 0.0) {
+            [0.15, 0.2, 0.28, 1.0]
+        } else {
+            [1.0; 4]
+        };
+        if let Some(color) = look.and_then(|look| look.color) {
+            for (value, factor) in tint.iter_mut().zip(color) {
+                *value *= factor;
+            }
+        }
+        Some(RenderObject {
+            node: object.node,
+            place: Some(index),
+            entity: object.entity,
+            asset: object.asset.as_deref(),
+            matrix,
+            tint,
+            mesh,
+            model,
+            material: look.and_then(|look| look.material.as_deref()),
+            opacity: look.and_then(|look| look.opacity).unwrap_or(1.0),
+            values: look.map_or([0.0; 4], |look| look.values),
+            glow: look.and_then(|look| look.glow),
+            front: self.fronts && stage.in_front(index),
+        })
     }
 }
 

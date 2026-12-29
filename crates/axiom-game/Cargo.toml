@@ -32,6 +32,8 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 serde.workspace = true
 serde_json.workspace = true
 glam = "0.29"
+# Crowds: the same work for thousands of objects, on all cores.
+rayon = "1"
 rhai = { version = "=1.23.4", default-features = false, features = ["std", "sync", "f32_float", "no_module", "no_time", "no_custom_syntax"] }
 axiom-assets = { workspace = true, optional = true }
 axiom-render = { workspace = true, features = ["gpu"], optional = true }

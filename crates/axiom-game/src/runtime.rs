@@ -431,6 +431,11 @@ impl GameRuntime {
         self.change(|game| game.set_audio_voices(voices));
     }
 
+    /// See [`Game::set_view`].
+    pub fn set_view(&mut self, view_projection: Option<glam::Mat4>) {
+        self.change(|game| game.set_view(view_projection));
+    }
+
     /// See [`Game::set_ready_materials`].
     pub fn set_ready_materials(&mut self, ready: Vec<String>) {
         self.change(|game| game.set_ready_materials(ready));

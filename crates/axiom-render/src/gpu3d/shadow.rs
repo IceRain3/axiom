@@ -1,7 +1,7 @@
 //! Depth-only passes of the sun's shadow maps, one for each slice of the
 //! view (see [`crate::shadows`]), with caster instances of their own.
 use super::building::{BufferLayout, Building, Module, Recipe};
-use super::{GpuMesh, Instance3d, MeshPool, DEPTH_FORMAT};
+use super::{sort_instances, GpuMesh, Instance3d, MeshPool, DEPTH_FORMAT};
 use crate::scene3d::{in_front, opacity, NO_SHADOWS, NO_SHADOW_CAST, UNLIT};
 use crate::shadows::{Cascade, SHADOW_CASCADES, SHADOW_RESOLUTION};
 use crate::visibility::Frustum;
@@ -26,6 +26,7 @@ pub(super) struct ShadowMap {
     slices: Vec<Slice>,
     /// Casters of all slices, one slice after the other.
     casters: Vec<Instance3d>,
+    kinds: Vec<u8>,
     instances: Option<(wgpu::Buffer, usize)>,
 }
 
@@ -175,6 +176,7 @@ impl ShadowMap {
             cutout,
             slices,
             casters: Vec::new(),
+            kinds: Vec::new(),
             instances: None,
         }
     }
@@ -190,27 +192,35 @@ impl ShadowMap {
         batches: &[(u32, &[Instance3d])],
     ) -> usize {
         self.casters.clear();
-        for (slice, cascade) in self.slices.iter_mut().zip(cascades) {
+        let volumes: Vec<Frustum> = (cascades.iter())
+            .map(|cascade| Frustum::new(cascade.view_projection))
+            .collect();
+        // A bit for each cascade an instance throws its shadow in.
+        sort_instances(&mut self.kinds, meshes, batches, |mesh, instance| {
+            if mesh.settings.blend == Blend::Alpha || !casts(instance) {
+                return 0;
+            }
+            let model = Mat4::from_cols_array_2d(&instance.model);
+            let inside = volumes.iter().enumerate();
+            let inside = inside.filter(|(_, volume)| volume.visible(model, mesh.bounds));
+            inside.fold(0, |all, (at, _)| all | 1 << at)
+        });
+        for (at, (slice, cascade)) in self.slices.iter_mut().zip(cascades).enumerate() {
             let matrix = cascade.view_projection;
             queue.write_buffer(
                 &slice.camera,
                 0,
                 bytemuck::bytes_of(&matrix.to_cols_array_2d()),
             );
-            let volume = Frustum::new(matrix);
             slice.draws.clear();
+            let mut begin = 0;
             for &(id, instances) in batches {
-                let mesh = meshes.get(id).expect("validated mesh handle");
-                if mesh.settings.blend == Blend::Alpha {
-                    continue;
-                }
-                let bounds = mesh.bounds;
+                let kinds = &self.kinds[begin..begin + instances.len()];
+                begin += instances.len();
                 let first = self.casters.len() as u32;
-                self.casters
-                    .extend(instances.iter().copied().filter(|instance| {
-                        casts(instance)
-                            && volume.visible(Mat4::from_cols_array_2d(&instance.model), bounds)
-                    }));
+                let inside = instances.iter().zip(kinds);
+                let inside = inside.filter(|(_, kind)| **kind & (1 << at) != 0);
+                self.casters.extend(inside.map(|(instance, _)| *instance));
                 let end = self.casters.len() as u32;
                 if end != first {
                     slice.draws.push((id, first, end));

@@ -1017,6 +1017,9 @@ impl Viewport {
                 name: &node.name,
             })
             .collect();
+        // Made once, and only when something has bones.
+        let tree = std::cell::OnceCell::new();
+        let tree = || tree.get_or_init(|| axiom_game::skinning::BoneTree::new(&nodes));
         for node in &project.scene.nodes {
             let Some(path) = node.asset.as_deref() else {
                 continue;
@@ -1031,14 +1034,14 @@ impl Viewport {
                 .filter(|slot| Arc::ptr_eq(&slot.asset, &asset));
             let kept = kept.and_then(|mut slot| {
                 slot.mesh
-                    .rebind(root, &nodes, &asset, &mut self.skin_files)
+                    .rebind_in(root, tree(), &asset, &mut self.skin_files)
                     .then_some(slot.mesh)
             });
             let mut mesh = match kept {
                 Some(mesh) => mesh,
-                None => match axiom_game::skinning::SkinnedMesh::bind(
+                None => match axiom_game::skinning::SkinnedMesh::bind_in(
                     root,
-                    &nodes,
+                    tree(),
                     node.id,
                     &asset,
                     &mut self.skin_files,

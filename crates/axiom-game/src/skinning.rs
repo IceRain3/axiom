@@ -271,6 +271,17 @@ impl SkinnedMesh {
         asset: &Asset,
         files: &mut SkinFiles,
     ) -> bool {
+        self.rebind_in(root, &BoneTree::new(nodes), asset, files)
+    }
+
+    /// [`Self::rebind`] for one of many objects of the same hierarchy.
+    pub fn rebind_in(
+        &mut self,
+        root: &Path,
+        tree: &BoneTree,
+        asset: &Asset,
+        files: &mut SkinFiles,
+    ) -> bool {
         let skin = asset.material.skin.as_ref();
         let skin = skin.map(|path| Self::file(root, path, files).ok());
         let same = match (&skin, &self.skin) {
@@ -289,7 +300,7 @@ impl SkinnedMesh {
             return false;
         }
         if let Some(skin) = &self.skin {
-            let Some(joints) = resolve_joints(nodes, self.node, &skin.joints) else {
+            let Ok(joints) = tree.joints(self.node, &skin.joints) else {
                 return false;
             };
             self.joints = joints;

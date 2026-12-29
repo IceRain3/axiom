@@ -37,6 +37,7 @@ use axiom_core::{Error, Result};
 use axiom_runtime::MAX_ENTITIES;
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
+use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -1050,6 +1051,55 @@ fn mirrored(instance: &Instance3d) -> bool {
     x.cross(y).dot(z) < 0.0
 }
 
+const OUT_OF_SIGHT: u8 = 0;
+const PLAIN: u8 = 1;
+const MIRRORED: u8 = 2;
+const BLENDED: u8 = 3;
+
+/// Find out something of every instance of the batches, in their order: on
+/// all cores when there are many.
+fn sort_instances(
+    kinds: &mut Vec<u8>,
+    meshes: &MeshPool<GpuMesh>,
+    batches: &[(u32, &[Instance3d])],
+    kind: impl Fn(&GpuMesh, &Instance3d) -> u8 + Sync,
+) {
+    const PIECE: usize = 1024;
+    let total: usize = batches.iter().map(|(_, instances)| instances.len()).sum();
+    kinds.clear();
+    kinds.resize(total, 0);
+    let work = |id: u32, instances: &[Instance3d], kinds: &mut [u8]| {
+        let mesh = meshes.get(id).expect("validated mesh handle");
+        for (to, instance) in kinds.iter_mut().zip(instances) {
+            *to = kind(mesh, instance);
+        }
+    };
+    if total <= PIECE {
+        let mut left = kinds.as_mut_slice();
+        for &(id, instances) in batches.iter().filter(|(_, own)| !own.is_empty()) {
+            let (own, others) = left.split_at_mut(instances.len());
+            left = others;
+            work(id, instances, own);
+        }
+        return;
+    }
+    let mut pieces = Vec::new();
+    let mut left = kinds.as_mut_slice();
+    for &(id, instances) in batches {
+        for instances in instances.chunks(PIECE) {
+            let (own, others) = left.split_at_mut(instances.len());
+            left = others;
+            pieces.push((id, instances, own));
+        }
+    }
+    // Many small batches are given out some at a time.
+    let least = (pieces.len() * PIECE / total / 2).max(1);
+    pieces
+        .par_iter_mut()
+        .with_min_len(least)
+        .for_each(|(id, instances, own)| work(*id, instances, own));
+}
+
 // A map avoids tombstones growing with repeated unloads. Handles
 // are monotonic within a renderer and zero remains the default mesh.
 struct MeshPool<T> {
@@ -1136,6 +1186,8 @@ pub struct Renderer3d {
     camera: wgpu::Buffer,
     camera_group: wgpu::BindGroup,
     visible: Vec<Instance3d>,
+    /// How each instance of the frame is drawn ([`sort_instances`]).
+    kinds: Vec<u8>,
     /// Instances that let something through: how far, mesh, instance.
     see_through: Vec<(f32, u32, Instance3d)>,
     time: f32,
@@ -1482,6 +1534,7 @@ impl Renderer3d {
             camera,
             camera_group,
             visible: Vec::new(),
+            kinds: Vec::new(),
             see_through: Vec::new(),
             time: 0.0,
             game_values: [0.0; 16],
@@ -2426,61 +2479,68 @@ impl Renderer3d {
         self.visible.clear();
         self.draws.clear();
         let mut visible_count = 0usize;
-        // Mirrored instances are drawn separately, culling the other face.
-        // With culling off and nothing mirrored, the batches are uploaded
-        // as they are.
         self.see_through.clear();
         let eye = Vec3::from_array(camera.eye);
+        // Mirrored instances are drawn separately, culling the other face.
+        let culling = self.culling;
+        sort_instances(&mut self.kinds, &self.meshes, batches, |mesh, instance| {
+            if culling && !seen(instance, mesh.bounds) {
+                OUT_OF_SIGHT
+            } else if is_blended(instance, &mesh.settings) {
+                BLENDED
+            } else if mirrored(instance) {
+                MIRRORED
+            } else {
+                PLAIN
+            }
+        });
+        // With all of them seen and alike, the batches are uploaded as they
+        // are.
+        let pack = self.kinds.iter().any(|kind| *kind != PLAIN);
+        let mut begin = 0;
         for &(id, instances) in batches {
+            let kinds = &self.kinds[begin..begin + instances.len()];
+            begin += instances.len();
+            if !pack {
+                let first = visible_count as u32;
+                visible_count += instances.len();
+                if !instances.is_empty() {
+                    self.draws.push((id, first, visible_count as u32, false));
+                }
+                continue;
+            }
+            for (kind, mirror) in [(PLAIN, false), (MIRRORED, true)] {
+                let first = self.visible.len() as u32;
+                let alike = instances.iter().zip(kinds).filter(|(_, own)| **own == kind);
+                self.visible.extend(alike.map(|(instance, _)| *instance));
+                visible_count = self.visible.len();
+                if visible_count as u32 != first {
+                    self.draws.push((id, first, visible_count as u32, mirror));
+                }
+            }
+            if !kinds.contains(&BLENDED) {
+                continue;
+            }
             let mesh = self.meshes.get(id).expect("validated mesh handle");
             let middle = mesh.bounds.center;
-            for instance in instances {
-                if !is_blended(instance, &mesh.settings) {
-                    continue;
-                }
+            for (instance, _) in instances
+                .iter()
+                .zip(kinds)
+                .filter(|(_, own)| **own == BLENDED)
+            {
                 let model = Mat4::from_cols_array_2d(&instance.model);
-                if !self.culling || seen(instance, mesh.bounds) {
-                    // By the way there, not along the view: a layer over
-                    // another stays before it wherever the camera turns.
-                    let mut far = model.transform_point3(middle).distance_squared(eye);
-                    if self.front_view.is_some() && in_front(instance.color[3]).1 {
-                        // After everything of the world.
-                        far = far.min(1e12) - 1e13;
-                    }
-                    self.see_through.push((far, id, *instance));
+                // By the way there, not along the view: a layer over
+                // another stays before it wherever the camera turns.
+                let mut far = model.transform_point3(middle).distance_squared(eye);
+                if self.front_view.is_some() && in_front(instance.color[3]).1 {
+                    // After everything of the world.
+                    far = far.min(1e12) - 1e13;
                 }
+                self.see_through.push((far, id, *instance));
             }
         }
         // Far ones first; those as far as each other in the order given.
         self.see_through.sort_by(|a, b| b.0.total_cmp(&a.0));
-        let pack = self.culling
-            || !self.see_through.is_empty()
-            || batches
-                .iter()
-                .any(|(_, instances)| instances.iter().any(mirrored));
-        for &(id, instances) in batches {
-            let mesh = self.meshes.get(id).expect("validated mesh handle");
-            let (bounds, settings) = (mesh.bounds, mesh.settings);
-            for mirror in [false, true] {
-                let first = visible_count as u32;
-                if pack {
-                    let culling = self.culling;
-                    self.visible
-                        .extend(instances.iter().copied().filter(|instance| {
-                            mirrored(instance) == mirror
-                                && !is_blended(instance, &settings)
-                                && (!culling || seen(instance, bounds))
-                        }));
-                    visible_count = self.visible.len();
-                } else if !mirror {
-                    visible_count += instances.len();
-                }
-                let end = visible_count as u32;
-                if end != first {
-                    self.draws.push((id, first, end, mirror));
-                }
-            }
-        }
         let opaque_draws = self.draws.len();
         for &(_, id, instance) in &self.see_through {
             let (at, mirror) = (visible_count as u32, mirrored(&instance));

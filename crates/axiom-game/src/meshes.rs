@@ -285,16 +285,14 @@ impl MeshComponents {
 /// clip plane.
 pub fn maybe_visible(view_projection: Mat4, world: Mat4, min: Vec3, max: Vec3) -> bool {
     let matrix = view_projection * world;
-    let corners: Vec<Vec4> = (0..8)
-        .map(|index| {
-            let corner = Vec3::new(
-                if index & 1 == 0 { min.x } else { max.x },
-                if index & 2 == 0 { min.y } else { max.y },
-                if index & 4 == 0 { min.z } else { max.z },
-            );
-            matrix * corner.extend(1.0)
-        })
-        .collect();
+    let corners: [Vec4; 8] = std::array::from_fn(|index| {
+        let corner = Vec3::new(
+            if index & 1 == 0 { min.x } else { max.x },
+            if index & 2 == 0 { min.y } else { max.y },
+            if index & 4 == 0 { min.z } else { max.z },
+        );
+        matrix * corner.extend(1.0)
+    });
     if corners.iter().any(|corner| !corner.is_finite()) {
         return true;
     }

@@ -15,6 +15,7 @@ use axiom_animation::root_motion::{RootMotion, Way};
 use axiom_core::{Error, Result};
 use axiom_scene::Document;
 use glam::{Mat4, Quat, Vec3};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -704,6 +705,10 @@ struct Animator {
     rig: Rig,
     /// Node id of each rig node.
     nodes: Vec<u32>,
+    /// Where they were among the objects of the scene the last time.
+    places: Vec<u32>,
+    /// [`Self::local`] of each, while they are given to the scene.
+    locals: Vec<Option<Mat4>>,
     clips: Vec<Arc<BoundClip>>,
     avatar: Option<Arc<Avatar>>,
     settings: AnimatorSettings,
@@ -748,6 +753,13 @@ struct Animator {
 }
 
 impl Animator {
+    fn find_places(&mut self, find: impl Fn(u32, usize) -> Option<usize>) {
+        self.places.resize(self.nodes.len(), u32::MAX);
+        for (place, node) in self.places.iter_mut().zip(&self.nodes) {
+            *place = find(*node, *place as usize).map_or(u32::MAX, |at| at as u32);
+        }
+    }
+
     fn carriers(&self) -> Vec<usize> {
         axiom_animation::root_motion::carriers(
             &self.rig,
@@ -1531,6 +1543,8 @@ impl SceneAnimators {
             let reached = base.pose.clone();
             let mut animator = Animator {
                 root,
+                places: Vec::new(),
+                locals: Vec::new(),
                 nodes,
                 clips: bound,
                 avatar,
@@ -1688,10 +1702,15 @@ impl SceneAnimators {
 
     /// Advance the Animators `filter` accepts by `seconds`.
     pub fn advance_where(&mut self, seconds: f32, filter: impl Fn(u32) -> bool) {
-        for animator in &mut self.animators {
-            if filter(animator.root) {
-                animator.advance(seconds);
-            }
+        let playing = self.animators.iter_mut();
+        let mut playing: Vec<_> = playing.filter(|own| filter(own.root)).collect();
+        // Poses do not depend on each other. For a few the other cores are
+        // not worth waking.
+        if playing.len() < 16 {
+            playing.iter_mut().for_each(|own| own.advance(seconds));
+        } else {
+            let all = playing.par_iter_mut().with_min_len(4);
+            all.for_each(|own| own.advance(seconds));
         }
     }
 
@@ -2177,21 +2196,51 @@ impl SceneAnimators {
         std::mem::take(&mut self.lost)
     }
 
-    /// Give the objects of the poses that changed since the last time their
-    /// matrices, None where no clip drives them.
-    pub(crate) fn take_changed(&mut self, mut give: impl FnMut(u32, Option<Mat4>)) {
+    /// Where the objects of each Animator are among those of the scene, its
+    /// own first; `find` is asked with where one was the last time.
+    pub(crate) fn places(
+        &mut self,
+        find: impl Fn(u32, usize) -> Option<usize>,
+        mut give: impl FnMut(&[u32]),
+    ) {
+        for animator in &mut self.animators {
+            animator.find_places(&find);
+            give(&animator.places);
+        }
+    }
+
+    /// Give the places of the objects whose poses changed since the last time
+    /// their matrices, None where no clip drives them.
+    pub(crate) fn take_changed(
+        &mut self,
+        find: impl Fn(u32, usize) -> Option<usize>,
+        mut give: impl FnMut(usize, Option<Mat4>),
+    ) {
+        let ready = |animator: &mut &mut Animator| {
+            let mut locals = std::mem::take(&mut animator.locals);
+            locals.clear();
+            locals.extend((0..animator.nodes.len()).map(|rig| animator.local(rig)));
+            animator.locals = locals;
+        };
+        let changed = self.animators.iter_mut();
+        let mut changed: Vec<_> = changed.filter(|animator| animator.changed).collect();
+        match changed.len() < 16 {
+            true => changed.iter_mut().for_each(ready),
+            false => changed.par_iter_mut().with_min_len(8).for_each(ready),
+        }
         for at in 0..self.animators.len() {
             if !std::mem::take(&mut self.animators[at].changed) {
                 continue;
             }
             let shared = self.animators[at].under || self.beside(at).is_some();
+            self.animators[at].find_places(&find);
             let animator = &self.animators[at];
             for (rig, &node) in animator.nodes.iter().enumerate().skip(1) {
                 let local = match shared {
                     true => self.local(node),
-                    false => animator.local(rig),
+                    false => animator.locals[rig],
                 };
-                give(node, local);
+                give(animator.places[rig] as usize, local);
             }
         }
     }
@@ -2416,7 +2465,8 @@ mod tests {
         let mut animators = SceneAnimators::new(&document(), &components, &clips()).unwrap();
         let given = |animators: &mut SceneAnimators| {
             let mut given = Vec::new();
-            animators.take_changed(|node, local| given.push((node, local.is_some())));
+            let find = |node: u32, _: usize| Some(node as usize);
+            animators.take_changed(find, |node, local| given.push((node, local.is_some())));
             given
         };
         assert_eq!(given(&mut animators), [(2, true), (3, true), (4, true)]);
@@ -2469,8 +2519,9 @@ mod tests {
         assert!(turn(&both, 4) < -0.1, "the arm is the Animation's");
         assert_eq!(both.locals().count(), 3);
         let mut given = BTreeMap::new();
-        both.take_changed(|node, local| {
-            given.insert(node, local);
+        let find = |node: u32, _: usize| Some(node as usize);
+        both.take_changed(find, |node, local| {
+            given.insert(node as u32, local);
         });
         assert_eq!(given[&4], both.local(4));
         // Scripts reach the clips of both.
