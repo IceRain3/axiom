@@ -331,6 +331,51 @@ fn nearer(a: &Hit, b: &Hit) -> bool {
         .is_lt()
 }
 
+/// Where a ray (radius 0) or moving sphere from outside meets one body: how
+/// far, and the normal there.
+pub(crate) fn cast_at(
+    shapes: &Shapes,
+    body: &Body3d,
+    origin: DVec3,
+    dir: DVec3,
+    distance: f32,
+    radius: f64,
+) -> Option<(f64, DVec3)> {
+    let relative = origin - center(body);
+    match body.shape {
+        ColliderShape::Capsule => {
+            let (p, q, r) = shapes::round(body);
+            ray_capsule(
+                origin - p.as_dvec3(),
+                dir,
+                (q - p).as_dvec3(),
+                radius + f64::from(r),
+            )
+        }
+        ColliderShape::Mesh | ColliderShape::Terrain | ColliderShape::Convex => {
+            mesh_cast(shapes, body, origin, dir, distance, radius)
+        }
+        ColliderShape::None => None,
+        ColliderShape::Sphere => ray_sphere(relative, dir, radius + extents(body).x),
+        ColliderShape::Box if radius == 0.0 => {
+            let rotation = body.orientation().as_dquat();
+            ray_box(
+                rotation.conjugate() * relative,
+                rotation.conjugate() * dir,
+                extents(body),
+            )
+            .map(|(distance, normal)| (distance, rotation * normal))
+        }
+        ColliderShape::Box => ccd::sweep_sphere_box(
+            origin.as_vec3(),
+            (dir * f64::from(distance)).as_vec3(),
+            radius as f32,
+            body,
+        )
+        .map(|(fraction, normal)| (f64::from(fraction) * f64::from(distance), normal.as_dvec3())),
+    }
+}
+
 /// Visit the colliders a ray (radius 0) or moving sphere hits; `visit`
 /// tells how far hits still matter.
 fn cast_each(
@@ -357,44 +402,10 @@ fn cast_each(
         {
             return far;
         }
-        let relative = origin - center(body);
         let contact = if initial_overlap {
             Some((0.0, DVec3::ZERO))
         } else {
-            match body.shape {
-                ColliderShape::Capsule => {
-                    let (p, q, r) = shapes::round(body);
-                    ray_capsule(
-                        origin - p.as_dvec3(),
-                        dir,
-                        (q - p).as_dvec3(),
-                        radius + f64::from(r),
-                    )
-                }
-                ColliderShape::Mesh | ColliderShape::Terrain | ColliderShape::Convex => {
-                    mesh_cast(&shapes, body, origin, dir, distance, radius)
-                }
-                ColliderShape::None => None,
-                ColliderShape::Sphere => ray_sphere(relative, dir, radius + extents(body).x),
-                ColliderShape::Box if radius == 0.0 => {
-                    let rotation = body.orientation().as_dquat();
-                    ray_box(
-                        rotation.conjugate() * relative,
-                        rotation.conjugate() * dir,
-                        extents(body),
-                    )
-                    .map(|(distance, normal)| (distance, rotation * normal))
-                }
-                ColliderShape::Box => ccd::sweep_sphere_box(
-                    origin.as_vec3(),
-                    (dir * f64::from(distance)).as_vec3(),
-                    radius as f32,
-                    body,
-                )
-                .map(|(fraction, normal)| {
-                    (f64::from(fraction) * f64::from(distance), normal.as_dvec3())
-                }),
-            }
+            cast_at(&shapes, body, origin, dir, distance, radius)
         };
         let Some((t, normal)) = contact else {
             return far;

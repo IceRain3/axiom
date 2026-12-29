@@ -111,7 +111,9 @@ impl Mover<'_> {
 
     fn slide(&mut self, start: Vec3, displacement: Vec3, record: bool) -> Vec3 {
         let radius = self.capsule.half_extents[0];
-        let steps = ((displacement.length() / (radius * 0.5)).ceil() as usize).clamp(1, 64);
+        // In long strides it would sink past the edge of a step.
+        let stride = radius * if self.stepping { 0.15 } else { 0.5 };
+        let steps = ((displacement.length() / stride).ceil() as usize).clamp(1, 64);
         let step = displacement / steps as f32;
         let mut position = start;
         for _ in 0..steps {
@@ -161,14 +163,63 @@ impl Mover<'_> {
     }
 
     fn touches_ground(&self, position: Vec3) -> bool {
-        let probe = self.at(position - Vec3::Y * (self.settings.skin_width * 2.0 + 0.01));
+        let reach = self.settings.skin_width * 2.0;
+        let probe = self.at(position - Vec3::Y * (reach + 0.01));
         self.others.iter().any(|(_, other)| {
-            shapes::contact(other, &probe, self.shapes, self.settings.skin_width * 2.0).is_some_and(
-                |contact| {
-                    contact.normal.y >= self.walkable || (self.stepping && contact.normal.y > 0.2)
-                },
-            )
+            shapes::contact(other, &probe, self.shapes, reach)
+                .is_some_and(|contact| contact.normal.y >= self.walkable)
         })
+    }
+
+    /// Whether the capsule, taken over what was in its way, came to stand on
+    /// a step: on ground it could walk on, or on the edge of such ground, no
+    /// higher over its feet at `start` than a step may be.
+    fn stands_on_step(&self, start: Vec3, position: Vec3) -> bool {
+        const NEAR: f32 = 0.03;
+        // The skin is under its feet, wherever it stands.
+        let feet = start.y - self.capsule.half_extents[1] - self.settings.skin_width;
+        let highest = feet + self.settings.step_offset + 0.015;
+        // What carries it is what it meets first on its way down, by a hair:
+        // it is pushed up a little too far, and the floor may be near below.
+        let reach = self.settings.skin_width + 0.002;
+        for down in 0..16 {
+            let capsule = self.at(position - Vec3::Y * (down as f32 * 0.005));
+            let mut carried = false;
+            for (_, other) in &self.others {
+                let contact = shapes::contact(other, &capsule, self.shapes, reach);
+                let Some(contact) = contact.filter(|contact| contact.normal.y > 0.2) else {
+                    continue;
+                };
+                carried = true;
+                let (normal, touched) = (contact.normal, contact.point);
+                if touched.y > highest {
+                    continue;
+                }
+                if normal.y >= self.walkable {
+                    return true;
+                }
+                // The round end hangs on an edge, or lies on a steep slope:
+                // what is just behind that place tells.
+                let away = Vec3::new(-normal.x, 0.0, -normal.z).normalize_or_zero();
+                let above = touched + away * NEAR + Vec3::Y * NEAR * 4.0;
+                let below = glam::DVec3::NEG_Y;
+                let behind = crate::queries::cast_at(
+                    self.shapes,
+                    other,
+                    above.as_dvec3(),
+                    below,
+                    NEAR * 8.0,
+                    0.0,
+                );
+                if behind.is_some_and(|(_, normal)| normal.y as f32 >= self.walkable) {
+                    return true;
+                }
+            }
+            if carried {
+                return false;
+            }
+        }
+        false
     }
 }
 
@@ -293,7 +344,7 @@ pub fn move_capsule_past(
             false,
         );
         let progress = Vec3::new(down.x - start.x, 0.0, down.z - start.z);
-        let landed = mover.touches_ground(down);
+        let landed = mover.stands_on_step(start, down);
         mover.stepping = false;
         if progress.dot(flat) > made.dot(flat) + 1e-3 && landed && down.y >= end.y - 1e-3 {
             end = down;
@@ -484,6 +535,116 @@ mod tests {
                 .grounded
         });
         assert!(falls, "a metre is more than the snap");
+    }
+
+    /// Up a ramp of a box for 200 ticks at 4 m/s: how high it came.
+    fn climb(degrees: f32, step_offset: f32, falls: bool) -> f32 {
+        let mut world = World::default();
+        crate::initialize(&mut world).unwrap();
+        put(
+            &mut world,
+            Body3d::fixed([0.0, -0.5, 0.0], [50.0, 0.5, 50.0]),
+        );
+        let turn = glam::Quat::from_rotation_z(degrees.to_radians());
+        // The lower edge of its top is in the ground at x = 1.
+        let middle = Vec3::X - turn * Vec3::new(-10.0, 0.5, 0.0);
+        let mut ramp = Body3d::fixed(middle.to_array(), [10.0, 0.5, 5.0]);
+        ramp.angular = Some(crate::AngularMotion {
+            orientation: turn.to_array(),
+            velocity: [0.0; 3],
+        });
+        put(&mut world, ramp);
+        let own = capsule(&mut world, [0.0, 0.98, 0.0], 0.35, 0.9);
+        let settings = MoveSettings {
+            step_offset,
+            snap: 0.3,
+            skin_width: 0.08,
+            ..settings()
+        };
+        // As `simple_move` falls, and `move` along the ground.
+        let step = Vec3::new(4.0, if falls { -1.16 } else { 0.0 }, 0.0) / 60.0;
+        let mut high = 0.0f32;
+        for _ in 0..200 {
+            let bodies = world.components().column::<Body3d>(BODY_COMPONENT).unwrap();
+            high = high.max(bodies.get(own).unwrap().position[1] - 0.98);
+            go(&mut world, own, step, settings);
+        }
+        high
+    }
+
+    #[test]
+    fn slopes_over_the_limit_are_not_climbed_by_steps() {
+        for falls in [false, true] {
+            for step in [0.0, 0.3] {
+                assert!(climb(30.0, step, falls) > 3.0, "30 degrees, {step}");
+                assert!(climb(40.0, step, falls) > 3.5, "40 degrees, {step}");
+                for degrees in [47.0, 55.0, 60.0, 70.0, 80.0] {
+                    let high = climb(degrees, step, falls);
+                    assert!(
+                        high < 0.1,
+                        "{degrees} degrees, step {step}, {falls}: {high}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Stairs and kerbs up to the limit are climbed, higher ones are not,
+    /// whatever the size of the capsule.
+    #[test]
+    fn steps_are_as_high_as_they_may_be() {
+        for (radius, half, skin_width) in [
+            (0.35, 0.9, 0.02),
+            (0.35, 0.9, 0.08),
+            (0.5, 1.0, 0.08),
+            (0.2, 0.6, 0.02),
+            (0.3, 0.9, 0.0001),
+        ] {
+            for falls in [0.0, -0.02] {
+                for (high, climbs) in [
+                    (0.1, true),
+                    (0.2, true),
+                    (0.29, true),
+                    (0.3, true),
+                    (0.33, false),
+                    (0.38, false),
+                    (0.45, false),
+                    (0.6, false),
+                ] {
+                    let mut world = World::default();
+                    crate::initialize(&mut world).unwrap();
+                    put(
+                        &mut world,
+                        Body3d::fixed([0.0, -0.5, 0.0], [50.0, 0.5, 50.0]),
+                    );
+                    // Three steps of a stair, each as deep as a foot.
+                    for at in 0..3 {
+                        let top = high * (at + 1) as f32;
+                        let from = 1.0 + at as f32 * 0.35;
+                        let half = [10.0, top * 0.5, 5.0];
+                        put(
+                            &mut world,
+                            Body3d::fixed([from + 10.0, top * 0.5, 0.0], half),
+                        );
+                    }
+                    let own = capsule(&mut world, [0.0, half + skin_width, 0.0], radius, half);
+                    let step = Vec3::new(4.0 / 60.0, falls, 0.0);
+                    let snapping = MoveSettings {
+                        snap: 0.3,
+                        skin_width,
+                        ..settings()
+                    };
+                    (0..120).for_each(|_| drop(go(&mut world, own, step, snapping)));
+                    let bodies = world.components().column::<Body3d>(BODY_COMPONENT).unwrap();
+                    let feet = bodies.get(own).unwrap().position[1] - half - skin_width;
+                    let want = if climbs { high * 3.0 } else { 0.0 };
+                    assert!(
+                        (feet - want).abs() < 0.05,
+                        "{high} by {radius}, skin {skin_width}, {falls}: {feet}"
+                    );
+                }
+            }
+        }
     }
 
     /// Along a row of boxes, the edge of the first one in the way.
