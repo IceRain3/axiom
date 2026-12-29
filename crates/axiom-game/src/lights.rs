@@ -112,8 +112,8 @@ fn sphere_in_view(view_projection: Mat4, centre: Vec3, radius: f32) -> bool {
         })
 }
 
-/// The renderer's lights: the first sun and the local lights that shine
-/// brightest at `eye`; the shadows of the sun.
+/// The renderer's lights: the suns, the brightest first, and the local lights
+/// that shine brightest at `eye`; the shadows of the first sun.
 #[cfg(feature = "render")]
 pub fn light_rig(
     lights: &[LiveLight],
@@ -131,11 +131,20 @@ pub fn view_light_rig(
     view_projection: Option<Mat4>,
 ) -> (axiom_render::lighting::LightRig, ShadowSettings) {
     use axiom_render::lighting::{
-        LightRig, Lighting, LocalLight, SpotCone, MAX_LOCAL_LIGHTS, UNIFORM_LIGHTS,
+        choose_suns, LightRig, Lighting, LocalLight, SpotCone, MAX_LOCAL_LIGHTS, UNIFORM_LIGHTS,
     };
-    let sun = lights
+    let suns: Vec<&LiveLight> = lights
         .iter()
-        .find(|light| light.kind == SceneLightKind::Directional);
+        .filter(|light| light.kind == SceneLightKind::Directional && light.intensity > 0.0)
+        .collect();
+    let shining = |sun: &LiveLight| Lighting {
+        direction: sun.back.to_array(),
+        color: sun.color,
+        intensity: sun.intensity.min(32.0),
+    };
+    let all = suns.iter().map(|sun| (shining(sun), sun.shadows));
+    let (first, others) = choose_suns(all);
+    let sun = first.map(|at| suns[at]);
     let mut local: Vec<&LiveLight> = lights
         .iter()
         .filter(|light| light.kind != SceneLightKind::Directional && light.intensity > 0.0)
@@ -161,11 +170,7 @@ pub fn view_light_rig(
                 intensity: 0.0,
                 ..Lighting::default()
             },
-            |sun| Lighting {
-                direction: sun.back.to_array(),
-                color: sun.color,
-                intensity: sun.intensity.min(32.0),
-            },
+            shining,
         ),
         local: local
             .into_iter()
@@ -186,6 +191,7 @@ pub fn view_light_rig(
             // One that is lost far outside of the world lights nothing.
             .filter(|light| light.validate().is_ok())
             .collect(),
+        more: others.into_iter().map(|at| shining(suns[at])).collect(),
     };
     let shadows = sun.map_or(ShadowSettings::default(), |sun| ShadowSettings {
         enabled: sun.shadows,
@@ -253,5 +259,42 @@ mod tests {
         lights.push(lamp([0.0, 0.0, 2.0], 8.0, 1.0));
         let chosen = places(view_light_rig(&lights, Vec3::ZERO, view).0);
         assert_eq!(chosen[0], [0.0, 0.0, 2.0]);
+    }
+
+    #[test]
+    fn all_suns_shine_and_the_brightest_has_shadows() {
+        let sun = |intensity: f32, shadows: bool| LiveLight {
+            kind: SceneLightKind::Directional,
+            shadows,
+            shadow_distance: intensity * 10.0,
+            ..lamp([0.0; 3], 1.0, intensity)
+        };
+        let of = |suns: &[LiveLight]| {
+            let (rig, shadows) = light_rig(suns, Vec3::ZERO);
+            rig.validate().unwrap();
+            let more: Vec<f32> = rig.more.iter().map(|sun| sun.intensity).collect();
+            (rig.directional.intensity, more, shadows.enabled)
+        };
+        assert_eq!(
+            of(&[sun(1.0, true), sun(3.0, true)]),
+            (3.0, vec![1.0], true)
+        );
+        // A brighter one without shadows does not take them away.
+        assert_eq!(
+            of(&[sun(1.0, true), sun(3.0, false)]),
+            (1.0, vec![3.0], true)
+        );
+        assert_eq!(
+            of(&[sun(1.0, false), sun(3.0, false)]),
+            (3.0, vec![1.0], false)
+        );
+        assert_eq!(of(&[sun(0.0, true), sun(2.0, false)]), (2.0, vec![], false));
+        assert_eq!(of(&[]), (0.0, vec![], false));
+        let many: Vec<_> = (1..=6).map(|at| sun(at as f32, false)).collect();
+        assert_eq!(
+            of(&many),
+            (6.0, vec![5.0, 4.0, 3.0], false),
+            "the brightest four"
+        );
     }
 }

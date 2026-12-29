@@ -208,6 +208,7 @@ impl Project {
         if let Some(fit) = playable.project.for_game() {
             playable.project = fit;
         }
+        playable.warnings.extend(self.dark_suns());
         Ok(playable)
     }
 

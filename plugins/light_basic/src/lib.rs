@@ -131,7 +131,7 @@ fn section(object: &Value) -> Ui {
     }
     if object.pointer("/light/ignored").and_then(Value::as_bool) == Some(true) {
         rows.push(Ui::hint(if sun {
-            "Не используется: в сцене уже есть другой направленный свет (работает первый)."
+            "Не светит: направленных источников больше 4, светят самые яркие."
         } else {
             "Не используется: в сцене больше 8 точечных и прожекторов."
         }));
@@ -344,9 +344,7 @@ mod tests {
         assert_eq!(section(&json!({"id": 7, "light": null})), Ui::column([]));
         let mut ignored = object("directional");
         ignored["light"]["ignored"] = json!(true);
-        assert!(section(&ignored)
-            .to_string_lossy()
-            .contains("Не используется"));
+        assert!(section(&ignored).to_string_lossy().contains("Не светит"));
     }
 
     #[test]

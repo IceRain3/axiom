@@ -26,6 +26,9 @@ struct Camera {
     // The fog: its colour and kind, then density, start and end.
     fog: vec4<f32>,
     fog_shape: vec4<f32>,
+    // Suns after the first (local_count.y): the way there with the
+    // intensity, then the colour.
+    suns: array<vec4<f32>, 6>,
 }
 @group(0) @binding(0) var<uniform> camera: Camera;
 @group(0) @binding(1) var shadow_depth: texture_depth_2d_array;
@@ -384,6 +387,15 @@ fn shaded(in: VertexOut, hdr: bool) -> vec4<f32> {
                + vec3<f32>(specular * visibility);
         if in.glow.a > 0.5 {
             linear += in.glow.rgb;
+        }
+    }
+    for (var i = 0u; i < min(camera.local_count.y, 3u); i += 1u) {
+        let l = camera.suns[i * 2u].xyz;
+        let radiance = camera.suns[i * 2u + 1u].rgb * camera.suns[i * 2u].w;
+        if pbr {
+            linear += pbr_direct_surface(albedo, n, l, view, radiance, metallic, roughness);
+        } else {
+            linear += legacy_direct(albedo, n, l, view, radiance / 3.0);
         }
     }
     let near = lamps_near(in.world);

@@ -1981,6 +1981,7 @@ impl Viewport {
             let lit = (lit.0, self.app_choices.shadows(lit.1));
             if self.live_lighting.as_ref() != Some(&lit) {
                 self.renderer.set_lighting(lit.0.directional)?;
+                self.renderer.set_suns(&lit.0.more)?;
                 self.renderer.set_local_lights(&lit.0.local)?;
                 self.renderer.set_shadows(lit.1)?;
                 self.live_lighting = Some(lit);
@@ -2155,6 +2156,7 @@ impl Viewport {
         let visual = &project.visual;
         let lights = &settings.1;
         self.renderer.set_lighting(lights.rig.directional)?;
+        self.renderer.set_suns(&lights.rig.more)?;
         self.renderer.set_local_lights(if lights.local_enabled {
             &lights.rig.local
         } else {

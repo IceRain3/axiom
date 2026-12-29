@@ -10,6 +10,8 @@ use std::path::Path;
 pub const MAX_LOCAL_LIGHTS: usize = 4096;
 /// The first ones, which custom shaders also find in the camera uniform.
 pub const UNIFORM_LIGHTS: usize = 8;
+/// Directional lights that shine at once: each costs every pixel its work.
+pub const MAX_SUNS: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -110,6 +112,35 @@ pub fn validate_local_lights(lights: &[LocalLight]) -> Result<()> {
     Ok(())
 }
 
+/// Which of several suns is the first, the one with shadows: the brightest
+/// of those that have some, else the brightest; and which others shine.
+pub fn choose_suns(suns: impl Iterator<Item = (Lighting, bool)>) -> (Option<usize>, Vec<usize>) {
+    let bright = |sun: &Lighting| sun.intensity * sun.color.into_iter().fold(0.0, f32::max);
+    let suns = suns.enumerate();
+    let mut all: Vec<(usize, bool, f32)> = suns
+        .map(|(at, (sun, shadows))| (at, shadows, bright(&sun)))
+        .collect();
+    // Those that are alike stay in their order.
+    all.sort_by(|a, b| b.2.total_cmp(&a.2));
+    let first = all.iter().position(|sun| sun.1 && sun.2 > 0.0).unwrap_or(0);
+    if all.is_empty() {
+        return (None, Vec::new());
+    }
+    let first = all.remove(first).0;
+    let others = all.into_iter().map(|sun| sun.0);
+    (Some(first), others.take(MAX_SUNS - 1).collect())
+}
+
+pub fn validate_suns(suns: &[Lighting]) -> Result<()> {
+    if suns.len() >= MAX_SUNS {
+        return Err(Error(format!(
+            "at most {MAX_SUNS} directional lights shine at once, these are {}: switch some off",
+            suns.len() + 1
+        )));
+    }
+    suns.iter().try_for_each(Lighting::validate)
+}
+
 /// Host-owned lighting document, separate from the version-1 scene format.
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -118,11 +149,15 @@ pub struct LightRig {
     pub directional: Lighting,
     #[serde(default)]
     pub local: Vec<LocalLight>,
+    /// Further suns, without shadows.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub more: Vec<Lighting>,
 }
 
 impl LightRig {
     pub fn validate(&self) -> Result<()> {
         self.directional.validate()?;
+        validate_suns(&self.more)?;
         validate_local_lights(&self.local)
     }
 

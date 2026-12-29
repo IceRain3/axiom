@@ -636,6 +636,7 @@ impl DesktopSettings {
         renderer.set_culling(self.culling);
         renderer.set_normal_mapping(self.normal_mapping);
         renderer.set_lighting(self.lighting.directional)?;
+        renderer.set_suns(&self.lighting.more)?;
         renderer.set_local_lights(if self.local_enabled {
             &self.lighting.local
         } else {
@@ -2495,6 +2496,7 @@ impl DesktopGame {
             let lit = (lit.0, self.chosen.shadows(lit.1));
             if self.lit.as_ref() != Some(&lit) {
                 renderer.set_lighting(lit.0.directional)?;
+                renderer.set_suns(&lit.0.more)?;
                 renderer.set_local_lights(&lit.0.local)?;
                 renderer.set_shadows(lit.1)?;
                 self.lit = Some(lit);

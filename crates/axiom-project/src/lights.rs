@@ -4,7 +4,9 @@
 //! camera looks. Scenes without light objects keep the legacy light rig.
 use crate::Project;
 use axiom_core::{Error, Result};
-use axiom_render::lighting::{LightRig, Lighting, LocalLight, SpotCone, MAX_LOCAL_LIGHTS};
+use axiom_render::lighting::{
+    choose_suns, LightRig, Lighting, LocalLight, SpotCone, MAX_LOCAL_LIGHTS, MAX_SUNS,
+};
 use axiom_render::shadows::ShadowSettings;
 use axiom_scene::Scene;
 use serde::{Deserialize, Serialize};
@@ -141,8 +143,8 @@ impl Lights {
         Ok(())
     }
 
-    /// Resolve light objects in document order: the first sun and up to
-    /// [`MAX_LOCAL_LIGHTS`] point and spot lights.
+    /// Resolve light objects: the suns, the brightest with shadows first, and
+    /// up to [`MAX_LOCAL_LIGHTS`] point and spot lights in document order.
     pub fn resolve(&self, scene: &Scene) -> Result<ResolvedLights> {
         let mut resolved = ResolvedLights {
             rig: LightRig {
@@ -151,12 +153,13 @@ impl Lights {
                     ..Lighting::default()
                 },
                 local: Vec::new(),
+                more: Vec::new(),
             },
             local_enabled: true,
             shadows: ShadowSettings::default(),
             ignored: Vec::new(),
         };
-        let mut sun = false;
+        let mut suns: Vec<(u32, Lighting, ShadowSettings)> = Vec::new();
         for node in &scene.document().nodes {
             let Some(light) = self.components.get(&node.id) else {
                 continue;
@@ -165,18 +168,18 @@ impl Lights {
             // +Z points back toward the light; it shines along -Z.
             let back = matrix.z_axis.truncate().normalize_or_zero();
             match light.kind {
-                LightKind::Directional if !sun => {
-                    sun = true;
-                    resolved.rig.directional = Lighting {
+                LightKind::Directional => {
+                    let sun = Lighting {
                         direction: back.to_array(),
                         color: light.color,
                         intensity: light.intensity,
                     };
-                    resolved.shadows = ShadowSettings {
+                    let shadows = ShadowSettings {
                         enabled: light.shadows,
                         distance: light.shadow_distance,
                         ..ShadowSettings::default()
                     };
+                    suns.push((node.id, sun, shadows));
                 }
                 LightKind::Point | LightKind::Spot
                     if resolved.rig.local.len() < MAX_LOCAL_LIGHTS =>
@@ -200,12 +203,32 @@ impl Lights {
                 _ => resolved.ignored.push(node.id),
             }
         }
+        let (first, others) = choose_suns(suns.iter().map(|sun| (sun.1, sun.2.enabled)));
+        if let Some(first) = first {
+            (resolved.rig.directional, resolved.shadows) = (suns[first].1, suns[first].2);
+        }
+        resolved.rig.more = others.iter().map(|at| suns[*at].1).collect();
+        let dark = suns.iter().enumerate();
+        let dark = dark.filter(|(at, _)| Some(*at) != first && !others.contains(at));
+        resolved.ignored.extend(dark.map(|(_, sun)| sun.0));
         resolved.rig.validate()?;
         Ok(resolved)
     }
 }
 
 impl Project {
+    /// What to tell when more suns are there than shine at once.
+    pub(crate) fn dark_suns(&self) -> Option<String> {
+        let suns = self.lights.components.iter();
+        let suns = suns.filter(|(id, light)| {
+            light.kind == LightKind::Directional && !self.inactive.contains(id)
+        });
+        let count = suns.count();
+        (count > MAX_SUNS).then(|| {
+            format!("at most {MAX_SUNS} directional lights shine at once, the brightest ones; the scene has {count}: switch some off")
+        })
+    }
+
     /// The light objects in document order, for a running game (see
     /// [`axiom_game::lights`]); empty for scenes with the legacy rig.
     pub fn scene_lights(&self) -> Vec<axiom_game::lights::SceneLight> {
@@ -335,7 +358,14 @@ mod tests {
         let cone = resolved.rig.local[1].cone.unwrap();
         assert!(cone.direction[1] < -0.99);
         assert_eq!((cone.inner_degrees, cone.outer_degrees), (15.0, 20.0));
-        assert_eq!(resolved.ignored, [4]);
+        // The other sun shines too.
+        assert_eq!(resolved.rig.more.len(), 1);
+        assert!(resolved.ignored.is_empty() && project.dark_suns().is_none());
+        let many: Vec<_> = (1..=6).map(|id| (id, LightKind::Directional)).collect();
+        let crowded = self::project(&many);
+        let resolved = crowded.resolved_lights().unwrap();
+        assert_eq!((resolved.rig.more.len(), resolved.ignored.len()), (3, 2));
+        assert!(crowded.dark_suns().unwrap().contains("the scene has 6"));
         // Light components are saved with the project.
         let text = serde_json::to_string(&project).unwrap();
         assert!(text.contains(r#""kind":"spot""#));

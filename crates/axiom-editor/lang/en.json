@@ -699,7 +699,7 @@
  "Начало, с": "Start, s",
  "Не загружен: {}": "Not loaded: {}",
  "Не используется: в сцене больше 8 точечных и прожекторов.": "Not used: the scene has more than 8 point and spot lights.",
- "Не используется: в сцене уже есть другой направленный свет (работает первый).": "Not used: the scene already has another directional light (the first one works).",
+ "Не светит: направленных источников больше 4, светят самые яркие.": "Does not shine: there are more than 4 directional lights, the brightest shine.",
  "Не удалось вернуть сцену: {}": "The scene could not be restored: {}",
  "Не удалось запустить игру: {}": "The game could not be started: {t}",
  "Не удалось изменить состояние: {}": "The state could not be changed: {}",

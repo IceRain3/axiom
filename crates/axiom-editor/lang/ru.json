@@ -483,5 +483,7 @@
   "fog has no {}; it has enabled, kind, color, density, start, end": "у тумана нет {}; есть enabled, kind, color, density, start, end",
   "fog.kind is one of {}, not {}": "fog.kind — одно из {}, а не {}",
   "fog must be a map like #{ density: 0.02 }, not {}": "fog — это карта вроде #{ density: 0.02 }, а не {}",
-  "antialiasing is 0, 2, 4 or 8 samples, not {}": "сглаживание — 0, 2, 4 или 8 точек, а не {}"
+  "antialiasing is 0, 2, 4 or 8 samples, not {}": "сглаживание — 0, 2, 4 или 8 точек, а не {}",
+  "at most {} directional lights shine at once, the brightest ones; the scene has {}: switch some off": "одновременно светят не больше {} направленных источников, самые яркие; в сцене их {}: выключите лишние",
+  "at most {} directional lights shine at once, these are {}: switch some off": "одновременно светят не больше {} направленных источников, а их {}: выключите лишние"
 }

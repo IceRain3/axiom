@@ -29,7 +29,9 @@ use self::timing::GpuTimer;
 use crate::effects::{EffectFrame, VisualEffectDraw};
 use crate::environment::{EnvironmentSettings, RADIANCE_SCALE, SPECULAR_LEVELS};
 use crate::graph::{ExtensionSpec, ExtensionStage, FrameConfig, FramePass, FramePlan};
-use crate::lighting::{validate_local_lights, LightRig, Lighting, LocalLight, UNIFORM_LIGHTS};
+use crate::lighting::{
+    validate_local_lights, validate_suns, LightRig, Lighting, LocalLight, MAX_SUNS, UNIFORM_LIGHTS,
+};
 use crate::postprocess::PostSettings;
 use crate::scene3d::{in_front, Camera3d, Frame3d, Instance3d};
 use crate::shader::{CustomShader, BUILTIN};
@@ -100,6 +102,8 @@ struct CameraUniform {
     front_projection: [[f32; 4]; 4],
     /// See [`Fog::uniform`].
     fog: [[f32; 4]; 2],
+    /// Suns after the first: the way to each with its intensity, its colour.
+    suns: [[[f32; 4]; 2]; MAX_SUNS - 1],
 }
 
 #[repr(C)]
@@ -1232,6 +1236,7 @@ pub struct Renderer3d {
     fog: Fog,
     normal_mapping: bool,
     local_lights: Vec<LocalLight>,
+    suns: Vec<Lighting>,
     lamps: lamps::LampBuffers,
     pictures: GpuPictures,
     skinner: skin::Skinner,
@@ -1585,6 +1590,7 @@ impl Renderer3d {
             fog: Fog::default(),
             normal_mapping: true,
             local_lights: Vec::new(),
+            suns: Vec::new(),
             lamps,
             pictures,
             skinner: Default::default(),
@@ -1834,6 +1840,7 @@ impl Renderer3d {
         self.lighting = Lighting::default();
         self.environment = EnvironmentSettings::default();
         self.fog = Fog::default();
+        self.suns.clear();
         self.local_lights.clear();
         self.background = DEFAULT_BACKGROUND;
         self.normal_mapping = true;
@@ -2031,6 +2038,27 @@ impl Renderer3d {
         Ok(())
     }
 
+    /// Suns besides that of [`Self::set_lighting`]; they throw no shadows.
+    pub fn set_suns(&mut self, suns: &[Lighting]) -> Result<()> {
+        validate_suns(suns)?;
+        self.suns.clear();
+        self.suns.extend_from_slice(suns);
+        Ok(())
+    }
+
+    fn sun_uniform(&self) -> [[[f32; 4]; 2]; MAX_SUNS - 1] {
+        let mut uniform = [[[0.0; 4]; 2]; MAX_SUNS - 1];
+        for (target, sun) in uniform.iter_mut().zip(&self.suns) {
+            let way = Vec3::from_array(sun.direction).normalize();
+            let color = Vec3::from_array(sun.color);
+            *target = [
+                way.extend(sun.intensity).to_array(),
+                color.extend(0.0).to_array(),
+            ];
+        }
+        uniform
+    }
+
     pub fn local_lights(&self) -> &[LocalLight] {
         &self.local_lights
     }
@@ -2048,6 +2076,7 @@ impl Renderer3d {
         self.lighting = rig.directional;
         self.local_lights.clear();
         self.local_lights.extend_from_slice(&rig.local);
+        self.suns.clone_from(&rig.more);
         Ok(())
     }
 
@@ -2675,7 +2704,12 @@ impl Renderer3d {
                 0.0,
                 0.0,
             ],
-            local_count: [self.local_lights.len().min(UNIFORM_LIGHTS) as u32, 0, 0, 0],
+            local_count: [
+                self.local_lights.len().min(UNIFORM_LIGHTS) as u32,
+                self.suns.len() as u32,
+                0,
+                0,
+            ],
             local_lights: lamps::first(&self.local_lights),
             environment: [
                 if self.environment.enabled { 1.0 } else { 0.0 },
@@ -2694,6 +2728,7 @@ impl Renderer3d {
             game_values: self.game_values,
             front_projection: front_projection.to_cols_array_2d(),
             fog: self.fog.uniform(),
+            suns: self.sun_uniform(),
         };
         self.gpu
             .queue
@@ -4405,10 +4440,82 @@ mod tests {
         }
     }
 
+    /// Every sun gives its light, on materials of both kinds.
+    #[test]
+    fn several_suns_shine_together() {
+        let Ok(context) = pollster::block_on(GpuContext::headless()) else {
+            eprintln!("no GPU adapter; skipped");
+            return;
+        };
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let mut renderer = pollster::block_on(Renderer3d::offscreen(&context, format)).unwrap();
+        let camera = Camera3d {
+            eye: [0.0, 0.0, 5.0],
+            target: [0.0; 3],
+            ..Default::default()
+        };
+        let cube = Instance3d {
+            model: Mat4::from_scale(Vec3::splat(2.0)).to_cols_array_2d(),
+            color: [0.5, 0.5, 0.5, 1.0],
+            values: [0.0; 4],
+            glow: [0.0; 4],
+        };
+        let sun = |color: [f32; 3], intensity: f32| Lighting {
+            direction: [0.0, 0.3, 1.0],
+            color,
+            intensity,
+        };
+        let mut target = None;
+        let mut draw = |renderer: &mut Renderer3d, suns: [Lighting; 2]| {
+            renderer.set_lighting(suns[0]).unwrap();
+            renderer.set_suns(&suns[1..]).unwrap();
+            renderer
+                .render_to(&mut target, [16, 16], &[(0, &[cube])], &camera)
+                .unwrap();
+            read_pixel(&context, target.as_ref().unwrap(), [8, 8])
+        };
+        let (red, green) = (sun([1.0, 0.0, 0.0], 1.0), sun([0.0, 1.0, 0.0], 1.0));
+        let dark = sun([1.0; 3], 0.0);
+        for pbr in [false, true] {
+            renderer
+                .set_material(
+                    0,
+                    MaterialSettings {
+                        pbr: pbr.then_some(axiom_assets::PbrMaterial {
+                            metallic: 0.0,
+                            roughness: 0.6,
+                            emissive: [0.0; 3],
+                        }),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let none = draw(&mut renderer, [dark, dark]);
+            let one = draw(&mut renderer, [red, dark]);
+            let both = draw(&mut renderer, [red, green]);
+            assert!(
+                one[0] > none[0] + 20 && one[1] == none[1],
+                "{none:?} {one:?}"
+            );
+            assert!(
+                both[0] == one[0] && both[1] > one[1] + 20,
+                "{one:?} {both:?}"
+            );
+            // It is the same light whichever is the first.
+            let turned = draw(&mut renderer, [green, red]);
+            assert!(
+                (0..3).all(|at| turned[at].abs_diff(both[at]) < 3),
+                "{both:?} {turned:?}"
+            );
+        }
+        let error = renderer.set_suns(&[red; 4]).unwrap_err().0;
+        assert!(error.contains("at most 4 directional lights"), "{error}");
+    }
+
     #[test]
     fn light_uniform_matches_wgsl_layout() {
         assert_eq!(std::mem::size_of::<LightUniform>(), 64);
-        assert_eq!(std::mem::size_of::<CameraUniform>(), 1152);
+        assert_eq!(std::mem::size_of::<CameraUniform>(), 1248);
         assert_eq!(std::mem::offset_of!(CameraUniform, environment), 928);
         assert_eq!(std::mem::offset_of!(CameraUniform, local_lights), 416);
     }
