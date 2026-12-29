@@ -187,10 +187,9 @@ fn place_anchored_light(project: &mut axiom_project::Project, id: u32) -> Result
     );
     let local = parent.inverse() * world;
     let (scale, rotation, translation) = local.to_scale_rotation_translation();
-    let (rx, ry, rz) = rotation.to_euler(glam::EulerRot::XYZ);
     let transform = axiom_scene::Transform {
         translation: translation.to_array(),
-        rotation: [rx, ry, rz],
+        rotation: axiom_scene::angles(rotation),
         scale: scale.to_array(),
     };
     if !transform.matrix().is_ok_and(|matrix| matrix.is_finite()) {

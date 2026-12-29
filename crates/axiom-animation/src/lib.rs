@@ -21,7 +21,7 @@ pub use runtime::RuntimePose;
 
 use axiom_core::{Error, Result};
 use axiom_scene::{Scene, Transform};
-use glam::{EulerRot, Quat, Vec3};
+use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::io::Read;
@@ -55,18 +55,56 @@ pub struct Track {
     pub keys: Vec<Keyframe>,
 }
 
+/// The version of clips; those of version 1 had the angles of old scenes.
+pub const CLIP_VERSION: u32 = 2;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(from = "ClipAsWritten")]
 pub struct Clip {
+    /// What is in memory is of the present version, whatever is said here.
+    #[serde(serialize_with = "present")]
     pub version: u32,
     pub name: String,
     pub duration: f32,
     pub tracks: Vec<Track>,
 }
 
+fn present<S: serde::Serializer>(_: &u32, to: S) -> std::result::Result<S::Ok, S::Error> {
+    to.serialize_u32(CLIP_VERSION)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename = "Clip")]
+struct ClipAsWritten {
+    version: u32,
+    name: String,
+    duration: f32,
+    tracks: Vec<Track>,
+}
+
+impl From<ClipAsWritten> for Clip {
+    fn from(own: ClipAsWritten) -> Self {
+        let ClipAsWritten {
+            version,
+            mut tracks,
+            ..
+        } = own;
+        for key in tracks.iter_mut().flat_map(|track| &mut track.keys) {
+            key.transform = key.transform.of_version(version);
+        }
+        let known = (1..=CLIP_VERSION).contains(&version);
+        Self {
+            version: if known { CLIP_VERSION } else { version },
+            name: own.name,
+            duration: own.duration,
+            tracks,
+        }
+    }
+}
+
 impl Clip {
     pub fn validate(&self) -> Result<()> {
-        if self.version != 1
+        if !(1..=CLIP_VERSION).contains(&self.version)
             || self.name.trim().is_empty()
             || self.name.chars().count() > 128
             || !(0.01..=600.0).contains(&self.duration)
@@ -273,16 +311,12 @@ fn interpolate(a: Transform, b: Transform, t: f32) -> Transform {
     if t == 1.0 {
         return b;
     }
-    let quat = |value: Transform| {
-        let [x, y, z] = value.rotation;
-        Quat::from_euler(EulerRot::XYZ, x, y, z)
-    };
-    let (x, y, z) = quat(a).slerp(quat(b), t).to_euler(EulerRot::XYZ);
+    let (from, to) = (axiom_scene::turn(a.rotation), axiom_scene::turn(b.rotation));
     Transform {
         translation: Vec3::from_array(a.translation)
             .lerp(Vec3::from_array(b.translation), t)
             .to_array(),
-        rotation: [x, y, z],
+        rotation: axiom_scene::angles(from.slerp(to, t)),
         scale: Vec3::from_array(a.scale)
             .lerp(Vec3::from_array(b.scale), t)
             .to_array()

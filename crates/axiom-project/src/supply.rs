@@ -640,7 +640,7 @@ impl Project {
                 None => world,
             };
             let (scale, rotation, translation) = local.to_scale_rotation_translation();
-            let (x, y, z) = rotation.normalize().to_euler(glam::EulerRot::XYZ);
+            let [x, y, z] = axiom_scene::angles(rotation.normalize());
             let from = known.get(&node).copied().unwrap_or(&own);
             self.scene.nodes.push(Node {
                 id: node,

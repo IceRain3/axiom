@@ -9,11 +9,12 @@ use axiom_scene::{Node, Scene, Transform};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub const CLIP_VERSION: u32 = 1;
+/// Version 1 had the angles of old scenes ([`axiom_scene::angles_of_old`]).
+pub const CLIP_VERSION: u32 = 2;
 const MAX_CLIP_OBJECTS: usize = axiom_scene::MAX_NODES;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(from = "AsWritten")]
 pub struct ObjectClip {
     pub version: u32,
     /// Parents before their children.
@@ -21,6 +22,32 @@ pub struct ObjectClip {
     /// Definitions of the named materials the objects use.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub materials: BTreeMap<String, SurfaceMaterial>,
+}
+
+/// Objects as they are in their file.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename = "ObjectClip")]
+struct AsWritten {
+    version: u32,
+    objects: Vec<ClipObject>,
+    #[serde(default)]
+    materials: BTreeMap<String, SurfaceMaterial>,
+}
+
+impl From<AsWritten> for ObjectClip {
+    fn from(own: AsWritten) -> Self {
+        let mut objects = own.objects;
+        for object in &mut objects {
+            object.transform = object.transform.of_version(own.version);
+            object.world = object.world.map(|world| world.of_version(own.version));
+        }
+        let known = (1..=CLIP_VERSION).contains(&own.version);
+        Self {
+            version: if known { CLIP_VERSION } else { own.version },
+            objects,
+            materials: own.materials,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -685,5 +712,27 @@ mod tests {
         assert!(project.stage_paste(&clip, PasteTarget::Beside).is_err());
         clip.version = 9;
         assert!(project.stage_paste(&clip, PasteTarget::Beside).is_err());
+    }
+
+    /// A prefab of an old engine is where it was.
+    #[test]
+    fn old_prefabs_keep_their_angles() {
+        let text = |version: u32| {
+            serde_json::json!({"version": 1, "clip": {"version": version, "objects": [{"key": 1,
+                "name": "A", "empty": true, "transform":
+                {"translation": [0, 0, 0], "rotation": [0.4, 1.0, 0.2], "scale": [1, 1, 1]}}]}})
+            .to_string()
+        };
+        let read = |version: u32| crate::Prefab::from_json(text(version).as_bytes()).unwrap();
+        let turn =
+            |prefab: &crate::Prefab| axiom_scene::turn(prefab.clip.objects[0].transform.rotation);
+        let was = glam::Quat::from_euler(glam::EulerRot::XYZ, 0.4, 1.0, 0.2);
+        assert!(turn(&read(1)).dot(was).abs() > 0.99999);
+        assert!(turn(&read(2)).dot(was).abs() < 0.999);
+        let again = serde_json::to_vec(&read(1)).unwrap();
+        assert_eq!(crate::Prefab::from_json(&again).unwrap(), read(1));
+        assert!(
+            serde_json::from_str::<crate::Prefab>(&text(9)).is_ok_and(|own| own.clip.version == 9)
+        );
     }
 }

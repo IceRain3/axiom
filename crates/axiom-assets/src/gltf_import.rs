@@ -7,7 +7,7 @@ use crate::{
 use axiom_core::{Error, Result};
 use axiom_scene::{Document, Node, Scene, Transform, MAX_NODES};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use glam::{EulerRot, Mat4, Vec3};
+use glam::{Mat4, Vec3};
 use gltf::accessor::{DataType, Dimensions};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -197,7 +197,7 @@ pub fn native_transform(node: &gltf::Node<'_>) -> Result<Transform> {
         )));
     }
     let (scale, rotation, translation) = source.to_scale_rotation_translation();
-    let (x, y, z) = rotation.to_euler(EulerRot::XYZ);
+    let [x, y, z] = axiom_scene::angles(rotation);
     let native = Transform {
         translation: translation.to_array(),
         rotation: [x, y, z],
@@ -1093,7 +1093,7 @@ pub(crate) fn reencode_png(bytes: &[u8]) -> Result<Vec<u8>> {
 /// exact).
 pub(crate) fn split_transform(local: &Mat4) -> Result<(Transform, Option<Mat4>)> {
     let (scale, rotation, translation) = local.to_scale_rotation_translation();
-    let (x, y, z) = rotation.to_euler(EulerRot::XYZ);
+    let [x, y, z] = axiom_scene::angles(rotation);
     let uniform = Transform {
         translation: translation.to_array(),
         rotation: [x, y, z],

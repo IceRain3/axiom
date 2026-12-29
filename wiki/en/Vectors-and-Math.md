@@ -84,6 +84,12 @@ fn start(ctx) {
 
 There are also `random_in_sphere()`, `random_direction()` and `random_seed(7)`, which makes the numbers repeat.
 
+### The order of angles
+
+Three angles are put together as in Unity: the tilt around Z first, then X, then Y. So a camera with `vec3(-30, 45, 0)` looks up and aside, and its horizon stays level. The Inspector, scripts and animations read angles the same way.
+
+> The order used to be another one: X came last, and such a camera tilted the horizon. Old scenes, prefabs and clips are worked out anew when they are opened and look the same, but the Inspector shows other numbers for objects with two angles or more. A turn around one axis is as it was. In scripts look at the places that set two or three angles at once: `ctx.rotation = vec3(-30, 45, 0)`, `euler(x, y, z)`. The former rotation is `euler(x, 0, 0) * euler(0, y, 0) * euler(0, 0, z)`.
+
 ## Colours
 
 `color(1, 0.5, 0)`, `color("#ff8000")`, `hsv(0.1, 1, 1)`. The parts are `c.r`, `c.g`, `c.b`, `c.a`. `ctx.color` multiplies the material's colour, so it shows best on white.

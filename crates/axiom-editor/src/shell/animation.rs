@@ -331,7 +331,7 @@ impl ProjectSession {
                         let (translation, rotation, scale) = stage.local(at);
                         let transform = Transform {
                             translation: translation.to_array(),
-                            rotation: <[f32; 3]>::from(rotation.to_euler(glam::EulerRot::XYZ)),
+                            rotation: axiom_scene::angles(rotation),
                             scale: scale.to_array(),
                         };
                         (stage.nodes[at], transform)

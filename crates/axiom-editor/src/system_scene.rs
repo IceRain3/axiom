@@ -4548,10 +4548,10 @@ fn parent_world(worlds: &BTreeMap<u32, Mat4>, session: &ProjectSession, id: u32)
         .unwrap_or(Mat4::IDENTITY)
 }
 
-/// A local matrix as a scene transform (XYZ Euler, per-axis scale).
+/// A local matrix as a scene transform (angles, per-axis scale).
 fn decompose(local: Mat4) -> axiom_scene::Transform {
     let (scale, rotation, translation) = local.to_scale_rotation_translation();
-    let (x, y, z) = rotation.to_euler(glam::EulerRot::XYZ);
+    let [x, y, z] = axiom_scene::angles(rotation);
     axiom_scene::Transform {
         translation: translation.to_array(),
         rotation: [x, y, z],
@@ -5015,7 +5015,7 @@ fn live_transforms(
             continue;
         }
         let (scale, rotation, translation) = local.to_scale_rotation_translation();
-        let (x, y, z) = rotation.to_euler(glam::EulerRot::XYZ);
+        let [x, y, z] = axiom_scene::angles(rotation);
         live.insert(
             id,
             // `+ 0.0` turns −0 into 0 so the Inspector does not show "-0".

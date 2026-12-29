@@ -4,7 +4,7 @@ Drop a file into the Project window or the Scene; the result is a prefab with na
 
 ## What is read
 
-The importer uses the default or first glTF scene, preserves parent-child order, converts quaternion/matrix transforms to native XYZ Euler and positive per-axis scale, and shares repeated mesh primitives. Multiple material primitives become separate children. Geometry is static indexed or non-indexed triangles; normals are required, UV0 can be omitted for untextured primitives. Source glTF UV V is converted for the native OBJ loader. No axis swizzle. The material uses base color factor and PNG/JPEG texture, scalar metallic/roughness/emissive factors and optional normal texture/scale. Roughness is clamped to native minimum 0.045. Texture sampler options use Axiom's repeat/linear defaults.
+The importer uses the default or first glTF scene, preserves parent-child order, converts quaternion/matrix transforms to native angles (Y, X, Z, as in Unity) and positive per-axis scale, and shares repeated mesh primitives. Multiple material primitives become separate children. Geometry is static indexed or non-indexed triangles; normals are required, UV0 can be omitted for untextured primitives. Source glTF UV V is converted for the native OBJ loader. No axis swizzle. The material uses base color factor and PNG/JPEG texture, scalar metallic/roughness/emissive factors and optional normal texture/scale. Roughness is clamped to native minimum 0.045. Texture sampler options use Axiom's repeat/linear defaults.
 
 ## Skeletons and animations
 

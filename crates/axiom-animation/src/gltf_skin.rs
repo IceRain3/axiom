@@ -9,7 +9,7 @@ use axiom_assets::{
 };
 use axiom_core::{Error, Result};
 use axiom_scene::{Document, Node, Scene, MAX_NODES};
-use glam::{EulerRot, Mat4, Quat};
+use glam::{Mat4, Quat};
 use gltf::animation::util::ReadOutputs;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -280,8 +280,7 @@ pub fn load(path: &Path, mesh_node: usize, animation_index: usize) -> Result<Imp
                     if !rotation.is_finite() || (rotation.length_squared() - 1.0).abs() > 0.01 {
                         return Err(Error("invalid glTF rotation key".into()));
                     }
-                    let (x, y, z) = rotation.normalize().to_euler(EulerRot::XYZ);
-                    key.transform.rotation = [x, y, z];
+                    key.transform.rotation = axiom_scene::angles(rotation.normalize());
                 }
             }
             ReadOutputs::Scales(values) => {

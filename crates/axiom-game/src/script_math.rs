@@ -1,6 +1,6 @@
 //! Vectors, rotations, colours, interpolation and noise for scripts
 //! (Unity's Vector3, Quaternion, Color and Mathf).
-use glam::{EulerRot, Quat, Vec3};
+use glam::{Quat, Vec3};
 use rhai::{Array, Dynamic, Engine, EvalAltResult, ImmutableString, FLOAT, INT};
 
 pub(crate) type Outcome<T> = std::result::Result<T, Box<EvalAltResult>>;
@@ -152,19 +152,13 @@ pub(crate) fn rotation(value: &Dynamic) -> Option<Quat> {
     vector(value).map(from_degrees)
 }
 
-/// Angles in degrees, in the order the Inspector uses.
+/// Angles in degrees, put together as in the Inspector.
 pub(crate) fn from_degrees(angles: Vec3) -> Quat {
-    Quat::from_euler(
-        EulerRot::XYZ,
-        angles.x.to_radians(),
-        angles.y.to_radians(),
-        angles.z.to_radians(),
-    )
+    axiom_scene::turn(angles.to_array().map(f32::to_radians))
 }
 
 pub(crate) fn to_degrees(quat: Quat) -> Vec3 {
-    let (x, y, z) = quat.to_euler(EulerRot::XYZ);
-    Vec3::new(x.to_degrees(), y.to_degrees(), z.to_degrees())
+    Vec3::from_array(axiom_scene::angles(quat).map(f32::to_degrees))
 }
 
 /// The rotation whose forward (+Z) is `direction`.

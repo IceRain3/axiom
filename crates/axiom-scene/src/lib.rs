@@ -45,7 +45,9 @@ pub fn clamp_scale(axis: f32) -> f32 {
 #[serde(deny_unknown_fields)]
 pub struct Transform {
     pub translation: [f32; 3],
-    /// Local XYZ Euler angles in radians.
+    /// Local angles around X, Y and Z in radians, put together as Unity does
+    /// ([`turn`]): Z first, then X, then Y, so Y turns a camera that looks
+    /// down without tilting its horizon.
     pub rotation: [f32; 3],
     /// Local scale per axis (Unity's localScale); a negative axis mirrors.
     /// Older files store one number for a uniform scale; it still loads.
@@ -79,7 +81,40 @@ impl Default for Transform {
     }
 }
 
+/// The rotation of angles around X, Y and Z in radians.
+pub fn turn([x, y, z]: [f32; 3]) -> Quat {
+    Quat::from_euler(EulerRot::YXZ, y, x, z)
+}
+
+/// The angles of a rotation, for [`turn`].
+pub fn angles(rotation: Quat) -> [f32; 3] {
+    let (y, x, z) = rotation.to_euler(EulerRot::YXZ);
+    [x, y, z]
+}
+
+/// The angles of files up to version 1, which put X last, as they are now:
+/// the object stays as it was.
+pub fn angles_of_old(rotation: [f32; 3]) -> [f32; 3] {
+    let [x, y, z] = rotation;
+    // One angle alone is the same in every order.
+    if rotation.iter().filter(|angle| **angle != 0.0).count() < 2 {
+        return rotation;
+    }
+    angles(Quat::from_euler(EulerRot::XYZ, x, y, z))
+}
+
 impl Transform {
+    /// One of a file of this version, as it is now.
+    pub fn of_version(self, version: u32) -> Self {
+        Self {
+            rotation: match version {
+                0 | 1 => angles_of_old(self.rotation),
+                _ => self.rotation,
+            },
+            ..self
+        }
+    }
+
     /// One number for the scale, for sizes that cannot stretch per axis
     /// (sphere radii, light ranges): the largest axis magnitude.
     pub fn uniform_scale(&self) -> f32 {
@@ -112,7 +147,7 @@ impl Transform {
         let [x, y, z] = self.rotation;
         Ok(Mat4::from_scale_rotation_translation(
             Vec3::from_array(self.scale),
-            Quat::from_euler(EulerRot::XYZ, x, y, z),
+            turn([x, y, z]),
             Vec3::from_array(self.translation),
         ))
     }
@@ -132,17 +167,48 @@ pub struct Node {
     pub asset: Option<String>,
 }
 
+/// The version scenes are written in. Version 1 had other angles
+/// ([`angles_of_old`]); it is read, and written as the present one.
+pub const SCENE_VERSION: u32 = 2;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(from = "AsWritten")]
 pub struct Document {
+    /// What is in memory is of the present version, whatever is said here.
+    #[serde(serialize_with = "present")]
     pub version: u32,
     pub nodes: Vec<Node>,
+}
+
+fn present<S: serde::Serializer>(_: &u32, to: S) -> std::result::Result<S::Ok, S::Error> {
+    to.serialize_u32(SCENE_VERSION)
+}
+
+/// A document as it is in its file.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename = "Document")]
+struct AsWritten {
+    version: u32,
+    nodes: Vec<Node>,
+}
+
+impl From<AsWritten> for Document {
+    fn from(AsWritten { version, mut nodes }: AsWritten) -> Self {
+        for node in &mut nodes {
+            node.transform = node.transform.of_version(version);
+        }
+        let known = (1..=SCENE_VERSION).contains(&version);
+        Self {
+            version: if known { SCENE_VERSION } else { version },
+            nodes,
+        }
+    }
 }
 
 impl Default for Document {
     fn default() -> Self {
         Self {
-            version: 1,
+            version: SCENE_VERSION,
             nodes: Vec::new(),
         }
     }
@@ -180,10 +246,14 @@ fn append_parent_first(
 }
 
 impl Scene {
-    pub fn new(document: Document) -> Result<Self> {
-        if document.version != 1 {
-            return Err(Error("unsupported scene version".into()));
+    pub fn new(mut document: Document) -> Result<Self> {
+        if !(1..=SCENE_VERSION).contains(&document.version) {
+            return Err(Error(format!(
+                "the scene is of version {}, this engine reads up to version {SCENE_VERSION}",
+                document.version
+            )));
         }
+        document.version = SCENE_VERSION;
         let count = document.nodes.len();
         if count > MAX_NODES {
             return Err(Error(format!(
@@ -334,13 +404,12 @@ impl Scene {
                 "reparent requires a local scale within 0.001..1000 in magnitude".into(),
             ));
         }
-        let (rx, ry, rz) = rotation.to_euler(EulerRot::XYZ);
         // A rotated parent with a non-uniform scale shears its children;
         // like Unity, the child keeps the closest position, rotation and
         // per-axis scale (exact whenever there is no shear).
         let transform = Transform {
             translation: translation.to_array(),
-            rotation: [rx, ry, rz],
+            rotation: angles(rotation),
             scale: scale.to_array(),
         };
         transform.matrix()?;
@@ -443,7 +512,7 @@ mod tests {
         let mut child = node(2, Some(1));
         child.transform.translation = [1.0, 0.0, 0.0];
         Document {
-            version: 1,
+            version: SCENE_VERSION,
             nodes: vec![root, child],
         }
     }
@@ -471,7 +540,7 @@ mod tests {
         let mut leaf = node(4, Some(3));
         leaf.transform.translation = [-2.0, 0.5, 1.0];
         let mut scene = Scene::new(Document {
-            version: 1,
+            version: SCENE_VERSION,
             nodes: vec![a, child, leaf, b],
         })
         .unwrap();
@@ -511,7 +580,7 @@ mod tests {
     #[test]
     fn reparent_rejects_self_descendant_and_invalid_operations_atomically() {
         let mut scene = Scene::new(Document {
-            version: 1,
+            version: SCENE_VERSION,
             nodes: vec![node(1, None), node(2, Some(1)), node(3, Some(2))],
         })
         .unwrap();
@@ -635,6 +704,41 @@ mod tests {
             decoded.world_matrix(2).unwrap(),
             scene.world_matrix(2).unwrap()
         );
-        assert!(Scene::from_json(br#"{"version":2,"nodes":[]}"#).is_err());
+        assert!(Scene::from_json(br#"{"version":3,"nodes":[]}"#).is_err());
+        assert!(scene.to_json().unwrap().starts_with(b"{\n  \"version\": 2"));
+    }
+
+    /// An old file is where it was, and a camera that looks up and aside
+    /// keeps its horizon.
+    #[test]
+    fn old_angles_are_the_same_places() {
+        let old = |rotation: [f32; 3]| {
+            let node = serde_json::json!({"id": 1, "name": "A", "transform": {
+                "translation": [0, 0, 0], "rotation": rotation, "scale": 1}});
+            let text = serde_json::json!({"version": 1, "nodes": [node]}).to_string();
+            Scene::from_json(text.as_bytes()).unwrap()
+        };
+        for [x, y, z] in [
+            [0.5, 0.0, 0.0],
+            [0.4, -2.5, 0.0],
+            [0.3, 1.2, -2.0],
+            [1.4, 0.2, 3.0],
+        ] {
+            let scene = old([x, y, z]);
+            let was = Mat4::from_quat(Quat::from_euler(EulerRot::XYZ, x, y, z));
+            assert!(scene.world_matrix(1).unwrap().abs_diff_eq(was, 1e-5));
+            // Written and read again nothing moves.
+            let again = Scene::from_json(&scene.to_json().unwrap()).unwrap();
+            assert_eq!(again.document(), scene.document());
+        }
+        // One angle is not touched, however large.
+        assert_eq!(
+            old([0.0, 9.0, 0.0]).document().nodes[0].transform.rotation,
+            [0.0, 9.0, 0.0]
+        );
+        let look = turn([-0.5, 0.8, 0.0]);
+        assert!((look * Vec3::X).y.abs() < 1e-6);
+        let back = angles(look);
+        assert!((back[0] + 0.5).abs() < 1e-5 && (back[1] - 0.8).abs() < 1e-5);
     }
 }

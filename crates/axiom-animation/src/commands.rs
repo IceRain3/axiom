@@ -134,7 +134,7 @@ fn clip_schema() -> Value {
         &["node", "keys"],
     );
     object(
-        json!({"version":{"const":1},"name":{"type":"string","minLength":1,"maxLength":128},"duration":number(0.01,600.0),"tracks":{"type":"array","minItems":1,"maxItems":MAX_TRACKS,"items":track}}),
+        json!({"version":{"enum":[1,2]},"name":{"type":"string","minLength":1,"maxLength":128},"duration":number(0.01,600.0),"tracks":{"type":"array","minItems":1,"maxItems":MAX_TRACKS,"items":track}}),
         &["version", "name", "duration", "tracks"],
     )
 }

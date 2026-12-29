@@ -5,7 +5,7 @@
 //! transform from the state at drag start, so long drags do not drift.
 use axiom_scene::Transform;
 use egui::{Color32, Pos2, Stroke};
-use glam::{EulerRot, Mat4, Quat, Vec3, Vec4};
+use glam::{Mat4, Quat, Vec3, Vec4};
 
 /// Gizmo length on screen.
 const SIZE_PX: f32 = 96.0;
@@ -565,8 +565,7 @@ impl Drag {
                     Quat::from_axis_angle(self.ring_axis.normalize(), turned) * start_rotation;
                 let (_, parent_rotation, _) = self.parent.to_scale_rotation_translation();
                 let local = (parent_rotation.inverse() * world).normalize();
-                let (x, y, z) = local.to_euler(EulerRot::XYZ);
-                transform.rotation = [x, y, z];
+                transform.rotation = axiom_scene::angles(local);
                 self.readout = format!("{:.1}°", turned.to_degrees());
             }
             (Tool::Scale, handle) => {
