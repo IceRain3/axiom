@@ -31,6 +31,11 @@ mod shader_tests {
     }
 
     #[test]
+    fn history_shader_validates_without_gpu() {
+        validate(include_str!("history.wgsl"));
+    }
+
+    #[test]
     fn mesh_shader_validates_without_gpu() {
         validate(include_str!("mesh.wgsl"));
     }

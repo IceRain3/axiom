@@ -331,6 +331,8 @@ impl GpuSurface {
         config.present_mode = VSYNC;
         let capabilities = surface.get_capabilities(&context.adapter);
         let fast_present = fast_present(&capabilities.present_modes);
+        // Reflections look into the last picture.
+        config.usage |= capabilities.usages & wgpu::TextureUsages::COPY_SRC;
         surface.configure(&context.device, &config);
         Ok(Self {
             context: context.clone(),

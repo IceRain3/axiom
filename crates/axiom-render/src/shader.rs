@@ -272,14 +272,14 @@ impl CustomShader {
                 Ok(_) => Error(as_written(&error.emit_to_string(&source))),
             }
         })?;
-        // The fixed ABI has twelve camera and eight material bindings. Extra
+        // The fixed ABI has thirteen camera and eight material bindings. Extra
         // resources and entry points are outside this extension contract.
         if module
             .global_variables
             .iter()
             .filter(|(_, variable)| variable.binding.is_some())
             .count()
-            != 20
+            != 21
             || module.entry_points.len() != 5
         {
             return Err(Error(

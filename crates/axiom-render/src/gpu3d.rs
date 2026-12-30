@@ -9,6 +9,7 @@ mod building;
 mod dynamic;
 mod effects;
 mod environment;
+mod history;
 mod lamps;
 mod mips;
 mod post;
@@ -20,6 +21,7 @@ mod timing;
 mod view_depth;
 
 use self::environment::EnvironmentMaps;
+use self::history::{History, Source, Taker};
 pub use self::mips::TEXTURE_QUALITY;
 use self::post::{PostProcess, HDR_FORMAT};
 pub use self::samples::SAMPLES;
@@ -111,6 +113,11 @@ struct CameraUniform {
     suns: [[[f32; 4]; 2]; MAX_SUNS - 1],
     /// Where the camera looks; 1 when it is orthographic.
     ahead: [f32; 4],
+    /// Where the camera was in the last picture.
+    former: [[f32; 4]; 4],
+    /// 1 when there is a last picture, how many of its pixels something a
+    /// metre large is a metre away, how many smaller ones there are of it.
+    former_shape: [f32; 4],
 }
 
 #[repr(C)]
@@ -1301,6 +1308,11 @@ pub struct Renderer3d {
     shadows: ShadowSettings,
     shadow_map: ShadowMap,
     view_depth: ViewDepth,
+    taker: Taker,
+    /// Of the window.
+    history: Option<History>,
+    /// The one `camera_group` has; 0: none.
+    seen_history: u64,
     lamp_shadows: LampShadows,
     lamp_maps: LampMaps,
     environment_maps: EnvironmentMaps,
@@ -1324,6 +1336,7 @@ pub struct RenderTarget {
     view: wgpu::TextureView,
     depth: wgpu::TextureView,
     post: Option<PostProcess>,
+    history: Option<History>,
 }
 
 impl RenderTarget {
@@ -1345,6 +1358,9 @@ impl RenderTarget {
 struct FrameTarget<'a> {
     view: &'a wgpu::TextureView,
     depth: &'a wgpu::TextureView,
+    /// What `view` is of.
+    texture: &'a wgpu::Texture,
+    history: &'a mut Option<History>,
     post: Option<&'a mut PostProcess>,
     size: [u32; 2],
     viewport: [u32; 4],
@@ -1359,7 +1375,7 @@ fn camera_group(
     shadow_map: &ShadowMap,
     environment_maps: &EnvironmentMaps,
     (lamps, lamp_shadows): (&lamps::LampBuffers, &LampShadows),
-    view_depth: &ViewDepth,
+    (view_depth, last_picture): (&ViewDepth, &wgpu::TextureView),
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("Axiom camera bind group"),
@@ -1412,6 +1428,10 @@ fn camera_group(
             wgpu::BindGroupEntry {
                 binding: 11,
                 resource: wgpu::BindingResource::TextureView(view_depth.view()),
+            },
+            wgpu::BindGroupEntry {
+                binding: 12,
+                resource: wgpu::BindingResource::TextureView(last_picture),
             },
         ],
     })
@@ -1574,6 +1594,7 @@ impl Renderer3d {
                 lamps(9),
                 texture(10, wgpu::TextureSampleType::Float { filterable: true }),
                 depths(11),
+                texture(12, wgpu::TextureSampleType::Float { filterable: true }),
             ],
         });
         let material_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -1614,6 +1635,7 @@ impl Renderer3d {
             mapped_at_creation: false,
         });
         let shadow_map = ShadowMap::new(device, mesh_buffers(), &material_layout);
+        let taker = Taker::new(device);
         let view_depth = ViewDepth::new(device, mesh_buffers(), &material_layout);
         let lamp_shadows = LampShadows::new(device);
         let environment_maps = EnvironmentMaps::new(device, &gpu.queue);
@@ -1625,7 +1647,7 @@ impl Renderer3d {
             &shadow_map,
             &environment_maps,
             (&lamps, &lamp_shadows),
-            &view_depth,
+            (&view_depth, &taker.empty),
         );
         let mut pictures = GpuPictures {
             quality: TEXTURE_QUALITY,
@@ -1686,6 +1708,9 @@ impl Renderer3d {
             shadows: ShadowSettings::default(),
             shadow_map,
             view_depth,
+            taker,
+            history: None,
+            seen_history: 0,
             lamp_shadows,
             lamp_maps: Default::default(),
             environment_maps,
@@ -1950,8 +1975,9 @@ impl Renderer3d {
                 &self.shadow_map,
                 &self.environment_maps,
                 (&self.lamps, &self.lamp_shadows),
-                &self.view_depth,
+                (&self.view_depth, &self.taker.empty),
             );
+            self.seen_history = 0;
         }
     }
 
@@ -1972,6 +1998,8 @@ impl Renderer3d {
         self.shadow_map.pipeline.hurry();
         if self.looks_around() {
             self.view_depth.pipeline.hurry();
+            self.taker.take.hurry();
+            self.taker.shrink.hurry();
         }
         let cutout = |mesh: &GpuMesh| mesh.settings.blend == Blend::Cutout;
         if self.meshes.entries.values().any(cutout) {
@@ -2000,6 +2028,8 @@ impl Renderer3d {
         self.shadow_map.cutout.begin();
         self.view_depth.pipeline.begin();
         self.view_depth.cutout.begin();
+        self.taker.take.begin();
+        self.taker.shrink.begin();
         self.effect_gpu.begin_rest();
         if self.can_skin() {
             self.skinner.pipeline().begin(&self.gpu.device);
@@ -2015,6 +2045,8 @@ impl Renderer3d {
         self.pipelines.of(Kind::Plain, hdr).pending()
             || self.shadow_map.pipeline.pending()
             || self.view_depth.pipeline.pending()
+            || self.taker.take.pending()
+            || self.taker.shrink.pending()
             || self.effect_gpu.compiling_sky()
             || self.post.as_ref().is_some_and(PostProcess::pending)
             || self
@@ -2515,6 +2547,7 @@ impl Renderer3d {
         let acquire_ms = start.elapsed().as_secs_f64() * 1000.0;
         let view = output.texture.create_view(&Default::default());
         let depth = self.depth.clone();
+        let mut history = self.history.take();
         let mut post = self.post.take();
         if self.post_settings.enabled && post.is_none() {
             post = Some(PostProcess::new(&self.gpu.device, self.gpu.config.format));
@@ -2523,6 +2556,8 @@ impl Renderer3d {
             FrameTarget {
                 view: &view,
                 depth: &depth,
+                texture: &output.texture,
+                history: &mut history,
                 post: post.as_mut(),
                 size,
                 viewport,
@@ -2533,6 +2568,7 @@ impl Renderer3d {
             Some(overlay),
         );
         self.post = post;
+        self.history = history;
         if let Err(error) = result {
             drop(view);
             self.gpu.give_back(output);
@@ -2576,6 +2612,7 @@ impl Renderer3d {
                 texture,
                 depth: depth_texture(&self.gpu.device, size),
                 post: target.take().and_then(|target| target.post),
+                history: None,
             });
         }
         let target = target.as_mut().expect("render target");
@@ -2586,6 +2623,8 @@ impl Renderer3d {
             FrameTarget {
                 view: &target.view,
                 depth: &target.depth,
+                texture: &target.texture,
+                history: &mut target.history,
                 post: target.post.as_mut(),
                 size,
                 viewport: [0, 0, size[0], size[1]],
@@ -2634,6 +2673,8 @@ impl Renderer3d {
         let FrameTarget {
             view,
             depth,
+            texture,
+            history,
             post: mut post_target,
             size,
             viewport,
@@ -2778,7 +2819,15 @@ impl Renderer3d {
                         .get(id)
                         .is_some_and(|m| m.settings.pbr.is_some())
                 });
-        let moved = looks && self.view_depth.fit(device, [width, height]);
+        let mut moved = looks && self.view_depth.fit(device, [width, height]);
+        if !looks {
+            *history = None;
+        }
+        let last = looks.then(|| History::of(history, device, [width, height]));
+        let last = last.as_deref();
+        let seen = last.map_or(0, |last| last.id);
+        moved |= std::mem::replace(&mut self.seen_history, seen) != seen;
+        let last_picture = last.map_or(&self.taker.empty, |last| &last.view);
         let first = &maps.first;
         if self
             .lamps
@@ -2794,7 +2843,7 @@ impl Renderer3d {
                 &self.shadow_map,
                 &self.environment_maps,
                 (&self.lamps, &self.lamp_shadows),
-                &self.view_depth,
+                (&self.view_depth, last_picture),
             );
         }
         let turn = match self.environment.source {
@@ -2871,6 +2920,16 @@ impl Renderer3d {
             ahead: {
                 let flat = f32::from(u8::from(camera.orthographic.is_some()));
                 ahead.extend(flat).to_array()
+            },
+            former: (last.and_then(|last| last.camera))
+                .unwrap_or(Mat4::IDENTITY)
+                .to_cols_array_2d(),
+            former_shape: {
+                let there = last.is_some_and(|last| last.camera.is_some());
+                // How large a metre is, up and down the picture.
+                let up = view_projection.row(1).truncate().length() * height as f32 / 4.0;
+                let levels = last.map_or(0, History::count) as f32 - 1.0;
+                [f32::from(u8::from(there)), up, levels.max(0.0), 0.0]
             },
         };
         self.gpu
@@ -3078,6 +3137,18 @@ impl Renderer3d {
                     )?;
                     if samples > 1 {
                         targets.finish(&mut encoder, color_view);
+                    }
+                    if let Some(history) = history.as_mut().filter(|_| looks) {
+                        let source = Source {
+                            view: color_view,
+                            shown: post.is_none().then_some(texture),
+                            from: [x, y],
+                            depth: self.view_depth.view(),
+                        };
+                        let (device, queue) = (&self.gpu.device, &self.gpu.queue);
+                        let camera = view_projection;
+                        self.taker
+                            .take(device, queue, &mut encoder, history, source, camera);
                     }
                 }
                 FramePass::BloomExtract
@@ -5255,6 +5326,123 @@ mod tests {
         }
     }
 
+    /// A black shiny thing in hands between sunlit walls, under a light sky,
+    /// while the camera turns bit by bit: its top has no dark spots with an
+    /// edge, and its brightness goes evenly from picture to picture.
+    #[test]
+    fn reflections_go_evenly_when_the_camera_turns() {
+        let Ok(context) = pollster::block_on(GpuContext::headless()) else {
+            eprintln!("no GPU adapter; skipped");
+            return;
+        };
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let mut renderer = pollster::block_on(Renderer3d::offscreen(&context, format)).unwrap();
+        let sky = [0.55, 0.7, 0.9];
+        renderer.set_background(sky).unwrap();
+        renderer.set_surroundings(Surroundings::Color(sky));
+        renderer
+            .set_lighting(Lighting {
+                direction: [0.3, 0.6, 1.0],
+                ..Lighting::default()
+            })
+            .unwrap();
+        let cube = axiom_assets::builtin::Primitive::Cube.asset().unwrap();
+        let mut material = |roughness: f32| {
+            let mesh = renderer.upload_asset(&cube).unwrap();
+            let settings = MaterialSettings {
+                pbr: Some(axiom_assets::PbrMaterial {
+                    metallic: 0.0,
+                    roughness,
+                    emissive: [0.0; 3],
+                }),
+                ..Default::default()
+            };
+            renderer.set_material(mesh, settings).unwrap();
+            mesh
+        };
+        let (black, sand) = (material(0.3), material(0.9));
+        let thing = |place: Mat4, [r, g, b]: [f32; 3], alpha: f32| Instance3d {
+            model: place.to_cols_array_2d(),
+            color: [r, g, b, alpha],
+            values: [0.0; 4],
+            glow: [0.0; 4],
+        };
+        let at = |x: f32, y: f32, z: f32, size: Vec3| {
+            Mat4::from_translation(Vec3::new(x, y, z)) * Mat4::from_scale(size)
+        };
+        let yellow = [0.75, 0.62, 0.4];
+        let world = [
+            thing(at(0.0, -0.5, 0.0, Vec3::new(80.0, 1.0, 80.0)), yellow, 1.0),
+            thing(at(-4.0, 1.5, -9.0, Vec3::new(5.0, 3.0, 0.5)), yellow, 1.0),
+            thing(at(4.5, 2.0, -11.0, Vec3::new(4.0, 4.0, 0.5)), yellow, 1.0),
+            thing(at(1.2, 0.6, -5.0, Vec3::new(1.2, 1.2, 1.2)), yellow, 1.0),
+        ];
+        renderer.set_front_view(Some(50.0));
+        const SIDE: [u32; 2] = [320, 240];
+        let mut target = None;
+        // The top of the thing on each picture of a turn.
+        let mut turn = |renderer: &mut Renderer3d, occlusion: f32| {
+            let settings = EnvironmentSettings {
+                enabled: true,
+                occlusion,
+                ..Default::default()
+            };
+            renderer.set_environment(settings).unwrap();
+            let mut tops = Vec::new();
+            for step in 0..40 {
+                let angle = (step as f32 - 20.0) * 0.5_f32.to_radians();
+                let round = Mat4::from_rotation_y(-angle);
+                let eye = Vec3::new(0.0, 1.6, 0.0);
+                let look = round.transform_vector3(Vec3::new(0.0, -0.05, -1.0));
+                let camera = Camera3d {
+                    eye: eye.into(),
+                    target: (eye + look).into(),
+                    ..Default::default()
+                };
+                let held = Mat4::from_translation(eye)
+                    * round
+                    * at(0.0, -0.13, -0.55, Vec3::new(0.24, 0.08, 0.5));
+                let held = [thing(held, [0.02; 3], crate::scene3d::IN_FRONT + 1.0)];
+                let batches: [(u32, &[Instance3d]); 2] = [(sand, &world), (black, &held)];
+                renderer
+                    .render_to(&mut target, SIDE, &batches, &camera)
+                    .unwrap();
+                let pixels = read_pixels(&context, target.as_ref().unwrap());
+                if let Ok(folder) = std::env::var("AXIOM_PICTURES") {
+                    let bytes: Vec<u8> = pixels.iter().flatten().copied().collect();
+                    let path = format!("{folder}/turn-{occlusion}-{step:02}.rgba");
+                    std::fs::write(path, bytes).unwrap();
+                }
+                let row = |y: usize| {
+                    let row = &pixels[y * 320 + 110..y * 320 + 210];
+                    row.iter().map(|own| i32::from(own[1])).collect::<Vec<_>>()
+                };
+                tops.push((150..178).map(row).collect::<Vec<_>>());
+            }
+            tops
+        };
+        let tops = turn(&mut renderer, 1.0);
+        // The first picture has none before it.
+        let tops = &tops[1..];
+        let mut edge = 0;
+        let mut jump = 0;
+        for (at, top) in tops.iter().enumerate() {
+            for (y, row) in top.iter().enumerate() {
+                for x in 2..row.len() {
+                    edge = edge.max((row[x] - row[x - 2]).abs());
+                }
+                if let Some(next) = tops.get(at + 1) {
+                    for (own, next) in row.iter().zip(&next[y]) {
+                        jump = jump.max((own - next).abs());
+                    }
+                }
+            }
+        }
+        println!("across two pixels {edge}, between pictures {jump}");
+        assert!(edge <= 9, "{edge}");
+        assert!(jump <= 9, "{jump}");
+    }
+
     /// A bevel narrower than a pixel has no row of bright dots on it.
     #[test]
     fn thin_edges_do_not_glitter() {
@@ -5504,7 +5692,7 @@ mod tests {
     #[test]
     fn light_uniform_matches_wgsl_layout() {
         assert_eq!(std::mem::size_of::<LightUniform>(), 64);
-        assert_eq!(std::mem::size_of::<CameraUniform>(), 1264);
+        assert_eq!(std::mem::size_of::<CameraUniform>(), 1344);
         assert_eq!(std::mem::offset_of!(CameraUniform, environment), 928);
         assert_eq!(std::mem::offset_of!(CameraUniform, local_lights), 416);
     }

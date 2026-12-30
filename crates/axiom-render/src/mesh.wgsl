@@ -31,6 +31,10 @@ struct Camera {
     suns: array<vec4<f32>, 6>,
     // Where the camera looks; w: 1 when it is orthographic.
     ahead: vec4<f32>,
+    // Where the camera was in the last picture; x: 1 when there is one, y: how
+    // many of its pixels a metre is a metre away, z: the last of its levels.
+    former: mat4x4<f32>,
+    former_shape: vec4<f32>,
 }
 @group(0) @binding(0) var<uniform> camera: Camera;
 @group(0) @binding(1) var shadow_depth: texture_depth_2d_array;
@@ -51,6 +55,9 @@ struct Camera {
 // What a view shows, first the world, then what is drawn over it: how far
 // away it is (gpu3d/view_depth.rs).
 @group(0) @binding(11) var view_depth: texture_depth_2d_array;
+// What the view showed last, each level half as large; alpha: how much of it
+// is the world (history.wgsl).
+@group(0) @binding(12) var last_picture: texture_2d<f32>;
 @group(1) @binding(0) var base_color: texture_2d<f32>;
 @group(1) @binding(1) var base_sampler: sampler;
 struct Material {
@@ -310,11 +317,12 @@ fn ambient_pbr(albedo: vec3<f32>, n: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
 }
 
 fn ambient_pbr_surface(albedo: vec3<f32>, n: vec3<f32>, v: vec3<f32>, metallic: f32, roughness: f32) -> vec3<f32> {
-    return ambient_pbr_among(albedo, n, v, metallic, roughness, 0.0);
+    return ambient_pbr_among(albedo, n, v, metallic, roughness, vec4<f32>(0.0));
 }
 
-// `hidden`: how much of what it reflects is no sky (sky_hidden).
-fn ambient_pbr_among(albedo: vec3<f32>, n: vec3<f32>, v: vec3<f32>, metallic: f32, roughness: f32, hidden: f32) -> vec3<f32> {
+// `near`: the light of what it reflects instead of the sky, and how much of
+// the reflection that is (reflected_near).
+fn ambient_pbr_among(albedo: vec3<f32>, n: vec3<f32>, v: vec3<f32>, metallic: f32, roughness: f32, near: vec4<f32>) -> vec3<f32> {
     let f0 = mix(vec3<f32>(0.04), albedo, metallic);
     if camera.environment.x < 0.5 {
         return albedo * (1.0 - metallic) * 0.15 + f0 * 0.06;
@@ -329,12 +337,8 @@ fn ambient_pbr_among(albedo: vec3<f32>, n: vec3<f32>, v: vec3<f32>, metallic: f3
     let diffuse = textureSampleLevel(env_diffuse, env_sampler, rotate_environment(n), 0.0).rgb * scale;
     let r = rotate_environment(reflect(-v, n));
     let sky = textureSampleLevel(env_specular, env_sampler, r, roughness * camera.environment_params.y).rgb * scale;
-    // What stands there instead has light from its own side, and is taken to
-    // be neither dark nor bright.
-    let thing = textureSampleLevel(env_diffuse, env_sampler, -r, 0.0).rgb * scale * 0.3;
-    let specular = mix(sky, thing, hidden);
-    return ((vec3<f32>(1.0) - f) * (1.0 - metallic) * albedo * diffuse + f * specular)
-        * camera.environment.y;
+    return ((vec3<f32>(1.0) - f) * (1.0 - metallic) * albedo * diffuse + f * sky * (1.0 - near.a))
+        * camera.environment.y + f * near.rgb;
 }
 
 // A picture of the material where it is seen; the sampler looks along surfaces
@@ -486,9 +490,30 @@ fn depth_pixel(clip: vec4<f32>) -> vec2<i32> {
     return vec2<i32>(vec2<f32>(at.x + 1.0, 1.0 - at.y) * 0.5 * size);
 }
 
-// How much something of a layer of the depths is in the way from a place, 0
-// to 1. The first step is `first` long, each one longer than the one before.
-fn in_the_way(origin: vec3<f32>, r: vec3<f32>, ahead: f32, first: f32, layer: i32) -> f32 {
+// The light of a place in the last picture, blurred over `wide` metres;
+// alpha: 0 when it was not there.
+fn seen_last(place: vec3<f32>, wide: f32) -> vec4<f32> {
+    let clip = camera.former * vec4<f32>(place, 1.0);
+    if camera.former_shape.x < 0.5 || clip.w <= 1e-4 {
+        return vec4<f32>(0.0);
+    }
+    let uv = vec2<f32>(clip.x, -clip.y) / clip.w * 0.5 + 0.5;
+    let level = log2(max(wide * camera.former_shape.y / clip.w, 1.0));
+    // Where something was before it, it is taken from around that.
+    let own = textureSampleLevel(last_picture, env_sampler, uv, min(level, camera.former_shape.z));
+    let around = textureSampleLevel(last_picture, env_sampler, uv, camera.former_shape.z);
+    let both = own + around * 0.05;
+    if both.a < 1e-3 {
+        return vec4<f32>(0.0);
+    }
+    return vec4<f32>(both.rgb / both.a, 1.0);
+}
+
+// What meets the way of a reflection in a layer of the depths: its light
+// times how much it is in the way, and that. `spread`: how wide the reflection
+// is a metre away; `shift`: 0 to 1, where between two steps to look. Light
+// that is not known is `else_light`.
+fn on_the_way(origin: vec3<f32>, n: vec3<f32>, r: vec3<f32>, ahead: f32, first: f32, spread: f32, shift: f32, layer: i32, else_light: vec3<f32>) -> vec4<f32> {
     var view = camera.view_projection;
     if layer == 1 {
         view = camera.front_projection;
@@ -498,7 +523,7 @@ fn in_the_way(origin: vec3<f32>, r: vec3<f32>, ahead: f32, first: f32, layer: i3
     let to_clip = view * vec4<f32>(r, 0.0);
     let room = from_clip.w * 0.98 - abs(from_clip.xy);
     if min(room.x, room.y) <= 0.0 {
-        return 0.0;
+        return vec4<f32>(0.0);
     }
     let far = ahead * 4.0 + 30.0;
     var end = far;
@@ -508,29 +533,44 @@ fn in_the_way(origin: vec3<f32>, r: vec3<f32>, ahead: f32, first: f32, layer: i3
         end = min(end, select(far, there.x / less.x, less.x > 1e-9));
         end = min(end, select(far, there.y / less.y, less.y > 1e-9));
     }
-    const STEPS = 14;
+    const STEPS = 12;
     let begin = min(first, end);
-    let growth = pow(end / begin, 1.0 / f32(STEPS - 1));
+    let growth = pow(end / begin, 1.0 / f32(STEPS));
     let onward = dot(r, camera.ahead.xyz);
-    var way = begin;
+    var way = begin * pow(growth, shift);
     var before = 0.0;
+    var above = -1.0;
     var hidden = 0.0;
+    var light = vec3<f32>(0.0);
     for (var i = 0; i < STEPS; i += 1) {
         let stride = way - before;
         let there = seen_ahead(depth_pixel(from_clip + to_clip * way), layer);
         let deep = ahead + onward * way - there - first * 0.5;
-        // Not what is far behind a thing: the reflection may pass there.
-        let near = smoothstep(0.0, stride * 0.5, deep) * (1.0 - smoothstep(stride * 2.0, stride * 4.0, deep));
-        hidden = max(hidden, near);
-        if hidden > 0.98 {
-            return 1.0;
+        // Soft where the reflection is wide. Not what is far behind a thing:
+        // the reflection may pass there.
+        let wide = way * spread;
+        let near = smoothstep(-0.5 * wide, stride * 0.5 + wide, deep)
+            * (1.0 - smoothstep(stride * 2.0, stride * 4.0 + wide, deep));
+        if near > hidden {
+            // Between the steps where it went in.
+            let met = mix(before, way, clamp(above / min(above - deep, -1e-6), 0.0, 1.0));
+            var own = vec4<f32>(0.0);
+            if layer == 0 {
+                own = seen_last(origin + r * met, met * spread);
+            }
+            light += mix(else_light, own.rgb, own.a) * (near - hidden);
+            hidden = near;
+            if hidden > 0.98 {
+                return vec4<f32>(light, hidden);
+            }
         }
+        above = min(deep, 0.0);
         before = way;
         way *= growth;
     }
-    // Down and off the picture: it meets the ground that is seen there, if
-    // it is lower.
-    if end < far && layer == 0 && r.y < 0.0 {
+    // Off the picture: things go on there as they are at its edge, but for
+    // what is above.
+    if end < far && layer == 0 {
         let place = origin + r * end;
         let there = seen_ahead(depth_pixel(from_clip + to_clip * end), 0);
         let onto = ahead + onward * end;
@@ -538,31 +578,75 @@ fn in_the_way(origin: vec3<f32>, r: vec3<f32>, ahead: f32, first: f32, layer: i3
         if camera.ahead.w > 0.5 {
             ground = place + camera.ahead.xyz * (there - onto);
         }
-        if ground.y < place.y + before * 0.3 {
-            hidden = max(hidden, smoothstep(0.0, 0.2, -r.y));
+        let own = seen_last(ground, there * 0.3);
+        var rest = 1.0 - smoothstep(-0.2, 0.4, r.y);
+        if own.a < 0.5 {
+            rest = smoothstep(0.0, 0.2, -r.y) * select(0.0, 1.0, ground.y < place.y + before * 0.3);
         }
+        // Not the surface itself, nor what is behind it; but a floor goes on
+        // to below it.
+        let above_it = dot(ground - origin, n) + first * 0.5;
+        // As exactly as pixels tell.
+        let over = sign(above_it) * max(abs(above_it) - first, 0.0) / max(length(ground - origin), 1e-6);
+        let sky = textureLoad(view_depth, depth_pixel(from_clip + to_clip * end), 0, 0) >= 1.0;
+        let below = smoothstep(0.0, 0.2, -r.y) * select(0.0, 1.0, !sky && ground.y < place.y + before * 0.3);
+        let there_is = max(smoothstep(0.0, 0.1, over), below * smoothstep(0.0, 0.1, -over));
+        rest *= (1.0 - hidden) * there_is;
+        light += mix(else_light, own.rgb, own.a) * rest;
+        hidden += rest;
     }
-    return hidden;
+    return vec4<f32>(light, hidden);
 }
 
-// How much of what a shiny place reflects is not the sky but something in the
-// picture: a floor, a wall, the thing itself. `pixel` is as far as the surface
-// goes within a pixel.
-fn sky_hidden(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, roughness: f32, pixel: f32, front: bool) -> f32 {
+// The mean over the four pixels that are drawn together.
+fn mean_of_four(value: vec4<f32>, at: vec2<f32>) -> vec4<f32> {
+    let side = 0.5 - vec2<f32>(vec2<i32>(at) % 2);
+    let row = value + side.x * dpdxFine(value);
+    return row + side.y * dpdyFine(row);
+}
+
+// What a shiny place reflects that is not the sky but something in the
+// picture, a floor, a wall, the thing itself: its light times how much of the
+// reflection it is, and that. `pixel` is as far as the surface goes within a
+// pixel, `at` the pixel.
+fn reflected_near(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, albedo: vec3<f32>, roughness: f32, pixel: f32, front: bool, at: vec2<f32>) -> vec4<f32> {
     // A rough surface reflects as much from everywhere.
     let share = (1.0 - smoothstep(0.5, 0.95, roughness)) * camera.light_color.w;
-    if share <= 0.0 {
-        return 0.0;
+    var sum = vec4<f32>(0.0);
+    if share > 0.0 {
+        let r = reflect(-v, n);
+        let ahead = max(dot(world - camera.eye.xyz, camera.ahead.xyz), 0.01);
+        let first = clamp(pixel * 1.5, ahead * 0.002, ahead * 0.05);
+        let origin = world + n * first * 0.5;
+        let alpha = roughness * roughness;
+        // What is taken for light that is not known: neither dark nor bright;
+        // a thing that shows itself has its own colour.
+        let around = textureSampleLevel(env_diffuse, env_sampler, -rotate_environment(r), 0.0).rgb
+            * camera.environment_params.x * camera.environment.y;
+        let across = safe_normalize(cross(r, select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(r.y) > 0.9)));
+        let up = cross(r, across);
+        // Each of four neighbours looks three other ways, twelve in all.
+        let corner = vec2<i32>(at) % 2;
+        let own = f32(corner.x + 2 * corner.y);
+        const WAYS = 3;
+        for (var i = 0; i < WAYS; i += 1) {
+            let turn = 6.2831853 * (f32(i) / 3.0 + own / 12.0);
+            let part = (f32(i) * 4.0 + own * 2.6 % 4.0 + 0.5) / 12.0 * 0.75;
+            let wide = 2.0 * alpha * sqrt(part / (1.0 - part));
+            var way = safe_normalize(r + (across * cos(turn) + up * sin(turn)) * wide);
+            // None goes into the surface.
+            way -= n * min(dot(way, n), 0.0) * 2.0;
+            let shift = (f32(i) + own * 0.75) / 3.0;
+            let shown = on_the_way(origin, n, way, ahead, first, alpha * 0.5, shift, 0, around * 0.3);
+            sum += shown;
+            if front {
+                let itself = around * (albedo * 0.5 + 0.08);
+                sum += (1.0 - shown.a) * on_the_way(origin, n, way, ahead, first, alpha * 0.5, shift, 1, itself);
+            }
+        }
+        sum *= share / f32(WAYS);
     }
-    let r = reflect(-v, n);
-    let ahead = max(dot(world - camera.eye.xyz, camera.ahead.xyz), 0.01);
-    let first = clamp(pixel * 1.5, ahead * 0.002, ahead * 0.05);
-    let origin = world + n * first * 0.5;
-    var hidden = in_the_way(origin, r, ahead, first, 0);
-    if front && hidden < 1.0 {
-        hidden = max(hidden, in_the_way(origin, r, ahead, first, 1));
-    }
-    return hidden * share;
+    return mean_of_four(sum, at);
 }
 
 // The light a place sends to the eye; `texel` is of its picture.
@@ -615,11 +699,11 @@ fn lit(in: VertexOut, hdr: bool, texel: vec4<f32>) -> vec4<f32> {
     let directional = camera.light_color.rgb * camera.light_direction_intensity.w;
     var linear: vec3<f32>;
     if pbr {
-        var hidden = 0.0;
+        var near = vec4<f32>(0.0);
         if camera.light_color.w > 0.0 {
-            hidden = sky_hidden(in.world, n, view, roughness, pixel, in.front > 0.5);
+            near = reflected_near(in.world, n, view, albedo, roughness, pixel, in.front > 0.5, in.clip.xy);
         }
-        linear = ambient_pbr_among(albedo, n, view, metallic, roughness, hidden) * open
+        linear = ambient_pbr_among(albedo, n, view, metallic, roughness, near) * open
                + pbr_direct_surface(albedo, n, light, view, directional, metallic, roughness) * visibility
                + select(material.emissive.rgb, in.glow.rgb, in.glow.a > 0.5) * glowing;
     } else {
