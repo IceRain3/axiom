@@ -96,7 +96,14 @@ impl Prefab {
         for ui in interfaces.filter_map(|object| object.ui.as_mut()) {
             axiom_game::ui_text::renew(root, ui);
         }
+        prefab.clip.refresh_material_files(root);
         Ok(prefab)
+    }
+
+    /// The material files the prefab has copies of.
+    pub(crate) fn material_files(&self) -> impl Iterator<Item = &str> {
+        let names = self.clip.materials.keys().map(String::as_str);
+        names.filter(|name| crate::is_material_file(name))
     }
 
     /// Write the file (through a temporary file, so a failure leaves the

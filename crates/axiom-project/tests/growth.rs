@@ -1370,3 +1370,42 @@ fn an_agent_made_before_the_floors_walks_on_them() {
         assert!(lines.is_empty(), "{name}: {lines:?}");
     }
 }
+
+/// A prefab made while the game runs has its material as the file is then.
+#[test]
+fn prefabs_made_later_have_materials_as_they_are() {
+    use axiom_assets::surfaces::{MaterialFile, SurfaceMaterial};
+    use axiom_game::growth::Growth;
+    let bench = Bench::new("material");
+    let of = |red: f32| SurfaceMaterial {
+        tint: [red, 0.0, 0.0, 1.0],
+        ..Default::default()
+    };
+    MaterialFile::save(&bench.root, "Glow.amat", &of(1.0)).unwrap();
+    let mut prefab = Prefab::load(&bench.root, "Prefabs/Shot.aprefab").unwrap();
+    let object = &mut prefab.clip.objects[0];
+    (object.asset, object.empty) = (Some("__axiom_builtin__/cube.json".into()), false);
+    object.material = Some("Glow.amat".into());
+    prefab.clip.materials.insert("Glow.amat".into(), of(1.0));
+    prefab.save(&bench.root, "Prefabs/Shot.aprefab").unwrap();
+    // Its name is put together: nothing is prepared at the start.
+    let mut game = bench.play(
+        r#"fn update(ctx) {
+            if ctx.frame % 40 == 5 { for at in 0..12 { ctx.instantiate("Prefabs/Sh" + "ot"); } }
+        }"#,
+    );
+    let mut seen = Vec::new();
+    for tick in 0..400 {
+        run(&mut game, 1);
+        if tick == 100 {
+            MaterialFile::save(&bench.root, "Glow.amat", &of(0.25)).unwrap();
+        }
+        for news in game.game().drain_growth() {
+            if let Growth::Joined(content, _) = news {
+                let project = content.downcast::<Project>().unwrap();
+                seen.push(project.surfaces.materials["Glow.amat"].tint[0]);
+            }
+        }
+    }
+    assert_eq!((seen[0], seen[seen.len() - 1]), (1.0, 0.25), "{seen:?}");
+}

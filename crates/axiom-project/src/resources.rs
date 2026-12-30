@@ -139,7 +139,8 @@ impl Project {
         }
         let project = Project::load(&axiom_assets::resolve_file(root, Path::new(&path))?)?;
         // Its prefabs may have been edited since it was saved.
-        Ok(project.renewed(root).follow_prefabs(root).0)
+        let project = project.renewed(root).follow_prefabs(root).0;
+        Ok(project.with_material_files(root).unwrap_or(project))
     }
 
     /// The scenes this one leads to, directly or through others, by file.

@@ -279,9 +279,12 @@ fn renumbered(clip: &ObjectClip, numbers: &BTreeMap<u32, u32>) -> Result<ObjectC
 }
 
 impl Prefab {
-    /// A short name of what is in the file; another for every change.
+    /// A short name of what is in the file; another for every change. Copies
+    /// of material files are not part of it.
     pub fn stamp(&self) -> String {
-        let text = serde_json::to_vec(&self.clip).unwrap_or_default();
+        let mut clip = self.clip.clone();
+        clip.materials.retain(|name, _| !is_material_file(name));
+        let text = serde_json::to_vec(&clip).unwrap_or_default();
         let mut hash = 0xcbf2_9ce4_8422_2325_u64;
         for byte in text {
             hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);

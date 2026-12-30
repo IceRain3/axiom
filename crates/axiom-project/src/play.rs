@@ -113,6 +113,21 @@ fn default_count(objects: usize) -> usize {
     }
 }
 
+/// Kinds of prefabs with a whole stock each. When scripts name more, as in a
+/// table of weapons, all share what these would have: a level is not to wait
+/// for hundreds of copies few of which are made. A kind that runs low gets
+/// more while the game runs.
+const FULL_STOCKS: usize = 8;
+
+/// The stock of one of `kinds` prefabs nobody told the number of.
+fn shared_count(objects: usize, kinds: usize) -> usize {
+    let whole = default_count(objects);
+    match kinds > FULL_STOCKS {
+        true => (whole * FULL_STOCKS / kinds).max(2),
+        false => whole,
+    }
+}
+
 fn prefab_paths(value: &Value, out: &mut BTreeMap<String, usize>) {
     match value {
         Value::String(text) if text.ends_with(".aprefab") => {
@@ -195,9 +210,13 @@ impl Project {
     pub fn for_play(&self, root: &Path) -> Result<Playable> {
         // Without fonts (a build with no window) they stay as they are.
         if self.ui.texts.values().any(|text| text.line_sized) {
-            return self.clone().renewed(root).playable(root);
+            let new = self.clone().renewed(root);
+            return new.with_material_files(root).unwrap_or(new).playable(root);
         }
-        self.playable(root)
+        match self.with_material_files(root) {
+            Some(new) => new.playable(root),
+            None => self.playable(root),
+        }
     }
 
     fn playable(&self, root: &Path) -> Result<Playable> {
@@ -277,11 +296,12 @@ impl Project {
                 broken,
             });
         }
+        let kinds = wanted.values().filter(|(_, count)| *count == 0).count();
         let mut counts: BTreeMap<&str, usize> = wanted
             .iter()
             .map(|(path, (prefab, count))| {
                 let count = if *count == 0 {
-                    default_count(prefab.clip.objects.len())
+                    shared_count(prefab.clip.objects.len(), kinds)
                 } else {
                     *count
                 };
@@ -574,6 +594,78 @@ mod tests {
         project.scripts.insert(1, vec![gun]);
         project.validated_scene().unwrap();
         project
+    }
+
+    /// Many kinds of prefabs named in a table share what a few would have; a
+    /// number somebody wrote is kept.
+    #[test]
+    fn many_kinds_of_prefabs_share_their_stock() {
+        let root = folder("table");
+        let project = arsenal(&root);
+        let spark = Prefab::load(&root, "Spark.aprefab").unwrap();
+        let play = |kinds: usize| {
+            let names: Vec<String> = (0..kinds).map(|at| format!("\"W{at}.aprefab\"")).collect();
+            for at in 0..kinds {
+                spark.save(&root, &format!("W{at}.aprefab")).unwrap();
+            }
+            let table = format!(
+                "fn prefabs() {{ #{{ \"Spark\": 100 }} }} fn arms() {{ [{}] }}",
+                names.join(", ")
+            );
+            std::fs::write(root.join("Scripts/Gun.rhai"), table).unwrap();
+            let playable = project.for_play(&root).unwrap();
+            assert!(playable.warnings.is_empty(), "{:?}", playable.warnings);
+            let pools = &playable.project.pools;
+            let count = |path: &str| {
+                let pool = pools.iter().find(|pool| pool.path == path);
+                pool.unwrap_or_else(|| panic!("no {path}")).roots.len()
+            };
+            (count("W0.aprefab"), count("Spark.aprefab"), pools.len())
+        };
+        assert_eq!(play(3), (64, 100, 5));
+        let (each, told, all) = play(43);
+        assert_eq!((told, all), (100, 45));
+        assert!((2..=12).contains(&each), "{each}");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// What a material file says goes before the copies in prefabs and
+    /// scenes; those are for when it is gone.
+    #[test]
+    fn material_files_go_before_copies_of_them() {
+        use axiom_assets::surfaces::{MaterialFile, SurfaceMaterial};
+        let root = folder("copies");
+        let mut project = arsenal(&root);
+        let of = |red: f32| SurfaceMaterial {
+            tint: [red, 0.0, 0.0, 1.0],
+            ..Default::default()
+        };
+        MaterialFile::save(&root, "Glow.amat", &of(1.0)).unwrap();
+        let mut prefab = Prefab::load(&root, "Bullet.aprefab").unwrap();
+        let cube = axiom_assets::builtin::Primitive::Cube.path();
+        let object = &mut prefab.clip.objects[0];
+        (object.asset, object.empty) = (Some(cube.into()), false);
+        object.material = Some("Glow.amat".into());
+        prefab.clip.materials.insert("Glow.amat".into(), of(1.0));
+        prefab.save(&root, "Bullet.aprefab").unwrap();
+        let stamp = prefab.stamp();
+        // The scene has a copy as well.
+        let materials = &mut project.surfaces.materials;
+        materials.insert("Glow.amat".into(), of(1.0));
+        let played = |project: &Project| {
+            let play = project.for_play(&root).unwrap().project;
+            play.surfaces.materials["Glow.amat"].tint[0]
+        };
+        assert_eq!(played(&project), 1.0);
+        MaterialFile::save(&root, "Glow.amat", &of(0.25)).unwrap();
+        assert_eq!(played(&project), 0.25);
+        project.surfaces.materials.clear();
+        assert_eq!(played(&project), 0.25);
+        let read = Prefab::load(&root, "Bullet.aprefab").unwrap();
+        assert_eq!(read.stamp(), stamp, "it is no change of the prefab");
+        std::fs::remove_file(root.join("Glow.amat")).unwrap();
+        assert_eq!(played(&project), 1.0);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     /// A character with a collider larger than its capsule and a Rigidbody

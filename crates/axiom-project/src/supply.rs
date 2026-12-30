@@ -154,7 +154,13 @@ impl Parts {
     /// A prefab, read once: a wave of instances takes several builds.
     fn prefab(&self, path: &str) -> Result<Arc<Prefab>> {
         let file = Prefab::file(&self.root, path)?;
-        let load = || Ok((Prefab::load(&self.root, path)?, Vec::new()));
+        let load = || {
+            let prefab = Prefab::load(&self.root, path)?;
+            // Another copy when one of its materials is edited.
+            let files = prefab.material_files().map(|name| self.root.join(name));
+            let files = files.collect();
+            Ok((prefab, files))
+        };
         let prefab = self.prefabs.get(&file, load)?;
         let read = self.read.lock();
         let mut read = read.unwrap_or_else(PoisonError::into_inner);
@@ -194,7 +200,6 @@ impl Parts {
             }
             Wanted::Scene(path) => {
                 let scene = Project::load_named_scene(&self.root, path)?;
-                let (scene, _) = scene.refresh_material_files(&self.root);
                 scene.under_one(path)?.export_objects(&[scene.high_id + 1])
             }
         }

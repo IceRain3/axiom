@@ -4,6 +4,27 @@ use axiom_assets::surfaces::{is_material_file, validate_name, MaterialFile, Surf
 use axiom_core::{Error, Result};
 use std::path::Path;
 
+/// The material as its file has it; the copy stays when there is none.
+fn refresh(root: &Path, name: &str, copy: &mut SurfaceMaterial) -> bool {
+    match MaterialFile::load(root, name) {
+        Ok(file) if file != *copy => {
+            *copy = file;
+            true
+        }
+        _ => false,
+    }
+}
+
+impl crate::ObjectClip {
+    pub(crate) fn refresh_material_files(&mut self, root: &Path) {
+        for (name, copy) in &mut self.materials {
+            if is_material_file(name) {
+                refresh(root, name, copy);
+            }
+        }
+    }
+}
+
 impl Project {
     pub(crate) fn validate_surfaces(&self) -> Result<()> {
         self.surfaces.validate()?;
@@ -100,6 +121,21 @@ impl Project {
             .keys()
             .map(String::as_str)
             .filter(|name| is_material_file(name))
+    }
+
+    /// Material files as they are now, for a game: the copies in a scene are
+    /// for when the files are gone. None when nothing is different.
+    pub(crate) fn with_material_files(&self, root: &Path) -> Option<Self> {
+        let mut materials = self.surfaces.materials.clone();
+        let mut changed = false;
+        for (name, copy) in &mut materials {
+            changed |= is_material_file(name) && refresh(root, name, copy);
+        }
+        changed.then(|| {
+            let mut out = self.clone();
+            out.surfaces.materials = materials;
+            out
+        })
     }
 
     /// Re-read every used material file. A file that cannot be read keeps
