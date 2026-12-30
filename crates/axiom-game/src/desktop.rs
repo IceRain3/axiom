@@ -196,6 +196,47 @@ impl FromScript {
     }
 }
 
+/// How an object is drawn, found without its files and components.
+enum Quick {
+    Drawn(usize, Instance3d),
+    Unseen,
+    /// It takes a closer look.
+    Unknown,
+}
+
+fn quick(
+    known: &[Option<Slot>],
+    object: &crate::RenderObject<'_>,
+    forgotten: u64,
+    hidden: &BTreeSet<u32>,
+) -> Quick {
+    // A level of a LOD Group that is not shown: the others go on as they do.
+    if hidden.contains(&object.node) {
+        return Quick::Unseen;
+    }
+    let slot = object.place.and_then(|at| known.get(at)?.as_ref());
+    let Some(slot) = slot.filter(|slot| slot.is_of(object.node, object.asset)) else {
+        return Quick::Unknown;
+    };
+    let (shown, own) = (slot.shown, object.mesh.is_some() || object.model.is_some());
+    let given = slot.given.as_ref();
+    let given = given.filter(|given| object.mesh.is_none() && given.is_of(object, forgotten));
+    if let (Some(given), Some(draw)) = (given, shown.draw) {
+        return Quick::Drawn(given.batch, instance_of(object, draw, given.tint));
+    }
+    if own {
+        return Quick::Unknown;
+    }
+    match (shown.batch, shown.draw) {
+        _ if shown.hidden => Quick::Unseen,
+        (_, None) => Quick::Unseen,
+        (Some((batch, look)), Some(draw)) if object.material.is_none() => {
+            Quick::Drawn(batch, instance_of(object, draw, look.1))
+        }
+        _ => Quick::Unknown,
+    }
+}
+
 impl Slot {
     fn is_of(&self, node: u32, asset: Option<&str>) -> bool {
         // The game keeps the name where it is for as long as the object is.
@@ -2432,29 +2473,10 @@ impl DesktopGame {
                 let Some(object) = objects.get(at) else {
                     continue;
                 };
-                let slot = object.place.and_then(|at| known.get(at)?.as_ref());
-                let slot = slot.filter(|slot| slot.is_of(object.node, object.asset));
-                let shown = slot.map(|slot| slot.shown);
-                let given = slot.and_then(|slot| slot.given.as_ref());
-                let given = given.filter(|given| given.is_of(&object, forgotten));
-                let own = object.mesh.is_some() || object.model.is_some();
-                match shown {
-                    Some(Shown {
-                        draw: Some(draw), ..
-                    }) if given.is_some() && object.mesh.is_none() && lod_hidden.is_empty() => {
-                        if let Some(given) = given {
-                            plain.push((given.batch, instance_of(&object, draw, given.tint)));
-                        }
-                    }
-                    Some(shown) if !own && (shown.hidden || shown.draw.is_none()) => {}
-                    Some(Shown {
-                        batch: Some((batch, look)),
-                        draw: Some(draw),
-                        ..
-                    }) if !own && object.material.is_none() && lod_hidden.is_empty() => {
-                        plain.push((batch, instance_of(&object, draw, look.1)));
-                    }
-                    _ => rest.push(at),
+                match quick(known, &object, forgotten, &lod_hidden) {
+                    Quick::Drawn(batch, instance) => plain.push((batch, instance)),
+                    Quick::Unseen => {}
+                    Quick::Unknown => rest.push(at),
                 }
             }
         };
@@ -3510,6 +3532,15 @@ mod tests {
         let given = slots.objects[3].as_ref().unwrap().given.as_ref().unwrap();
         assert_eq!((given.batch, given.tint), (0, [0.5; 4]));
         assert!(given.is_of(&cube, 0));
+        // Hidden levels of other objects do not send it the long way.
+        for hidden in [BTreeSet::new(), BTreeSet::from([8, 9])] {
+            let way = |forgotten| quick(&slots.objects, &cube, forgotten, &hidden);
+            assert!(matches!(way(0), Quick::Drawn(0, _)));
+            assert!(matches!(way(1), Quick::Unknown));
+        }
+        let own = BTreeSet::from([7]);
+        let way = quick(&slots.objects, &cube, 0, &own);
+        assert!(matches!(way, Quick::Unseen));
         assert!(!given.is_of(&cube, 1), "looks went away");
         assert!(!given.is_of(&object(7, Some("Sphere"), Some("red.amat")), 0));
         assert!(!given.is_of(&object(7, Some("Cube"), None), 0));
