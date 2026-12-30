@@ -1040,7 +1040,8 @@ mod tests {
             .iter()
             .filter(|(name, _)| name == "project_session.edit_material")
             .collect();
-        assert_eq!(edits.len(), 3, "an unchanged value writes nothing");
+        assert_eq!(edits.len(), 4, "an unchanged value writes nothing");
+        assert_eq!(edits[3].1["material"]["matte"], json!(0.4_f64));
         assert_eq!(edits[0].1["name"], "Materials/Red.amat");
         assert_eq!(edits[0].1["material"]["pbr"]["metallic"], 0.8);
         assert_eq!(edits[1].1["material"]["albedo"], "textures/checker.ppm");

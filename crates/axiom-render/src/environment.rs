@@ -419,7 +419,7 @@ mod tests {
         }
         let there = reflection_table().as_chunks::<2>().0;
         assert_eq!(there.len(), wanted.len());
-        for (own, wanted) in there.zip(wanted) {
+        for (own, wanted) in there.iter().zip(wanted) {
             let own = half_back(u16::from_le_bytes(*own));
             assert!((own - half_back(wanted)).abs() < 0.001);
         }
