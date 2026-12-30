@@ -65,6 +65,8 @@ pub(crate) enum WindowRequest {
     Build(bool),
     NewProject(PathBuf),
     Open(PathBuf),
+    /// Open a prefab, after a scene that is on its way.
+    OpenPrefab(String),
 }
 
 #[derive(Debug, Default, PartialEq)]
@@ -167,6 +169,8 @@ pub struct ProjectSession {
     prefab_auto_save: bool,
     /// What the window is to do about prefabs, after its questions.
     prefab_request: Option<PrefabRequest>,
+    /// A prefab to open once the scene that was asked for is there.
+    prefab_next: Option<String>,
     /// How many documents were open beside a scene.
     documents: u64,
     /// What came to the scene that is no edit of it, and how much of that
@@ -458,6 +462,7 @@ impl ProjectSession {
             prefab_mode: None,
             prefab_auto_save: false,
             prefab_request: None,
+            prefab_next: None,
             documents: 0,
             followed: Vec::new(),
             play_followed: 0,
@@ -3080,12 +3085,14 @@ impl ProjectSession {
             }
             MaterialFile::save(&self.root, name, &material)?;
             self.files_changed();
-            return match candidate {
+            let result = match candidate {
                 Some(candidate) if candidate.surfaces != self.project.surfaces => {
                     self.commit_component(candidate)
                 }
                 _ => Ok(()),
             };
+            self.with_scene(|session| session.material_in_game(name, &material));
+            return result;
         }
         let candidate = self.project.stage_edit_material(name, material)?;
         if candidate.surfaces == self.project.surfaces {
@@ -3093,6 +3100,27 @@ impl ProjectSession {
         }
         self.check(&candidate)?;
         self.commit_component(candidate)
+    }
+
+    /// A material file was written while the game runs: what scripts made has
+    /// it too, though the scene may not.
+    fn material_in_game(&mut self, name: &str, material: &axiom_assets::surfaces::SurfaceMaterial) {
+        let differs = |project: &Project| {
+            let own = project.surfaces.materials.get(name);
+            own.is_some_and(|own| own != material)
+        };
+        for joined in &mut self.joined {
+            if differs(joined) {
+                let project = std::sync::Arc::make_mut(joined);
+                let materials = &mut project.surfaces.materials;
+                materials.insert(name.to_owned(), material.clone());
+            }
+        }
+        // One that the scene has came with its own change.
+        let shown = self.shown.as_ref();
+        if shown.is_some_and(|(revision, shown)| *revision == self.revision && differs(shown)) {
+            self.show_again();
+        }
     }
 
     pub fn request_delete(&mut self, id: u32) {
@@ -3319,6 +3347,7 @@ impl ProjectSession {
             prefab_mode: None,
             prefab_auto_save: self.prefab_auto_save,
             prefab_request: None,
+            prefab_next: self.prefab_next.take(),
             documents: self.documents,
             followed: Vec::new(),
             play_followed: 0,

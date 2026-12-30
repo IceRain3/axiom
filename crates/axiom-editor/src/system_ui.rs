@@ -478,7 +478,7 @@ impl Menu {
         });
         self.delete_confirmation(ctx, session);
         self.file_delete_confirmation(ctx, session);
-        self.open_confirmation(ctx);
+        self.open_confirmation(ctx, session);
         self.prefab_questions(ctx, session);
         if self.system_dialog {
             // The editor keeps running while a system dialog is open, but
@@ -547,7 +547,7 @@ impl Menu {
         }
     }
 
-    fn open_confirmation(&mut self, ctx: &egui::Context) {
+    fn open_confirmation(&mut self, ctx: &egui::Context, session: &mut ProjectSession) {
         let Some(path) = &self.pending_open else {
             return;
         };
@@ -581,6 +581,9 @@ impl Menu {
                     self.open_now = Some(path);
                 } else {
                     self.status = "Открытие отменено".into();
+                    if let Err(error) = session.open_waiting_prefab() {
+                        self.status = format!("Ошибка префаба: {error}");
+                    }
                 }
             }
             ctx.request_repaint();
@@ -2020,6 +2023,9 @@ impl Desktop<'_> {
                 Err(error) => format!("Ошибка открытия сцены: {error}"),
             };
             let opened = result.is_ok().then(|| session.plugin_data().clone());
+            if let Err(error) = session.open_waiting_prefab() {
+                self.ui.status = format!("Ошибка префаба: {error}");
+            }
             if let Some(data) = opened {
                 if let Some(message) = crate::wasm_panels::import_data(engine, &data) {
                     self.ui.status = message;
@@ -2050,6 +2056,15 @@ impl Desktop<'_> {
         let command = match request {
             WindowRequest::NewProject(path) => return self.control_new_project(path),
             WindowRequest::Open(path) => return self.control_open(&path),
+            WindowRequest::OpenPrefab(path) => {
+                self.settle_scene()?;
+                let services = self.app.engine_mut().services_mut();
+                let session = services
+                    .get_mut::<ProjectSession>()
+                    .ok_or_else(|| Error("project session unavailable".into()))?;
+                session.open_prefab(&path)?;
+                return Ok(serde_json::json!({"opened": true, "prefab": session.prefab_state()}));
+            }
             WindowRequest::Build(run) => {
                 self.settle_scene()?;
                 let services = self.app.engine_mut().services_mut();

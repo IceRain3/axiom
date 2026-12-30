@@ -419,6 +419,36 @@ impl SkinnedMesh {
         self.deformer.bind_bounds()
     }
 
+    /// The box in the world around the mesh as its bones are; None while a
+    /// bone has no place.
+    pub fn posed_bounds(
+        &self,
+        world: impl Fn(u32) -> Option<Mat4>,
+    ) -> Option<(glam::Vec3, glam::Vec3)> {
+        use glam::Vec3;
+        let (mut low, mut high) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
+        let boxes = self.deformer.joint_boxes();
+        let binds = self.deformer.inverse_binds();
+        for ((joint, own), bind) in self.joints.iter().zip(boxes).zip(binds) {
+            let Some((from, to)) = own else {
+                continue;
+            };
+            let place = world(*joint)? * *bind;
+            for corner in 0..8 {
+                let pick = |axis: usize| {
+                    if corner >> axis & 1 == 0 {
+                        from[axis]
+                    } else {
+                        to[axis]
+                    }
+                };
+                let at = place.transform_point3(Vec3::new(pick(0), pick(1), pick(2)));
+                (low, high) = (low.min(at), high.max(at));
+            }
+        }
+        (low.is_finite() && high.is_finite()).then_some((low, high))
+    }
+
     /// Nodes whose world matrices the deformation reads.
     pub fn inputs(&self) -> impl Iterator<Item = u32> + '_ {
         std::iter::once(self.node).chain(self.joints.iter().copied())

@@ -23,7 +23,7 @@ Everything works as in a scene: the Inspector, moving, children, components, mat
 
 The scene waits as it was: with its camera, selection, history and unsaved changes. Its instances are updated as soon as the prefab is saved. Other scenes are updated when they are opened in the editor, loaded by the game or built.
 
-A change of a material file `.amat` works at once and everywhere, even when the prefab is closed without saving.
+A change of a material file `.amat` works at once and everywhere, even when the prefab is closed without saving. The prefab also has a copy of the material, for when the file itself is gone.
 
 ## Overrides
 

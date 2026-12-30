@@ -2955,7 +2955,17 @@ impl Viewport {
 
     /// Go to a view of some objects with all that is under them.
     fn frame(&mut self, session: &ProjectSession, ids: &[u32]) {
-        let sphere = sphere_of(session.shown_project(), ids, &self.objects, &self.worlds);
+        // Models with bones are where the bones have them.
+        let mut shapes = self.objects.clone();
+        for (id, model, bounds) in &mut shapes {
+            let skin = self.skins.get(id);
+            let posed =
+                skin.and_then(|slot| slot.mesh.posed_bounds(|id| self.worlds.get(&id).copied()));
+            if let Some((min, max)) = posed {
+                (*model, *bounds) = (Mat4::IDENTITY, Bounds { min, max });
+            }
+        }
+        let sphere = sphere_of(session.shown_project(), ids, &shapes, &self.worlds);
         if let Some((center, radius)) = sphere {
             let mut there = self.orbit;
             there.frame(center, radius);
@@ -5503,6 +5513,57 @@ mod tests {
         assert!(session.revision() != revision && !session.is_dirty());
         let (high, red) = shown(&mut viewport, &session);
         assert!((high - 2.0).abs() < 1e-4 && red == 200, "{high} {red}");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A model with bones is where they have it, not where its mesh was made.
+    #[test]
+    fn models_with_bones_are_framed_as_they_stand() {
+        let Ok(context) = pollster::block_on(GpuContext::headless()) else {
+            eprintln!("no GPU adapter; skipped");
+            return;
+        };
+        let root = std::env::temp_dir().join(format!("axiom-framed-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("Models")).unwrap();
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/gltf/skin.gltf");
+        std::fs::copy(source, root.join("Models/skin.gltf")).unwrap();
+        use crate::authoring::{models, prefabs};
+        let mut session = ProjectSession::new(&root).unwrap();
+        let prefab = models::prefab_for(&mut session, "Models/skin.gltf").unwrap();
+        let id = prefabs::instantiate(&mut session, &prefab, None, None).unwrap();
+        let mut view = Viewport::new(&context, wgpu::TextureFormat::Rgba8Unorm).unwrap();
+        view.sync(&session);
+        let (node, joint) = {
+            let slot = view.skins.values().next().expect("a mesh with bones");
+            (slot.mesh.node, slot.mesh.joints[0])
+        };
+        let framed = |view: &mut Viewport, session: &ProjectSession| {
+            view.sync(session);
+            view.frame(session, &[id]);
+            let there = view.glide.expect("it goes there").1;
+            let worlds = view.worlds.clone();
+            let slot = &view.skins[&node];
+            let (low, high) = slot
+                .mesh
+                .posed_bounds(|id| worlds.get(&id).copied())
+                .unwrap();
+            assert!(
+                (there.target - (low + high) * 0.5).length() < 0.01,
+                "{:?}",
+                there.target
+            );
+            assert!(there.distance > (high - low).length() * 0.5);
+            high
+        };
+        let before = framed(&mut view, &session);
+        // The bones go up; the object of the mesh stays.
+        let nodes = &session.project().scene.nodes;
+        let node = nodes.iter().find(|node| node.id == joint).unwrap().clone();
+        let mut there = node.transform;
+        there.translation[1] += 5.0;
+        session.edit_node(joint, node.name, there).unwrap();
+        let after = framed(&mut view, &session);
+        assert!(after.y > before.y + 1.0, "{before} {after}");
         std::fs::remove_dir_all(&root).unwrap();
     }
 

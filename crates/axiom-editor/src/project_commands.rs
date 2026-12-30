@@ -4533,14 +4533,16 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
     }
     context.command(
         "open_prefab",
-        "Open a .aprefab file for editing (Prefab Mode): the Hierarchy and the Scene tab show only its objects, all other commands work on them, save writes the file and updates the instances of the scene, undo has a history of its own. The scene is put aside with its changes, history and running game. An open prefab with unsaved changes is an error on the control channel; elsewhere the window asks the user first and the reply is {opened: false, waiting}. Returns {opened, prefab: {path, name, root, dirty, auto_save, changed_outside, playing}}.",
+        "Open a .aprefab file for editing (Prefab Mode): the Hierarchy and the Scene tab show only its objects, all other commands work on them, save writes the file and updates the instances of the scene, undo has a history of its own. The scene is put aside with its changes, history and running game. An open prefab with unsaved changes is an error on the control channel; elsewhere the window asks the user first and the reply is {opened: false, waiting}. A scene that is being opened comes first. Returns {opened, prefab: {path, name, root, dirty, auto_save, changed_outside, playing}}.",
         json!({"type":"object","properties":{"path":{"type":"string","description":".aprefab file"}},"required":["path"],"additionalProperties":false}),
         json!({"type":"object"}),
         |services, input| {
             let FilePath { path } = parse(input)?;
             let session = session_mut(services)?;
             if session.hears_control() {
-                session.open_prefab(&path)?;
+                // The window opens a scene that is on its way first.
+                session.ask_window(crate::shell::WindowRequest::OpenPrefab(path))?;
+                return Ok(Value::Null);
             } else if session.request_prefab(PrefabRequest::Open(path))? {
                 return Ok(json!({"opened": false, "waiting": "the open prefab has unsaved changes: the editor's window asks the user about them"}));
             }

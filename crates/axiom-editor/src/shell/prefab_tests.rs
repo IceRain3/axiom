@@ -452,3 +452,81 @@ fn materials_are_shared_by_both_documents() {
     assert_eq!(session.project().surfaces.materials[&material], red);
     assert_eq!(MaterialFile::load(&bench.root, &material).unwrap(), red);
 }
+
+/// The material of a prefab only scripts make: the scene does not have it.
+/// Edited while the game runs, the game shows it; a build has the file.
+#[test]
+fn materials_of_made_prefabs_follow_their_files() {
+    use axiom_assets::surfaces::SurfaceMaterial;
+    let (bench, mut session, [one, two]) = Bench::new("made");
+    let material = session.create_material_file("", "Glow").unwrap();
+    session
+        .assign_material(one, Some(material.clone()))
+        .unwrap();
+    prefabs::apply(&mut session, one).unwrap();
+    for id in [one, two] {
+        session.change(|project| *project = project.stage_delete(id).unwrap().0);
+    }
+    let maker = session.add_cube().unwrap();
+    let code = format!("fn start(ctx) {{ ctx.instantiate(\"{PATH}\"); }}");
+    std::fs::write(bench.root.join("Make.rhai"), code).unwrap();
+    session.change(|project| {
+        project.surfaces.materials.clear();
+        let make = ScriptComponent::new("Make.rhai");
+        project.scripts.insert(maker, vec![make]);
+    });
+    let blue = SurfaceMaterial {
+        tint: [0.0, 0.0, 1.0, 1.0],
+        ..Default::default()
+    };
+    session.prepare_play().unwrap();
+    session.begin_play();
+    let shown =
+        |session: &ProjectSession| session.shown_project().surfaces.materials[&material].tint;
+    assert_ne!(shown(&session), blue.tint);
+    let revision = session.revision();
+    session.edit_material(&material, blue.clone()).unwrap();
+    session.follow_edits();
+    assert_eq!(shown(&session), blue.tint);
+    assert_ne!(session.revision(), revision, "it is drawn anew");
+    session.end_play().unwrap();
+    // The prefab still has its old copy.
+    let text = std::fs::read_to_string(bench.root.join(PATH)).unwrap();
+    let file: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let copy = file["clip"]["materials"][&material]["tint"][0].as_f64();
+    assert_ne!(copy, Some(0.0));
+    let out = bench.root.join("out");
+    std::fs::create_dir(&out).unwrap();
+    crate::system_builder::stage(session.project(), &bench.root, &out).unwrap();
+    let assets = out.join("assets");
+    assert!(assets.join(&material).is_file());
+    let built = Project::load(&out.join("project.ascene")).unwrap();
+    let play = built.for_play(&assets).unwrap().project;
+    assert_eq!(play.surfaces.materials[&material].tint, blue.tint);
+}
+
+/// Asked for while a scene is on its way, a prefab opens after it.
+#[test]
+fn a_prefab_waits_for_the_scene() {
+    let (bench, mut session, _) = Bench::new("wait");
+    let main = session.path().unwrap().to_path_buf();
+    session.request_open("Main.ascene", false).unwrap();
+    assert!(session
+        .request_prefab(PrefabRequest::Open(PATH.into()))
+        .unwrap());
+    assert!(session.prefab_state().is_none());
+    let path = session.take_open_request().unwrap();
+    assert_eq!(path, main);
+    session.open(&path, &bench.root).unwrap();
+    session.open_waiting_prefab().unwrap();
+    assert_eq!(session.prefab_state().unwrap().path, PATH);
+    session.open_waiting_prefab().unwrap();
+    // The control channel leaves the order to the window.
+    session.close_prefab(false).unwrap();
+    session.receive_window_request();
+    session
+        .ask_window(WindowRequest::OpenPrefab(PATH.into()))
+        .unwrap();
+    let asked = session.take_window_request();
+    assert!(matches!(asked, Some(WindowRequest::OpenPrefab(path)) if path == PATH));
+}

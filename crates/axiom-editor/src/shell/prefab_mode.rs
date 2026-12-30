@@ -328,6 +328,12 @@ impl ProjectSession {
     /// open are a question for the window: then this is true.
     pub fn request_prefab(&mut self, request: PrefabRequest) -> Result<bool> {
         self.prefab_request = None;
+        if self.open_request.is_some() {
+            if let PrefabRequest::Open(path) = request {
+                self.prefab_next = Some(path);
+                return Ok(true);
+            }
+        }
         let dirty = self.prefab_state().is_some_and(|open| open.dirty);
         let same = matches!((&request, self.prefab_state()), (PrefabRequest::Open(path), Some(open)) if *path == open.path);
         if dirty && !same {
@@ -336,6 +342,15 @@ impl ProjectSession {
         }
         self.do_prefab(request)?;
         Ok(false)
+    }
+
+    /// The scene that was asked for is there, or stays closed: open the prefab
+    /// that waited for it.
+    pub(crate) fn open_waiting_prefab(&mut self) -> Result<()> {
+        match self.prefab_next.take() {
+            Some(path) => self.open_prefab(&path),
+            None => Ok(()),
+        }
     }
 
     pub fn prefab_request(&self) -> Option<&PrefabRequest> {
