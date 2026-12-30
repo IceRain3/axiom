@@ -17,6 +17,7 @@ mod screen;
 mod shadow;
 mod skin;
 mod timing;
+mod view_depth;
 
 use self::environment::EnvironmentMaps;
 pub use self::mips::TEXTURE_QUALITY;
@@ -26,6 +27,7 @@ use self::samples::{Samples, Targets};
 use self::shadow::{LampShadows, ShadowMap};
 pub use self::skin::{HeldSkin, SharedBones, SkinBinding};
 use self::timing::GpuTimer;
+use self::view_depth::ViewDepth;
 use crate::effects::{EffectFrame, VisualEffectDraw};
 use crate::environment::{
     EnvironmentSettings, EnvironmentSource, Surroundings, RADIANCE_SCALE, SPECULAR_LEVELS,
@@ -153,6 +155,8 @@ struct MaterialUniform {
     /// 1 when one picture has how metallic and how rough it is; 1 for each
     /// picture there is: of these two, of its own light, of the corners.
     maps: [f32; 4],
+    /// How matte it is made.
+    surface: [f32; 4],
 }
 
 impl MaterialUniform {
@@ -192,6 +196,7 @@ impl From<MaterialSettings> for MaterialUniform {
                 settings.offset[1],
             ],
             maps: [0.0; 4],
+            surface: [settings.matte, 0.0, 0.0, 0.0],
         };
         if let Some(pbr) = settings.pbr {
             uniform.parameters[..3].copy_from_slice(&[1.0, pbr.metallic, pbr.roughness]);
@@ -1295,6 +1300,7 @@ pub struct Renderer3d {
     skinner: skin::Skinner,
     shadows: ShadowSettings,
     shadow_map: ShadowMap,
+    view_depth: ViewDepth,
     lamp_shadows: LampShadows,
     lamp_maps: LampMaps,
     environment_maps: EnvironmentMaps,
@@ -1351,9 +1357,9 @@ fn camera_group(
     layout: &wgpu::BindGroupLayout,
     camera: &wgpu::Buffer,
     shadow_map: &ShadowMap,
-    lamp_shadows: &LampShadows,
     environment_maps: &EnvironmentMaps,
-    lamps: &lamps::LampBuffers,
+    (lamps, lamp_shadows): (&lamps::LampBuffers, &LampShadows),
+    view_depth: &ViewDepth,
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("Axiom camera bind group"),
@@ -1398,6 +1404,14 @@ fn camera_group(
             wgpu::BindGroupEntry {
                 binding: 9,
                 resource: lamp_shadows.matrices.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 10,
+                resource: wgpu::BindingResource::TextureView(&environment_maps.table),
+            },
+            wgpu::BindGroupEntry {
+                binding: 11,
+                resource: wgpu::BindingResource::TextureView(view_depth.view()),
             },
         ],
     })
@@ -1558,6 +1572,8 @@ impl Renderer3d {
                 lamps(7),
                 depths(8),
                 lamps(9),
+                texture(10, wgpu::TextureSampleType::Float { filterable: true }),
+                depths(11),
             ],
         });
         let material_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -1598,6 +1614,7 @@ impl Renderer3d {
             mapped_at_creation: false,
         });
         let shadow_map = ShadowMap::new(device, mesh_buffers(), &material_layout);
+        let view_depth = ViewDepth::new(device, mesh_buffers(), &material_layout);
         let lamp_shadows = LampShadows::new(device);
         let environment_maps = EnvironmentMaps::new(device, &gpu.queue);
         let lamps = lamps::LampBuffers::new(device);
@@ -1606,9 +1623,9 @@ impl Renderer3d {
             &camera_layout,
             &camera,
             &shadow_map,
-            &lamp_shadows,
             &environment_maps,
-            &lamps,
+            (&lamps, &lamp_shadows),
+            &view_depth,
         );
         let mut pictures = GpuPictures {
             quality: TEXTURE_QUALITY,
@@ -1668,6 +1685,7 @@ impl Renderer3d {
             skinner: Default::default(),
             shadows: ShadowSettings::default(),
             shadow_map,
+            view_depth,
             lamp_shadows,
             lamp_maps: Default::default(),
             environment_maps,
@@ -1930,9 +1948,9 @@ impl Renderer3d {
                 &self.camera_layout,
                 &self.camera,
                 &self.shadow_map,
-                &self.lamp_shadows,
                 &self.environment_maps,
-                &self.lamps,
+                (&self.lamps, &self.lamp_shadows),
+                &self.view_depth,
             );
         }
     }
@@ -1942,11 +1960,19 @@ impl Renderer3d {
         fill(&mut self.gpu, color)
     }
 
+    /// Whether reflections look for what stands in their way.
+    fn looks_around(&self) -> bool {
+        self.environment.enabled && self.environment.occlusion > 0.0
+    }
+
     /// The scene is there: compile first what its first picture needs.
     pub fn warm(&mut self) {
         let hdr = self.post_settings.enabled;
         self.pipelines.of(Kind::Plain, hdr).hurry();
         self.shadow_map.pipeline.hurry();
+        if self.looks_around() {
+            self.view_depth.pipeline.hurry();
+        }
         let cutout = |mesh: &GpuMesh| mesh.settings.blend == Blend::Cutout;
         if self.meshes.entries.values().any(cutout) {
             self.shadow_map.cutout.hurry();
@@ -1972,6 +1998,8 @@ impl Renderer3d {
     pub fn compile_rest(&mut self) {
         self.pipelines.now().for_each(Building::begin);
         self.shadow_map.cutout.begin();
+        self.view_depth.pipeline.begin();
+        self.view_depth.cutout.begin();
         self.effect_gpu.begin_rest();
         if self.can_skin() {
             self.skinner.pipeline().begin(&self.gpu.device);
@@ -1986,6 +2014,7 @@ impl Renderer3d {
         let hdr = self.post_settings.enabled;
         self.pipelines.of(Kind::Plain, hdr).pending()
             || self.shadow_map.pipeline.pending()
+            || self.view_depth.pipeline.pending()
             || self.effect_gpu.compiling_sky()
             || self.post.as_ref().is_some_and(PostProcess::pending)
             || self
@@ -2741,21 +2770,31 @@ impl Renderer3d {
         let relit = self
             .environment_maps
             .follow(device, queue, self.environment, &self.around);
+        let looks = self.looks_around()
+            && (self.draws.iter().map(|draw| draw.0))
+                .chain(self.see_through.iter().map(|own| own.1))
+                .any(|id| {
+                    self.meshes
+                        .get(id)
+                        .is_some_and(|m| m.settings.pbr.is_some())
+                });
+        let moved = looks && self.view_depth.fit(device, [width, height]);
         let first = &maps.first;
         if self
             .lamps
             .write(device, queue, &self.local_lights, first, &cells)
             || more
             || relit
+            || moved
         {
             self.camera_group = camera_group(
                 device,
                 &self.camera_layout,
                 &self.camera,
                 &self.shadow_map,
-                &self.lamp_shadows,
                 &self.environment_maps,
-                &self.lamps,
+                (&self.lamps, &self.lamp_shadows),
+                &self.view_depth,
             );
         }
         let turn = match self.environment.source {
@@ -2763,11 +2802,33 @@ impl Renderer3d {
             EnvironmentSource::Studio => self.environment.rotation_degrees,
         };
         let (sin, cos) = turn.to_radians().sin_cos();
+        // How the depth in `view_depth` goes with the way ahead: a + b / way,
+        // of an orthographic camera a + b * way.
+        let depth_shape = {
+            let at = |way: f32| {
+                let place = Vec3::from(camera.eye) + ahead * way;
+                view_projection.project_point3(place).z
+            };
+            let (one, two) = (at(1.0), at(2.0));
+            match camera.orthographic {
+                Some(_) => [2.0 * one - two, two - one],
+                None => [2.0 * two - one, 2.0 * (one - two)],
+            }
+        };
         let uniform = CameraUniform {
             view_projection: deep.to_cols_array_2d(),
             eye: [eye_x, eye_y, eye_z, 1.0],
             light_direction_intensity: [lx, ly, lz, self.lighting.intensity],
-            light_color: [r, g, b, 0.0],
+            light_color: [
+                r,
+                g,
+                b,
+                if looks {
+                    self.environment.occlusion
+                } else {
+                    0.0
+                },
+            ],
             shadow_projections: std::array::from_fn(|index| {
                 slice(index)
                     .map_or(Mat4::IDENTITY, |slice| slice.view_projection)
@@ -2779,8 +2840,8 @@ impl Renderer3d {
             shadow_params: [
                 if self.shadows.enabled { 1.0 } else { 0.0 },
                 self.shadows.distance,
-                0.0,
-                0.0,
+                depth_shape[0],
+                depth_shape[1],
             ],
             local_count: [
                 self.local_lights.len().min(UNIFORM_LIGHTS) as u32,
@@ -2871,6 +2932,16 @@ impl Renderer3d {
         let mut effect_draw_calls = 0;
         let keep_depth = self.effect_gpu.active(&self.effect_frame) || !glass.is_empty();
         let mut overlay = overlay;
+        if looks {
+            self.view_depth.encode(
+                &self.gpu.queue,
+                &mut encoder,
+                &self.meshes,
+                &self.instances,
+                &self.draws,
+                (view_projection, self.front_view.map(|_| front_projection)),
+            );
+        }
         if !self.lamp_maps.views.is_empty() {
             let maps = &self.lamp_maps;
             let (device, queue) = (&self.gpu.device, &self.gpu.queue);
@@ -4380,7 +4451,7 @@ mod tests {
             ..Default::default()
         };
         let uniform = MaterialUniform::from(settings);
-        assert_eq!(std::mem::size_of::<MaterialUniform>(), 96);
+        assert_eq!(std::mem::size_of::<MaterialUniform>(), 112);
         assert_eq!(uniform.parameters, [1.0, 0.7, 0.2, 1.5]);
         assert_eq!(uniform.emissive, [2.0, 0.5, 0.0, -1.0]);
         assert_eq!(
@@ -4971,6 +5042,284 @@ mod tests {
         for (near, far, half) in [(0.0, 9.0, None), (5.0, 4.0, None), (0.1, 9.0, Some(0.0))] {
             assert!(Camera3d::check_lens(near, far, half).is_err());
         }
+    }
+
+    /// A flat black surface in white surroundings sends back only what the
+    /// integral of its reflection says: at flat angles too, and with a map
+    /// made matte as with the number alone.
+    #[test]
+    fn surfaces_reflect_as_much_as_they_should() {
+        let Ok(context) = pollster::block_on(GpuContext::headless()) else {
+            eprintln!("no GPU adapter; skipped");
+            return;
+        };
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let mut renderer = pollster::block_on(Renderer3d::offscreen(&context, format)).unwrap();
+        let dark = Lighting {
+            intensity: 0.0,
+            ..Lighting::default()
+        };
+        renderer.set_lighting(dark).unwrap();
+        let settings = EnvironmentSettings {
+            enabled: true,
+            ..Default::default()
+        };
+        renderer.set_environment(settings).unwrap();
+        renderer.set_surroundings(Surroundings::Color([1.0; 3]));
+        let quad = axiom_assets::builtin::Primitive::Quad.asset().unwrap();
+        let mesh = renderer.upload_asset(&quad).unwrap();
+        let mut target = None;
+        let mut share = |roughness: f32, matte: f32, metallic: f32, nv: f32| {
+            let tint = if metallic > 0.5 { 1.0 } else { 0.0 };
+            let settings = MaterialSettings {
+                pbr: Some(axiom_assets::PbrMaterial {
+                    metallic,
+                    roughness,
+                    emissive: [0.0; 3],
+                }),
+                sides: Sides::Both,
+                matte,
+                ..Default::default()
+            };
+            renderer.set_material(mesh, settings).unwrap();
+            let card = Instance3d {
+                model: Mat4::from_scale(Vec3::splat(50.0)).to_cols_array_2d(),
+                color: [tint, tint, tint, 1.0],
+                values: [0.0; 4],
+                glow: [0.0; 4],
+            };
+            let camera = Camera3d {
+                eye: [(1.0 - nv * nv).sqrt() * 5.0, 0.0, nv * 5.0],
+                target: [0.0; 3],
+                fov_degrees: 1.0,
+                ..Default::default()
+            };
+            renderer
+                .render_to(&mut target, [9, 9], &[(mesh, &[card])], &camera)
+                .unwrap();
+            let seen = read_pixel(&context, target.as_ref().unwrap(), [4, 4])[0];
+            let seen = f32::from(seen) / 255.0;
+            // As it was before it was made to fit the screen.
+            seen / (1.0 - seen)
+        };
+        // Worked out by themselves (crate::environment tests the same).
+        for (roughness, nv, wanted) in [
+            (0.3, 0.1, 0.25),
+            (0.5, 0.1, 0.12),
+            (0.5, 0.2, 0.096),
+            (0.7, 0.1, 0.069),
+            (0.3, 0.4, 0.095),
+            (0.5, 1.0, 0.036),
+            (1.0, 0.1, 0.035),
+        ] {
+            let seen = share(roughness, 0.0, 0.0, nv);
+            assert!(
+                (seen - wanted).abs() < 0.012,
+                "{roughness} {nv}: {seen} {wanted}"
+            );
+        }
+        // A mirror of any roughness gives back what it gets.
+        for roughness in [0.2, 0.6, 1.0] {
+            let seen = share(roughness, 0.0, 1.0, 0.5);
+            assert!((seen - 1.0).abs() < 0.04, "{roughness}: {seen}");
+        }
+        // Half way from 0.3 to 1.
+        let matte = share(0.3, 0.5, 0.0, 0.1);
+        assert!((matte - share(0.65, 0.0, 0.0, 0.1)).abs() < 0.01, "{matte}");
+        assert!(matte < share(0.3, 0.0, 0.0, 0.1) * 0.5);
+    }
+
+    /// A black shiny box with bevels over a floor under a light sky: its lower
+    /// bevels show the floor and no bright line, and the upper ones the sky;
+    /// also when it is held in hands, drawn over the world.
+    #[test]
+    fn lower_edges_show_the_floor_and_not_the_sky() {
+        let Ok(context) = pollster::block_on(GpuContext::headless()) else {
+            eprintln!("no GPU adapter; skipped");
+            return;
+        };
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let mut renderer = pollster::block_on(Renderer3d::offscreen(&context, format)).unwrap();
+        renderer.set_background([0.8, 0.85, 0.9]).unwrap();
+        renderer
+            .set_lighting(Lighting {
+                direction: [0.3, 1.0, 0.4],
+                ..Lighting::default()
+            })
+            .unwrap();
+        renderer.set_surroundings(Surroundings::Color([0.8, 0.85, 0.9]));
+        let quad = axiom_assets::builtin::Primitive::Quad.asset().unwrap();
+        let mut material = |roughness: f32| {
+            let mesh = renderer.upload_asset(&quad).unwrap();
+            let settings = MaterialSettings {
+                pbr: Some(axiom_assets::PbrMaterial {
+                    metallic: 0.0,
+                    roughness,
+                    emissive: [0.0; 3],
+                }),
+                sides: Sides::Both,
+                ..Default::default()
+            };
+            renderer.set_material(mesh, settings).unwrap();
+            mesh
+        };
+        let (black, floor) = (material(0.3), material(0.9));
+        let turn = |angle: f32| Mat4::from_rotation_x(angle.to_radians());
+        // Faces around the x axis: top, upper bevel, front, lower bevel, bottom.
+        let body = |scale: f32, middle: Vec3, alpha: f32| {
+            let faces = [
+                (-90.0, 0.8),
+                (-45.0, 0.2),
+                (0.0, 0.8),
+                (45.0, 0.2),
+                (90.0, 0.8),
+            ];
+            faces.map(|(angle, wide)| {
+                let out = if wide > 0.5 { 0.5 } else { 0.6 };
+                let place = Mat4::from_translation(middle)
+                    * Mat4::from_scale(Vec3::splat(scale))
+                    * turn(angle)
+                    * Mat4::from_translation(Vec3::new(0.0, 0.0, out))
+                    * Mat4::from_scale(Vec3::new(3.0, wide, 1.0));
+                Instance3d {
+                    model: place.to_cols_array_2d(),
+                    color: [0.02, 0.02, 0.02, alpha],
+                    values: [0.0; 4],
+                    glow: [0.0; 4],
+                }
+            })
+        };
+        let ground = Instance3d {
+            model: (turn(-90.0) * Mat4::from_scale(Vec3::splat(60.0))).to_cols_array_2d(),
+            color: [0.35, 0.35, 0.35, 1.0],
+            values: [0.0; 4],
+            glow: [0.0; 4],
+        };
+        let mut target = None;
+        // On the floor, over it, and small and near in hands.
+        let near = crate::scene3d::IN_FRONT + 1.0;
+        for (name, scale, middle, eye, alpha) in [
+            ("lying", 1.0, [0.0, 0.55, 0.0], [0.0, 1.6, 4.5], 1.0),
+            ("hanging", 1.0, [0.0, 1.4, 0.0], [0.0, 1.9, 4.5], 1.0),
+            ("held", 0.1, [0.0, 1.45, 0.0], [0.0, 1.55, 0.55], near),
+        ] {
+            let held = alpha > 5.0;
+            renderer.set_front_view(held.then_some(50.0));
+            let camera = Camera3d {
+                eye,
+                target: middle,
+                ..Default::default()
+            };
+            let shape = body(scale, Vec3::from(middle), alpha);
+            let mut seen = |renderer: &mut Renderer3d, occlusion: f32| {
+                renderer
+                    .set_environment(EnvironmentSettings {
+                        enabled: true,
+                        occlusion,
+                        ..Default::default()
+                    })
+                    .unwrap();
+                let batches: [(u32, &[Instance3d]); 2] = [(black, &shape), (floor, &[ground])];
+                renderer
+                    .render_to(&mut target, [320, 240], &batches, &camera)
+                    .unwrap();
+                let pixels = read_pixels(&context, target.as_ref().unwrap());
+                if let Ok(folder) = std::env::var("AXIOM_PICTURES") {
+                    let bytes: Vec<u8> = pixels.iter().flatten().copied().collect();
+                    let path = format!("{folder}/{name}-{occlusion}.rgba");
+                    std::fs::write(path, bytes).unwrap();
+                }
+                // Where the middle of a face is on the picture.
+                let fov = if held { 50.0 } else { camera.fov_degrees };
+                let camera = Camera3d {
+                    fov_degrees: fov,
+                    ..camera
+                };
+                let view = camera.view_projection(320.0 / 240.0).unwrap();
+                shape.map(|face| {
+                    let at = view
+                        .project_point3(Mat4::from_cols_array_2d(&face.model).w_axis.truncate());
+                    let row = ((1.0 - at.y) * 120.0) as usize;
+                    i32::from(pixels[row.min(239) * 320 + 160][1])
+                })
+            };
+            let open = seen(&mut renderer, 0.0);
+            let [top, upper, front, lower, _] = seen(&mut renderer, 1.0);
+            println!("{name}: {open:?} -> {top} {upper} {front} {lower}");
+            // Without looking around the sky is in the lower edge.
+            assert!(lower < open[3], "{name}: {lower} {open:?}");
+            assert!(lower <= top, "{name}: {lower} {top}");
+            // The shine from above stays.
+            assert!((top - open[0]).abs() <= 2, "{name}: {top} {open:?}");
+            assert!((upper - open[1]).abs() <= 2, "{name}: {upper} {open:?}");
+        }
+    }
+
+    /// A bevel narrower than a pixel has no row of bright dots on it.
+    #[test]
+    fn thin_edges_do_not_glitter() {
+        let Ok(context) = pollster::block_on(GpuContext::headless()) else {
+            eprintln!("no GPU adapter; skipped");
+            return;
+        };
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let mut renderer = pollster::block_on(Renderer3d::offscreen(&context, format)).unwrap();
+        renderer.set_background([0.0; 3]).unwrap();
+        let sun = Lighting {
+            direction: [0.0, 0.0, 1.0],
+            intensity: 30.0,
+            ..Lighting::default()
+        };
+        renderer.set_lighting(sun).unwrap();
+        let mut asset = axiom_assets::builtin::Primitive::Quad.asset().unwrap();
+        // Round from one side to the other.
+        for vertex in &mut asset.mesh.vertices {
+            vertex.normal = Vec3::new(vertex.position[0].signum(), 0.0, 1.0)
+                .normalize()
+                .into();
+        }
+        let mesh = renderer.upload_asset(&asset).unwrap();
+        let settings = MaterialSettings {
+            pbr: Some(axiom_assets::PbrMaterial {
+                metallic: 0.0,
+                roughness: 0.35,
+                emissive: [0.0; 3],
+            }),
+            ..Default::default()
+        };
+        renderer.set_material(mesh, settings).unwrap();
+        let camera = Camera3d {
+            eye: [0.0, 0.0, 10.0],
+            target: [0.0; 3],
+            ..Default::default()
+        };
+        let mut target = None;
+        let mut lit = |renderer: &mut Renderer3d, width: f32| {
+            // A little off the rows of pixels.
+            let place = Mat4::from_rotation_z(0.03) * Mat4::from_scale(Vec3::new(width, 8.0, 1.0));
+            let strip = Instance3d {
+                model: place.to_cols_array_2d(),
+                color: [0.02, 0.02, 0.02, 1.0],
+                values: [0.0; 4],
+                glow: [0.0; 4],
+            };
+            renderer
+                .render_to(&mut target, [128, 128], &[(mesh, &[strip])], &camera)
+                .unwrap();
+            let pixels = read_pixels(&context, target.as_ref().unwrap());
+            let mut lit: Vec<u8> = (pixels.iter().map(|pixel| pixel[1]))
+                .filter(|bright| *bright > 0)
+                .collect();
+            lit.sort_unstable();
+            lit
+        };
+        // Wide, it shows the sun, as bright as before; thin, it is one calm
+        // line and not dots of light in the dark.
+        let wide = lit(&mut renderer, 6.0);
+        let thin = lit(&mut renderer, 0.09);
+        assert!(wide.last().is_some_and(|bright| *bright > 200));
+        assert!(thin.len() > 60, "{thin:?}");
+        assert!(thin[thin.len() - 1] < 130, "{thin:?}");
     }
 
     /// Metal shows the sky of its scene, and the next one when it changes.

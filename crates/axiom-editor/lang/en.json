@@ -1640,5 +1640,7 @@
   "Перетащите префаб в Сцену или Иерархию, чтобы поставить его.": "Drag the prefab into the Scene or the Hierarchy to place it.",
   "{}: + объект": "{}: + object",
   "{}: − объект": "{}: − object",
-  "{}: материал": "{}: material"
+  "{}: материал": "{}: material",
+  "Матовость": "Matte",
+  "Затенение отражений": "Reflection occlusion"
 }

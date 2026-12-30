@@ -401,6 +401,10 @@ pub struct MaterialSettings {
     pub tiling: [f32; 2],
     #[serde(default, skip_serializing_if = "is_unmoved")]
     pub offset: [f32; 2],
+    /// How matte the surface is made, 0 to 1: at 1 all of it is as rough as
+    /// can be, whatever its number and picture say.
+    #[serde(default, skip_serializing_if = "is_nothing")]
+    pub matte: f32,
 }
 
 pub(crate) fn once() -> [f32; 2] {
@@ -409,6 +413,10 @@ pub(crate) fn once() -> [f32; 2] {
 
 pub(crate) fn is_once(tiling: &[f32; 2]) -> bool {
     *tiling == once()
+}
+
+pub(crate) fn is_nothing(value: &f32) -> bool {
+    *value == 0.0
 }
 
 pub(crate) fn is_unmoved(offset: &[f32; 2]) -> bool {
@@ -428,6 +436,7 @@ impl Default for MaterialSettings {
             values: [0.0; 4],
             tiling: once(),
             offset: [0.0; 2],
+            matte: 0.0,
         }
     }
 }
@@ -445,6 +454,7 @@ impl MaterialSettings {
             values: manifest.values,
             tiling: once(),
             offset: [0.0; 2],
+            matte: 0.0,
         }
     }
 
@@ -455,6 +465,7 @@ impl MaterialSettings {
             || (self.tiling.iter().chain(&self.offset))
                 .any(|value| !(-10_000.0..=10_000.0).contains(value))
             || !(0.0..=1.0).contains(&self.cutoff)
+            || !(0.0..=1.0).contains(&self.matte)
             || (!has_normal && (self.normal_strength != 0.0 || self.normal_flip_y))
         {
             return Err(Error(

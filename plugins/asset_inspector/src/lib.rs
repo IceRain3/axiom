@@ -171,6 +171,16 @@ fn material_panel(context: &Value) -> Ui {
         )],
     ));
     rows.push(Ui::property(
+        "Матовость",
+        [Ui::slider(
+            "",
+            number(definition, "/matte", 0.0),
+            0.0,
+            1.0,
+            "matte",
+        )],
+    ));
+    rows.push(Ui::property(
         "Свечение",
         [Ui::vector(
             (0..3).map(|channel| number(definition, &format!("/pbr/emissive/{channel}"), 0.0)),
@@ -705,6 +715,7 @@ fn apply(material: &mut Value, field: &str, value: &Value) -> PluginResult<()> {
         "normal_strength" => material["normal_strength"] = json!(float()?),
         "metallic" => material["pbr"]["metallic"] = json!(float()?),
         "roughness" => material["pbr"]["roughness"] = json!(float()?),
+        "matte" => material["matte"] = json!(float()?.clamp(0.0, 1.0)),
         "emissive" => {
             let index = value["axis"]
                 .as_u64()
@@ -1021,6 +1032,7 @@ mod tests {
         send(&mut plugin, "albedo", json!("textures/checker.ppm")).unwrap();
         send(&mut plugin, "emissive", json!({"axis": 1, "value": 2.0})).unwrap();
         send(&mut plugin, "roughness", json!(0.5)).unwrap();
+        send(&mut plugin, "matte", json!(0.4)).unwrap();
         send(&mut plugin, "play", Value::Null).unwrap();
         assert!(send(&mut plugin, "glow", json!(1.0)).is_err());
         let calls = calls.borrow();

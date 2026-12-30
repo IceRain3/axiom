@@ -227,6 +227,13 @@ fn panel(overview: &Value) -> Ui {
             4.0,
             "environment_intensity",
         ),
+        slider(
+            "Затенение отражений",
+            number(settings, "/environment/occlusion", 1.0),
+            0.0,
+            1.0,
+            "environment_occlusion",
+        ),
     ];
     if studio {
         around.push(slider(
@@ -344,6 +351,7 @@ fn apply(settings: &mut Value, action: &str, value: &Value) -> PluginResult<()> 
         "shadows" => ("/shadows", json!(as_flag()?)),
         "environment" => ("/environment/enabled", json!(as_flag()?)),
         "environment_intensity" => ("/environment/intensity", json!(as_number()?)),
+        "environment_occlusion" => ("/environment/occlusion", json!(as_number()?)),
         "environment_rotation" => ("/environment/rotation_degrees", json!(as_number()?)),
         "environment_source" => {
             let known = AROUND.iter().find(|(_, label)| value == label);

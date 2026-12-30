@@ -128,6 +128,7 @@ A shader that several materials share is compiled once. Materials that are in th
 
 - **Tiling**: how often the pictures of the material are laid on the surface: set 20 and 20 for a floor of 40×40. **Offset** moves them, `0.5` by half. Both work on all pictures of the material.
 - **Metallic map** and **Roughness map** are multiplied with their sliders. The red is taken. When both are one file, the metal comes from the blue and the roughness from the green, as in glTF.
+- **Matte** takes the shine off even where the map says otherwise: 0 is what the map and the slider say, 1 a surface without any shine. The pattern of the map stays until 1.
 - **Emission map** is multiplied with “Emission”. Choosing one turns a white emission on by itself when there was none.
 - **Occlusion map** keeps the light from all around out of cracks. It does nothing to the sun and to lamps.
 
@@ -139,8 +140,9 @@ The Lighting window, **Sky and reflections**: the light from all around, and wha
 
 - **The scene's sky**: the sky of the main camera (the Skybox component, a gradient or a panorama) or its background colour. When a script changes `ctx.background` the reflections follow within a few frames.
 - **Studio**: a room with three lamps, for showing things.
+- **Reflection occlusion**: the reflection of the sky is weaker where the floor, a wall, another thing or the thing itself stands in its way, so that black gloss has no bright lines below and in its gaps. The engine knows only what is on the screen; for what goes down past its edge it takes the floor to go on. 0 turns it off, which is a little faster.
 
-It is on in new scenes, with the scene's sky. Scenes saved before stay as they were: off, or the studio. The objects of the scene, the sun and the lamps are not seen in reflections.
+It is on in new scenes, with the scene's sky. Scenes saved before stay as they were: off, or the studio. The objects of the scene, the sun and the lamps themselves are not seen in reflections: an object only covers the sky with grey.
 
 ## Fog
 

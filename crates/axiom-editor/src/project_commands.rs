@@ -2881,7 +2881,7 @@ fn register_components(context: &mut PluginContext) -> Result<()> {
     )?;
     let lighting_schema = json!({"type":"object","properties":{
         "directional":{"type":"object","properties":{"direction":{"type":"array"},"color":{"type":"array"},"intensity":{"type":"number"}}},
-        "environment":{"type":"object","properties":{"enabled":{"type":"boolean"},"intensity":{"type":"number"},"rotation_degrees":{"type":"number"},"source":{"enum":["sky","studio"]}}},
+        "environment":{"type":"object","properties":{"enabled":{"type":"boolean"},"intensity":{"type":"number"},"rotation_degrees":{"type":"number"},"occlusion":{"type":"number"},"source":{"enum":["sky","studio"]}}},
         "post":{"type":"object","properties":{"enabled":{"type":"boolean"},"bloom":{"type":"boolean"},"exposure_ev":{"type":"number"},"threshold":{"type":"number"},"strength":{"type":"number"}}},
         "fog":{"type":"object","properties":{"enabled":{"type":"boolean"},"kind":{"enum":["linear","exponential","exponential_squared"]},"color":{"type":"array"},"density":{"type":"number"},"start":{"type":"number"},"end":{"type":"number"}}},
         "shadows":{"type":"boolean"},"local_lights":{"type":"boolean"},"normal_mapping":{"type":"boolean"},"antialiasing":{"enum":[0,2,4,8]}}});

@@ -52,6 +52,10 @@ pub struct SurfaceMaterial {
     pub tiling: [f32; 2],
     #[serde(default, skip_serializing_if = "super::is_unmoved")]
     pub offset: [f32; 2],
+    /// How matte the surface is made, 0 to 1: at 1 all of it is as rough as
+    /// can be, whatever its number and picture say.
+    #[serde(default, skip_serializing_if = "super::is_nothing")]
+    pub matte: f32,
 }
 
 impl Default for SurfaceMaterial {
@@ -79,6 +83,7 @@ impl Default for SurfaceMaterial {
             values: [0.0; 4],
             tiling: super::once(),
             offset: [0.0; 2],
+            matte: 0.0,
         }
     }
 }
@@ -218,6 +223,7 @@ impl SurfaceMaterial {
             values: self.values,
             tiling: self.tiling,
             offset: self.offset,
+            matte: self.matte,
         }
     }
 
@@ -405,6 +411,21 @@ mod tests {
         assert!(resolved.asset.maps.metallic.is_some());
         assert!(resolved.asset.maps.roughness.is_none());
         assert!(validate_path("../bad.ppm").is_err());
+    }
+
+    #[test]
+    fn a_material_is_no_matter_unless_told() {
+        let mut material = SurfaceMaterial::default();
+        let before = serde_json::to_value(&material).unwrap();
+        assert!(before.get("matte").is_none());
+        let old: SurfaceMaterial = serde_json::from_value(before).unwrap();
+        assert_eq!(old.settings().matte, 0.0);
+        material.matte = 0.4;
+        let text = serde_json::to_string(&material).unwrap();
+        let again: SurfaceMaterial = serde_json::from_str(&text).unwrap();
+        assert_eq!(again.settings().matte, 0.4);
+        material.matte = 1.5;
+        assert!(material.validate().is_err());
     }
 
     #[test]

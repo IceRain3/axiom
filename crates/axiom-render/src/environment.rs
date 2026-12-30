@@ -20,6 +20,10 @@ pub struct EnvironmentSettings {
     pub intensity: f32,
     /// Of the studio; a sky has its own.
     pub rotation_degrees: f32,
+    /// How much what stands in the way of a reflection takes the sky out of
+    /// it, 0 (nothing does) to 1.
+    #[serde(default = "whole", skip_serializing_if = "is_whole")]
+    pub occlusion: f32,
     /// Scenes saved before there was a choice reflect the studio.
     #[serde(default = "studio_of_old")]
     pub source: EnvironmentSource,
@@ -178,6 +182,20 @@ fn half(value: f32) -> u16 {
     ((exponent as u32) << 10 | (bits >> 13 & 0x3ff)) as u16
 }
 
+/// Side of [`reflection_table`].
+pub const TABLE_SIZE: u32 = 32;
+
+/// How much of what is around a surface sends to the eye: the parts to take
+/// times the reflection it has face to face, and by itself. Across the root
+/// of the cosine to the eye, as most happens at flat angles; down the
+/// roughness; the outermost texels are of 0 and of 1. Four half floats a
+/// texel.
+pub fn reflection_table() -> &'static [u8] {
+    // Worked out beforehand: at every start it would take a tenth of a
+    // second. A test makes it (AXIOM_WRITE_TABLE=1) and compares it.
+    include_bytes!("reflections.bin")
+}
+
 /// Faces and places on them, in the order of their pixels.
 fn places(size: u32) -> impl Iterator<Item = (usize, f32, f32)> {
     let at = move |index: u32| (index as f32 + 0.5) * 2.0 / size as f32 - 1.0;
@@ -206,12 +224,21 @@ fn in_parallel(level: impl Fn(u32, Option<f32>) -> Vec<u8> + Sync) -> Vec<Vec<u8
     })
 }
 
+fn whole() -> f32 {
+    1.0
+}
+
+fn is_whole(value: &f32) -> bool {
+    *value == whole()
+}
+
 impl Default for EnvironmentSettings {
     fn default() -> Self {
         Self {
             enabled: false,
             intensity: 1.0,
             rotation_degrees: 0.0,
+            occlusion: whole(),
             source: EnvironmentSource::Sky,
         }
     }
@@ -221,6 +248,7 @@ impl EnvironmentSettings {
     pub fn validate(&self) -> Result<()> {
         if !(0.0..=4.0).contains(&self.intensity)
             || !(-360.0..=360.0).contains(&self.rotation_degrees)
+            || !(0.0..=1.0).contains(&self.occlusion)
         {
             return Err(Error("invalid environment settings".into()));
         }
@@ -344,6 +372,133 @@ pub fn baked() -> &'static [Vec<u8>] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The integral of the GGX reflection over the hemisphere, seen at the
+    /// cosine `nv`: (times the reflection face to face, plus).
+    fn reflected(nv: f32, roughness: f32, samples: u32) -> [f32; 2] {
+        let nv = nv.max(1e-4);
+        let view = Vec3::new((1.0 - nv * nv).sqrt(), 0.0, nv);
+        let alpha2 = roughness.powi(4);
+        let k = roughness * roughness / 2.0;
+        let shade = |cos: f32| cos / (cos * (1.0 - k) + k);
+        let (mut scale, mut more) = (0.0, 0.0);
+        for i in 0..samples {
+            let u = (i as f32 + 0.5) / samples as f32;
+            let v = i.reverse_bits() as f32 * (1.0 / 4_294_967_296.0);
+            let z = ((1.0 - u) / (1.0 + (alpha2 - 1.0) * u)).sqrt();
+            let r = (1.0 - z * z).max(0.0).sqrt();
+            let (sin, cos) = (std::f32::consts::PI * v).sin_cos();
+            // The other half circle is the same.
+            let h = Vec3::new(r * cos, r * sin, z);
+            let vh = view.dot(h);
+            let nl = 2.0 * vh * h.z - view.z;
+            if nl <= 0.0 || vh <= 0.0 {
+                continue;
+            }
+            let seen = shade(nv) * shade(nl) * vh / (h.z * nv);
+            let flat = (1.0 - vh).powi(5);
+            scale += (1.0 - flat) * seen;
+            more += flat * seen;
+        }
+        [scale / samples as f32, more / samples as f32]
+    }
+
+    #[test]
+    fn the_table_is_what_it_was_made_of() {
+        let place = |at: u32| at as f32 / (TABLE_SIZE - 1) as f32;
+        let mut wanted = Vec::new();
+        for at in 0..TABLE_SIZE * TABLE_SIZE {
+            let across = place(at % TABLE_SIZE);
+            let [scale, more] = reflected(across * across, place(at / TABLE_SIZE), 2048);
+            wanted.extend([scale, more, 0.0, 1.0].map(|part| half(part.clamp(0.0, 1.0))));
+        }
+        if std::env::var_os("AXIOM_WRITE_TABLE").is_some() {
+            let bytes: Vec<u8> = wanted.iter().flat_map(|part| part.to_le_bytes()).collect();
+            std::fs::write("src/reflections.bin", bytes).unwrap();
+            return;
+        }
+        let there = reflection_table().as_chunks::<2>().0;
+        assert_eq!(there.len(), wanted.len());
+        for (own, wanted) in there.zip(wanted) {
+            let own = half_back(u16::from_le_bytes(*own));
+            assert!((own - half_back(wanted)).abs() < 0.001);
+        }
+    }
+
+    /// The table is near the integral, which is worked out another way here:
+    /// step by step over the directions the light comes from.
+    #[test]
+    fn the_table_is_near_the_integral() {
+        fn whole(nv: f32, roughness: f32, f0: f32) -> f32 {
+            let (nv, alpha2) = (f64::from(nv), f64::from(roughness).powi(4));
+            let k = f64::from(roughness * roughness) / 2.0;
+            let shade = |cos: f64| cos / (cos * (1.0 - k) + k);
+            let view = [(1.0 - nv * nv).sqrt(), 0.0, nv];
+            let mut sum = 0.0;
+            const UP: usize = 1500;
+            const AROUND: usize = 720;
+            for a in 0..UP {
+                let nl = (a as f64 + 0.5) / UP as f64;
+                let side = (1.0 - nl * nl).sqrt();
+                for b in 0..AROUND {
+                    let turn = (b as f64 + 0.5) / AROUND as f64 * std::f64::consts::PI;
+                    let light = [side * turn.cos(), side * turn.sin(), nl];
+                    let half = [view[0] + light[0], view[1] + light[1], view[2] + light[2]];
+                    let long = half.iter().map(|part| part * part).sum::<f64>().sqrt();
+                    let (nh, vh) = (half[2] / long, (nv * nl + view[0] * light[0] + 1.0) / long);
+                    let d = nh * nh * (alpha2 - 1.0) + 1.0;
+                    let d = alpha2 / (std::f64::consts::PI * d * d);
+                    let f0 = f64::from(f0);
+                    let f = f0 + (1.0 - f0) * (1.0 - vh).powi(5);
+                    sum += d * f * shade(nv) * shade(nl) / (4.0 * nv);
+                }
+            }
+            // The other half circle is the same.
+            (sum * 2.0 * std::f64::consts::PI / (UP * AROUND) as f64) as f32
+        }
+        // Between texels, as the card looks at them.
+        let table = reflection_table();
+        let side = TABLE_SIZE as usize;
+        let texel = |x: usize, y: usize, part: usize| {
+            let at = (y.min(side - 1) * side + x.min(side - 1)) * 8 + part * 2;
+            half_back(u16::from_le_bytes([table[at], table[at + 1]]))
+        };
+        let look = |nv: f32, roughness: f32, part: usize| {
+            let place = |own: f32| own * (side - 1) as f32;
+            let (x, y) = (place(nv.sqrt()), place(roughness));
+            let (a, b) = (x.floor() as usize, y.floor() as usize);
+            let across =
+                |b| texel(a, b, part) + (texel(a + 1, b, part) - texel(a, b, part)) * x.fract();
+            across(b) + (across(b + 1) - across(b)) * y.fract()
+        };
+        for roughness in [0.2, 0.3, 0.5, 0.7, 1.0] {
+            for nv in [0.05, 0.1, 0.2, 0.4, 0.7, 1.0] {
+                for f0 in [0.04, 0.5, 1.0] {
+                    let own = look(nv, roughness, 0) * f0 + look(nv, roughness, 1);
+                    let wanted = whole(nv, roughness, f0);
+                    // Almost along a shiny surface it changes within a texel.
+                    let near = if nv < 0.1 { 0.02 } else { 0.012 };
+                    assert!(
+                        (own - wanted).abs() < near,
+                        "{roughness} {nv} {f0}: {own} {wanted}"
+                    );
+                }
+            }
+        }
+        // Plastic at a flat angle, the numbers of Unity and Unreal.
+        for (roughness, wanted) in [(0.5, 0.12), (0.3, 0.25)] {
+            let own = look(0.1, roughness, 0) * 0.04 + look(0.1, roughness, 1);
+            assert!((own - wanted).abs() < 0.01, "{own} {wanted}");
+        }
+    }
+
+    fn half_back(bits: u16) -> f32 {
+        let (exponent, part) = (i32::from(bits >> 10 & 31), f32::from(bits & 1023) / 1024.0);
+        match exponent {
+            0 => part * 2f32.powi(-14),
+            _ => (1.0 + part) * 2f32.powi(exponent - 15),
+        }
+    }
 
     #[test]
     fn settings_and_bake_are_bounded() {

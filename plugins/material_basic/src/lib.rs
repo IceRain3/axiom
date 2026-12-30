@@ -286,6 +286,16 @@ impl MaterialSection {
             )],
         ));
         children.push(Ui::property(
+            "Матовость",
+            [Ui::slider(
+                "",
+                number(definition, "/matte", 0.0),
+                0.0,
+                1.0,
+                &field("matte"),
+            )],
+        ));
+        children.push(Ui::property(
             "Свечение",
             [Ui::vector(
                 (0..3).map(|channel| number(definition, &format!("/pbr/emissive/{channel}"), 0.0)),
@@ -480,6 +490,7 @@ impl MaterialSection {
                     }
                     "metallic" => draft["pbr"]["metallic"] = json!(float()?),
                     "roughness" => draft["pbr"]["roughness"] = json!(float()?),
+                    "matte" => draft["matte"] = json!(float()?.clamp(0.0, 1.0)),
                     channel if channel.starts_with("emissive") => {
                         // "emissive" from a vector ({axis, value}) or
                         // "emissive<N>" with a number.

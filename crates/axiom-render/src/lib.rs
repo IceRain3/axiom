@@ -26,6 +26,11 @@ mod shader_tests {
     }
 
     #[test]
+    fn view_depth_shader_validates_without_gpu() {
+        validate(include_str!("view_depth.wgsl"));
+    }
+
+    #[test]
     fn mesh_shader_validates_without_gpu() {
         validate(include_str!("mesh.wgsl"));
     }

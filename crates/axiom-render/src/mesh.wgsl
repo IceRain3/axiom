@@ -45,6 +45,12 @@ struct Camera {
 // Maps of the lamps with shadows, and what each is seen with.
 @group(0) @binding(8) var lamp_depth: texture_depth_2d_array;
 @group(0) @binding(9) var<storage, read> lamp_views: array<mat4x4<f32>>;
+// How much of the surroundings a surface sends to the eye (reflection_table in
+// environment.rs).
+@group(0) @binding(10) var env_table: texture_2d<f32>;
+// What a view shows, first the world, then what is drawn over it: how far
+// away it is (gpu3d/view_depth.rs).
+@group(0) @binding(11) var view_depth: texture_depth_2d_array;
 @group(1) @binding(0) var base_color: texture_2d<f32>;
 @group(1) @binding(1) var base_sampler: sampler;
 struct Material {
@@ -60,6 +66,8 @@ struct Material {
     // x: 1 when one picture has how metallic (blue) and how rough (green);
     // y, z, w: 1 when there is one of these, of its own light, of the corners.
     maps: vec4<f32>,
+    // x: how matte the surface is made, whatever its picture says.
+    surface: vec4<f32>,
 }
 @group(1) @binding(2) var<uniform> material: Material;
 @group(1) @binding(3) var normal_texture: texture_2d<f32>;
@@ -80,6 +88,8 @@ struct VertexOut {
     @location(5) values: vec4<f32>,
     // How the object glows instead of its material, if the last is 1.
     @location(6) @interpolate(flat) glow: vec4<f32>,
+    // 1: drawn over the world.
+    @location(7) @interpolate(flat) front: f32,
 }
 
 // The numbers scripts gave all shaders: one of 16, or four in a row.
@@ -120,8 +130,10 @@ fn vs_main(
     // IN_FRONT and `faded` in scene3d.rs.
     var flag = round(color.a);
     let opacity = clamp(1.0 - (flag - color.a) / 0.49, 0.0, 1.0);
+    out.front = 0.0;
     if flag >= 10.0 {
         flag -= 10.0;
+        out.front = 1.0;
         out.clip = camera.front_projection * world;
     } else {
         out.clip = camera.view_projection * world;
@@ -298,17 +310,29 @@ fn ambient_pbr(albedo: vec3<f32>, n: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
 }
 
 fn ambient_pbr_surface(albedo: vec3<f32>, n: vec3<f32>, v: vec3<f32>, metallic: f32, roughness: f32) -> vec3<f32> {
+    return ambient_pbr_among(albedo, n, v, metallic, roughness, 0.0);
+}
+
+// `hidden`: how much of what it reflects is no sky (sky_hidden).
+fn ambient_pbr_among(albedo: vec3<f32>, n: vec3<f32>, v: vec3<f32>, metallic: f32, roughness: f32, hidden: f32) -> vec3<f32> {
     let f0 = mix(vec3<f32>(0.04), albedo, metallic);
     if camera.environment.x < 0.5 {
         return albedo * (1.0 - metallic) * 0.15 + f0 * 0.06;
     }
     let nv = clamp(dot(n, v), 0.0, 1.0);
-    let f = f0 + (max(vec3<f32>(1.0 - roughness), f0) - f0) * pow(1.0 - nv, 5.0);
+    // What the light does between the bumps of a rough surface is not lost: a
+    // mirror of any roughness sends back all it gets.
+    let place = (vec2<f32>(sqrt(nv), roughness) * 31.0 + 0.5) / 32.0;
+    let table = textureSampleLevel(env_table, env_sampler, place, 0.0).xy;
+    let f = (f0 * table.x + table.y) * (1.0 + f0 * (1.0 / max(table.x + table.y, 0.01) - 1.0));
     let scale = camera.environment_params.x;
     let diffuse = textureSampleLevel(env_diffuse, env_sampler, rotate_environment(n), 0.0).rgb * scale;
     let r = rotate_environment(reflect(-v, n));
-    let specular = textureSampleLevel(env_specular, env_sampler, r, roughness * camera.environment_params.y).rgb * scale;
-    // Roughness-aware Fresnel approximation, not an integrated BRDF LUT.
+    let sky = textureSampleLevel(env_specular, env_sampler, r, roughness * camera.environment_params.y).rgb * scale;
+    // What stands there instead has light from its own side, and is taken to
+    // be neither dark nor bright.
+    let thing = textureSampleLevel(env_diffuse, env_sampler, -r, 0.0).rgb * scale * 0.3;
+    let specular = mix(sky, thing, hidden);
     return ((vec3<f32>(1.0) - f) * (1.0 - metallic) * albedo * diffuse + f * specular)
         * camera.environment.y;
 }
@@ -437,11 +461,118 @@ fn shaded(in: VertexOut, hdr: bool) -> vec4<f32> {
     return lit(in, hdr, picture(base_color, in.uv));
 }
 
+// The roughness where the surface bends within a pixel: a small bright spot
+// there would be hit in one pixel and missed in the next, as lines of dots
+// along thin edges. It is as wide as the pixel sees it instead (Kaplanyan
+// and others, "Filtering Distributions of Normals", 2016).
+fn pixel_roughness(roughness: f32, bend: f32) -> f32 {
+    let alpha = roughness * roughness;
+    return sqrt(sqrt(clamp(alpha * alpha + min(0.5 * bend, 0.18), 0.0, 1.0)));
+}
+
+// How far ahead of the camera what is seen at a pixel is.
+fn seen_ahead(pixel: vec2<i32>, layer: i32) -> f32 {
+    let depth = textureLoad(view_depth, pixel, layer, 0) - camera.shadow_params.z;
+    if camera.ahead.w > 0.5 {
+        return depth / camera.shadow_params.w;
+    }
+    return camera.shadow_params.w / min(depth, -1e-9);
+}
+
+// The pixel of the depths where a place on the picture is seen.
+fn depth_pixel(clip: vec4<f32>) -> vec2<i32> {
+    let size = vec2<f32>(textureDimensions(view_depth));
+    let at = clip.xy / max(clip.w, 1e-6);
+    return vec2<i32>(vec2<f32>(at.x + 1.0, 1.0 - at.y) * 0.5 * size);
+}
+
+// How much something of a layer of the depths is in the way from a place, 0
+// to 1. The first step is `first` long, each one longer than the one before.
+fn in_the_way(origin: vec3<f32>, r: vec3<f32>, ahead: f32, first: f32, layer: i32) -> f32 {
+    var view = camera.view_projection;
+    if layer == 1 {
+        view = camera.front_projection;
+    }
+    // Where the way leaves the picture: on it both go evenly.
+    let from_clip = view * vec4<f32>(origin, 1.0);
+    let to_clip = view * vec4<f32>(r, 0.0);
+    let room = from_clip.w * 0.98 - abs(from_clip.xy);
+    if min(room.x, room.y) <= 0.0 {
+        return 0.0;
+    }
+    let far = ahead * 4.0 + 30.0;
+    var end = far;
+    for (var side = -1.0; side < 2.0; side += 2.0) {
+        let there = from_clip.w * 0.98 - side * from_clip.xy;
+        let less = side * to_clip.xy - to_clip.w * 0.98;
+        end = min(end, select(far, there.x / less.x, less.x > 1e-9));
+        end = min(end, select(far, there.y / less.y, less.y > 1e-9));
+    }
+    const STEPS = 14;
+    let begin = min(first, end);
+    let growth = pow(end / begin, 1.0 / f32(STEPS - 1));
+    let onward = dot(r, camera.ahead.xyz);
+    var way = begin;
+    var before = 0.0;
+    var hidden = 0.0;
+    for (var i = 0; i < STEPS; i += 1) {
+        let stride = way - before;
+        let there = seen_ahead(depth_pixel(from_clip + to_clip * way), layer);
+        let deep = ahead + onward * way - there - first * 0.5;
+        // Not what is far behind a thing: the reflection may pass there.
+        let near = smoothstep(0.0, stride * 0.5, deep) * (1.0 - smoothstep(stride * 2.0, stride * 4.0, deep));
+        hidden = max(hidden, near);
+        if hidden > 0.98 {
+            return 1.0;
+        }
+        before = way;
+        way *= growth;
+    }
+    // Down and off the picture: it meets the ground that is seen there, if
+    // it is lower.
+    if end < far && layer == 0 && r.y < 0.0 {
+        let place = origin + r * end;
+        let there = seen_ahead(depth_pixel(from_clip + to_clip * end), 0);
+        let onto = ahead + onward * end;
+        var ground = camera.eye.xyz + (place - camera.eye.xyz) * there / max(onto, 1e-4);
+        if camera.ahead.w > 0.5 {
+            ground = place + camera.ahead.xyz * (there - onto);
+        }
+        if ground.y < place.y + before * 0.3 {
+            hidden = max(hidden, smoothstep(0.0, 0.2, -r.y));
+        }
+    }
+    return hidden;
+}
+
+// How much of what a shiny place reflects is not the sky but something in the
+// picture: a floor, a wall, the thing itself. `pixel` is as far as the surface
+// goes within a pixel.
+fn sky_hidden(world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, roughness: f32, pixel: f32, front: bool) -> f32 {
+    // A rough surface reflects as much from everywhere.
+    let share = (1.0 - smoothstep(0.5, 0.95, roughness)) * camera.light_color.w;
+    if share <= 0.0 {
+        return 0.0;
+    }
+    let r = reflect(-v, n);
+    let ahead = max(dot(world - camera.eye.xyz, camera.ahead.xyz), 0.01);
+    let first = clamp(pixel * 1.5, ahead * 0.002, ahead * 0.05);
+    let origin = world + n * first * 0.5;
+    var hidden = in_the_way(origin, r, ahead, first, 0);
+    if front && hidden < 1.0 {
+        hidden = max(hidden, in_the_way(origin, r, ahead, first, 1));
+    }
+    return hidden * share;
+}
+
 // The light a place sends to the eye; `texel` is of its picture.
 fn lit(in: VertexOut, hdr: bool, texel: vec4<f32>) -> vec4<f32> {
     let alpha = select(1.0, texel.a * material.sides.z * in.alpha.y, material.sides.y > 0.5);
     let geometric_normal = surface_normal(in);
     let n = mapped_normal(in, geometric_normal);
+    let across = dpdx(n);
+    let down = dpdy(n);
+    let pixel = max(length(dpdx(in.world)), length(dpdy(in.world)));
     let light = safe_normalize(camera.light_direction_intensity.xyz);
     let view = to_eye(in.world);
     let albedo = texel.rgb * in.color.rgb;
@@ -471,7 +602,8 @@ fn lit(in: VertexOut, hdr: bool, texel: vec4<f32>) -> vec4<f32> {
         roughness *= select(roughs.r, roughs.g, packed);
     }
     metallic = clamp(metallic, 0.0, 1.0);
-    roughness = clamp(roughness, 0.045, 1.0);
+    roughness = clamp(mix(roughness, 1.0, material.surface.x), 0.045, 1.0);
+    roughness = pixel_roughness(roughness, dot(across, across) + dot(down, down));
     var glowing = vec3<f32>(1.0);
     if material.maps.z > 0.5 {
         glowing = picture(emissive_texture, in.uv).rgb;
@@ -483,7 +615,11 @@ fn lit(in: VertexOut, hdr: bool, texel: vec4<f32>) -> vec4<f32> {
     let directional = camera.light_color.rgb * camera.light_direction_intensity.w;
     var linear: vec3<f32>;
     if pbr {
-        linear = ambient_pbr_surface(albedo, n, view, metallic, roughness) * open
+        var hidden = 0.0;
+        if camera.light_color.w > 0.0 {
+            hidden = sky_hidden(in.world, n, view, roughness, pixel, in.front > 0.5);
+        }
+        linear = ambient_pbr_among(albedo, n, view, metallic, roughness, hidden) * open
                + pbr_direct_surface(albedo, n, light, view, directional, metallic, roughness) * visibility
                + select(material.emissive.rgb, in.glow.rgb, in.glow.a > 0.5) * glowing;
     } else {

@@ -1,8 +1,8 @@
 //! Upload the diffuse and roughness-prefiltered cubemaps of the studio, or of
 //! what is around a scene, when that changes.
 use crate::environment::{
-    baked, EnvironmentSettings, EnvironmentSource, Surroundings, DIFFUSE_SIZE, SPECULAR_LEVELS,
-    SPECULAR_SIZE,
+    baked, reflection_table, EnvironmentSettings, EnvironmentSource, Surroundings, DIFFUSE_SIZE,
+    SPECULAR_LEVELS, SPECULAR_SIZE, TABLE_SIZE,
 };
 use std::sync::mpsc::{sync_channel, Receiver};
 
@@ -12,6 +12,8 @@ pub(super) struct EnvironmentMaps {
     pub(super) specular: wgpu::TextureView,
     pub(super) diffuse: wgpu::TextureView,
     pub(super) sampler: wgpu::Sampler,
+    /// [`reflection_table`].
+    pub(super) table: wgpu::TextureView,
     /// What they are of; None: the studio.
     shown: Option<Surroundings>,
     /// Worked out next to the frames.
@@ -32,6 +34,7 @@ impl EnvironmentMaps {
             specular,
             diffuse,
             sampler,
+            table: table(device, queue),
             shown: None,
             baking: None,
         }
@@ -85,6 +88,35 @@ impl EnvironmentMaps {
         self.shown = Some(shown);
         true
     }
+}
+
+fn table(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureView {
+    let size = wgpu::Extent3d {
+        width: TABLE_SIZE,
+        height: TABLE_SIZE,
+        depth_or_array_layers: 1,
+    };
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Axiom reflection table"),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba16Float,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    queue.write_texture(
+        texture.as_image_copy(),
+        reflection_table(),
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(TABLE_SIZE * 8),
+            rows_per_image: Some(TABLE_SIZE),
+        },
+        size,
+    );
+    texture.create_view(&Default::default())
 }
 
 /// The specular levels and the diffuse one.
