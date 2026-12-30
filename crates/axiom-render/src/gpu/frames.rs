@@ -374,7 +374,9 @@ mod tests {
         let (mut frames, _, _, waking) = slow(0);
         let from = Instant::now() + Duration::from_millis(60);
         frames.ask(&1, from).unwrap();
-        assert_eq!(frames.waits(Instant::now()), None, "it is not due");
+        // Not by the clock: the machine may have been busy meanwhile.
+        let before = from - Duration::from_millis(1);
+        assert_eq!(frames.waits(before), None, "it is not due");
         waking.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(Instant::now() >= from);
         assert!(frames.ready(&1).unwrap());
