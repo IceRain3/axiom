@@ -76,6 +76,28 @@ fn aces(rgb: vec3<f32>) -> vec3<f32> {
     return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
+// More or less apart from a middle grey, in steps of light as an eye has them:
+// in the logarithm of how bright it is. Down to black and up to white it goes
+// gently, nothing gets there that was not; the hue stays as it is.
+fn contrasted(rgb: vec3<f32>, contrast: f32) -> vec3<f32> {
+    const GREY = 0.18;
+    let luma = clamp(dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722)), 1e-6, 1.0);
+    if abs(contrast - 1.0) < 1e-4 {
+        return clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+    }
+    var wanted = GREY * pow(luma / GREY, contrast);
+    if luma > GREY {
+        wanted = 1.0 - (1.0 - GREY) * pow((1.0 - luma) / (1.0 - GREY), contrast);
+    }
+    let bright = max(rgb, vec3<f32>(0.0)) * wanted / luma;
+    // A strong colour that gets brighter than the screen can goes towards white.
+    let peak = max(bright.r, max(bright.g, bright.b));
+    if peak > 1.0 {
+        return wanted + (bright - wanted) * (1.0 - wanted) / max(peak - wanted, 1e-6);
+    }
+    return bright;
+}
+
 @fragment
 fn fs_composite(in: ScreenVertex) -> @location(0) vec4<f32> {
     var rgb = max(sample_source(in.uv), vec3<f32>(0.0));
@@ -90,7 +112,7 @@ fn fs_composite(in: ScreenVertex) -> @location(0) vec4<f32> {
     // Colour adjustments after tone mapping (display range).
     let luma = dot(mapped, vec3<f32>(0.2126, 0.7152, 0.0722));
     mapped = mix(vec3<f32>(luma), mapped, settings.color.w);
-    mapped = clamp((mapped - vec3<f32>(0.5)) * settings.grade.x + vec3<f32>(0.5), vec3<f32>(0.0), vec3<f32>(1.0));
+    mapped = contrasted(mapped, settings.grade.x);
     let centre = in.uv - vec2<f32>(0.5);
     mapped *= 1.0 - settings.grade.y * smoothstep(0.2, 0.75, length(centre) * 1.2);
     if settings.params.w > 0.5 {

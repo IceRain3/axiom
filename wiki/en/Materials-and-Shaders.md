@@ -14,6 +14,8 @@ For colours exactly as they are set, add a **Volume** component to any object an
 | Reinhard | 188 | soft, the usual one |
 | ACES | 231 | more contrast, like film |
 
+**Contrast** in the same place moves light and dark apart around a middle grey. It is gentle: dark gets darker without falling to black, bright does not run into white, and the hue stays.
+
 ## Transparency
 
 Choose **Surface › Transparent** in the material and set its **Opacity**. Transparent places of the picture (the alpha of a `.png`) let things through too. That is how glass, water, smoke and ghosts are made.
