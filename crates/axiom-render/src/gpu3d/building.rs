@@ -95,6 +95,8 @@ pub(super) struct Recipe {
     pub fragment: Option<(&'static str, Option<wgpu::ColorTargetState>)>,
     /// Of each pixel of its target.
     pub samples: u32,
+    /// How many such targets the shader writes.
+    pub targets: usize,
 }
 
 impl Recipe {
@@ -111,10 +113,12 @@ impl Recipe {
                 },
             )
             .collect();
-        let targets = self
-            .fragment
-            .as_ref()
-            .map(|(_, target)| target.iter().cloned().map(Some).collect::<Vec<_>>());
+        let targets = self.fragment.as_ref().map(|(_, target)| {
+            let all = target
+                .iter()
+                .flat_map(|own| vec![own.clone(); self.targets]);
+            all.map(Some).collect::<Vec<_>>()
+        });
         let device = &self.module.0.device;
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(self.label),

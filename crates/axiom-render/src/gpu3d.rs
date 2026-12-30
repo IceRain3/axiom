@@ -995,6 +995,7 @@ impl MeshPipelines {
             [(format, entries[0]), (HDR_FORMAT, entries[1])].map(|(format, entry)| {
                 let through = matches!(kind, Kind::ThroughFront | Kind::ThroughBack);
                 let recipe = Recipe {
+                    targets: 1,
                     label: "Axiom 3D pipeline",
                     module: module.clone(),
                     layout: layout.clone(),
@@ -1409,7 +1410,7 @@ fn camera_group(
     shadow_map: &ShadowMap,
     environment_maps: &EnvironmentMaps,
     (lamps, lamp_shadows): (&lamps::LampBuffers, &LampShadows),
-    (view_depth, last_picture): (&ViewDepth, &wgpu::TextureView),
+    (view_depth, [last_light, last_glare]): (&ViewDepth, &[wgpu::TextureView; 2]),
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("Axiom camera bind group"),
@@ -1465,7 +1466,11 @@ fn camera_group(
             },
             wgpu::BindGroupEntry {
                 binding: 12,
-                resource: wgpu::BindingResource::TextureView(last_picture),
+                resource: wgpu::BindingResource::TextureView(last_light),
+            },
+            wgpu::BindGroupEntry {
+                binding: 13,
+                resource: wgpu::BindingResource::TextureView(last_glare),
             },
         ],
     })
@@ -1629,6 +1634,7 @@ impl Renderer3d {
                 texture(10, wgpu::TextureSampleType::Float { filterable: true }),
                 depths(11),
                 texture(12, wgpu::TextureSampleType::Float { filterable: true }),
+                texture(13, wgpu::TextureSampleType::Float { filterable: true }),
             ],
         });
         let material_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -2862,7 +2868,7 @@ impl Renderer3d {
         let last = last.as_deref();
         let seen = last.map_or(0, |last| last.id);
         moved |= std::mem::replace(&mut self.seen_history, seen) != seen;
-        let last_picture = last.map_or(&self.taker.empty, |last| &last.view);
+        let last_picture = last.map_or(&self.taker.empty, |last| &last.views);
         let first = &maps.first;
         if self
             .lamps
@@ -3179,6 +3185,10 @@ impl Renderer3d {
                             shown: post.is_none().then_some(texture),
                             from: [x, y],
                             depth: self.view_depth.view(),
+                            depth_shape: {
+                                let flat = u8::from(camera.orthographic.is_some());
+                                [depth_shape[0], depth_shape[1], f32::from(flat)]
+                            },
                         };
                         let (device, queue) = (&self.gpu.device, &self.gpu.queue);
                         let camera = view_projection;
@@ -3812,6 +3822,97 @@ mod tests {
             near(show(&mut renderer, [1.0; 3]), [white; 3]);
             near(show(&mut renderer, [1.0, 0.0, 0.0]), red);
         }
+    }
+
+    /// Contrast goes gently to black and white: steps of grey and of colours
+    /// stay in their order, none becomes nothing, dark ones keep their hue.
+    #[test]
+    fn contrast_loses_no_dark_colours() {
+        use crate::postprocess::ToneMapping;
+        let Ok(context) = pollster::block_on(GpuContext::headless()) else {
+            eprintln!("no GPU adapter; skipped");
+            return;
+        };
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let mut renderer = pollster::block_on(Renderer3d::offscreen(&context, format)).unwrap();
+        let camera = Camera3d {
+            eye: [0.0, 0.0, 0.3],
+            target: [0.0; 3],
+            ..Default::default()
+        };
+        let linear = |level: f32| {
+            let part = level / 255.0;
+            match part <= 0.04045 {
+                true => part / 12.92,
+                false => ((part + 0.055) / 1.055).powf(2.4),
+            }
+        };
+        let mut show = |contrast: f32, color: [f32; 3]| {
+            renderer
+                .set_post_settings(PostSettings {
+                    enabled: true,
+                    bloom: false,
+                    tone_mapping: ToneMapping::None,
+                    contrast,
+                    ..Default::default()
+                })
+                .unwrap();
+            let [r, g, b] = color.map(linear);
+            let wall = [Instance3d {
+                model: Mat4::from_scale(Vec3::new(4.0, 4.0, 0.1)).to_cols_array_2d(),
+                color: [r, g, b, crate::scene3d::UNLIT],
+                values: [0.0; 4],
+                glow: [0.0; 4],
+            }];
+            let mut target = None;
+            renderer
+                .render_to(&mut target, [8, 8], &[(0, &wall)], &camera)
+                .unwrap();
+            read_pixel(&context, target.as_ref().unwrap(), [4, 4])
+        };
+        let steps = || (5..=250).step_by(7).map(|level| level as f32);
+        // Grey, and the warm and the cold of a wall's light on something dark.
+        for contrast in [0.8, 1.06, 1.3] {
+            for hue in [[1.0, 1.0, 1.0], [1.0, 0.82, 0.6], [0.55, 0.75, 1.0]] {
+                let mut last = [0; 3];
+                for level in steps() {
+                    let color = hue.map(|part: f32| part * level);
+                    let own = show(contrast, color);
+                    for at in 0..3 {
+                        // Exactly there may be steps of less than one.
+                        assert!(
+                            own[at] >= last[at],
+                            "{contrast} {color:?}: {own:?} {last:?}"
+                        );
+                        assert!(own[at] > 0, "{contrast} {color:?}: {own:?}");
+                    }
+                    if hue[1] == 1.0 {
+                        assert!(own[0].abs_diff(own[2]) <= 1, "{own:?}");
+                        assert!(own[0] > last[0], "{contrast} {level}: {own:?}");
+                    }
+                    // The parts of the light are to each other as before.
+                    if (30.0..100.0).contains(&level) {
+                        let share =
+                            |at: usize| linear(f32::from(own[at])) / linear(f32::from(own[1]));
+                        let was = |at: usize| linear(color[at]) / linear(color[1]);
+                        for at in [0, 2] {
+                            assert!(
+                                (share(at) / was(at) - 1.0).abs() < 0.12,
+                                "{contrast} {color:?} {own:?}"
+                            );
+                        }
+                    }
+                    last = [own[0], own[1], own[2]];
+                }
+            }
+        }
+        // Around the middle it is contrast: darker below, brighter above.
+        let [dark, bright] = [60.0, 200.0].map(|level| show(1.3, [level; 3])[0]);
+        assert!(dark < 50 && bright > 210, "{dark} {bright}");
+        // The side of a gun by a wall in the sun.
+        let gun = show(1.06, [74.0, 61.0, 44.0]);
+        assert!(gun[0].abs_diff(71) < 4 && gun[2] > 36, "{gun:?}");
+        assert_eq!(show(1.0, [74.0, 61.0, 44.0])[..3], [74, 61, 44]);
     }
 
     /// What a shader drops is not there, and one the card cannot compile
@@ -5478,6 +5579,103 @@ mod tests {
         assert!(jump <= 9, "{jump}");
     }
 
+    /// A bright lamp over a glossy floor is one soft spot in it, not many
+    /// lamps beside each other.
+    #[test]
+    fn a_lamp_is_one_soft_spot_in_a_rough_floor() {
+        let Ok(context) = pollster::block_on(GpuContext::headless()) else {
+            eprintln!("no GPU adapter; skipped");
+            return;
+        };
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let mut renderer = pollster::block_on(Renderer3d::offscreen(&context, format)).unwrap();
+        let night = [0.02, 0.02, 0.03];
+        renderer.set_background(night).unwrap();
+        renderer.set_surroundings(Surroundings::Color(night));
+        renderer
+            .set_lighting(Lighting {
+                intensity: 0.0,
+                ..Lighting::default()
+            })
+            .unwrap();
+        renderer
+            .set_environment(EnvironmentSettings {
+                enabled: true,
+                ..Default::default()
+            })
+            .unwrap();
+        renderer
+            .set_post_settings(PostSettings {
+                enabled: true,
+                bloom: false,
+                ..Default::default()
+            })
+            .unwrap();
+        let cube = axiom_assets::builtin::Primitive::Cube.asset().unwrap();
+        let mut material = |roughness: f32, glow: f32| {
+            let mesh = renderer.upload_asset(&cube).unwrap();
+            let settings = MaterialSettings {
+                pbr: Some(axiom_assets::PbrMaterial {
+                    metallic: 0.0,
+                    roughness,
+                    emissive: [glow; 3],
+                }),
+                ..Default::default()
+            };
+            renderer.set_material(mesh, settings).unwrap();
+            mesh
+        };
+        let (floor, lamp) = (material(0.35, 0.0), material(0.9, 12.0));
+        let thing = |[x, y, z]: [f32; 3], size: Vec3| {
+            let place = Mat4::from_translation(Vec3::new(x, y, z)) * Mat4::from_scale(size);
+            [Instance3d {
+                model: place.to_cols_array_2d(),
+                color: [0.1, 0.1, 0.1, 1.0],
+                values: [0.0; 4],
+                glow: [0.0; 4],
+            }]
+        };
+        let ground = thing([0.0, -0.5, 0.0], Vec3::new(60.0, 1.0, 60.0));
+        let light = thing([0.0, 1.3, -1.0], Vec3::new(0.5, 0.5, 0.1));
+        let batches: [(u32, &[Instance3d]); 2] = [(floor, &ground), (lamp, &light)];
+        let mut target = None;
+        for step in 0..5 {
+            let camera = Camera3d {
+                eye: [step as f32 * 0.01, 1.4, 5.0],
+                target: [0.0, 0.7, 0.0],
+                ..Default::default()
+            };
+            renderer
+                .render_to(&mut target, [320, 180], &batches, &camera)
+                .unwrap();
+        }
+        let pixels = read_pixels(&context, target.as_ref().unwrap());
+        // Across the spot, where it is brightest: up once and down once.
+        let row = |y: usize| -> Vec<i32> {
+            let row = &pixels[y * 320..(y + 1) * 320];
+            row.iter().map(|own| i32::from(own[1])).collect()
+        };
+        let best = (100..170).max_by_key(|y| row(*y)[160]).unwrap();
+        let row = row(best);
+        let peak = *row.iter().max().unwrap();
+        assert!(peak > row[5] + 40, "{peak} {}", row[5]);
+        let mut turns = 0;
+        let (mut from, mut up) = (row[0], true);
+        for own in &row {
+            // A wave smaller than this is not seen.
+            if (own - from).abs() >= 4 {
+                turns += i32::from((*own > from) != up);
+                up = *own > from;
+                from = *own;
+            } else if (*own > from) == up {
+                from = *own;
+            }
+        }
+        assert!(turns <= 1, "{turns} {row:?}");
+        let edge = row.windows(3).map(|own| (own[2] - own[0]).abs()).max();
+        assert!(edge < Some(9), "{edge:?} {row:?}");
+    }
+
     /// A bevel narrower than a pixel has no row of bright dots on it.
     #[test]
     fn thin_edges_do_not_glitter() {
@@ -6257,7 +6455,8 @@ mod tests {
             glow: [0.0; 4],
         };
         let mut target = None;
-        let end = Instant::now() + std::time::Duration::from_secs(20);
+        // Busy machines without a graphics card take their time.
+        let end = Instant::now() + std::time::Duration::from_secs(180);
         loop {
             let ready = renderer.shader_ready(mesh);
             renderer
@@ -6288,6 +6487,7 @@ mod tests {
             push_constant_ranges: &[],
         });
         let recipe = |source: &'static str| Recipe {
+            targets: 1,
             label: "test",
             module: Module::new(device, "test", source),
             layout: layout.clone(),

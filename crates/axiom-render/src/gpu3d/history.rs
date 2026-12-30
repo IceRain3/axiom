@@ -5,15 +5,18 @@ use glam::Mat4;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Pictures, each half as large as the one before.
-const LEVELS: u32 = 6;
+const LEVELS: u32 = 8;
 
 /// The pictures of one view.
 pub(super) struct History {
     /// No other has this one.
     pub(super) id: u64,
     size: [u32; 2],
-    pub(super) view: wgpu::TextureView,
-    levels: Vec<wgpu::TextureView>,
+    /// The light, and what very bright places have above that
+    /// (history.wgsl).
+    pub(super) views: [wgpu::TextureView; 2],
+    /// Each level of both.
+    levels: Vec<[wgpu::TextureView; 2]>,
     /// A copy of a window's picture, which shaders cannot read.
     copy: Option<wgpu::Texture>,
     /// Where the camera was; None: there is no picture yet.
@@ -25,31 +28,39 @@ impl History {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let half = size.map(|side| side.div_ceil(2).max(1));
         let count = LEVELS.min(half[0].min(half[1]).ilog2() + 1);
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("Axiom last picture"),
-            size: wgpu::Extent3d {
-                width: half[0],
-                height: half[1],
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: count,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: HDR_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
+        let both = [(); 2].map(|()| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("Axiom last picture"),
+                size: wgpu::Extent3d {
+                    width: half[0],
+                    height: half[1],
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: count,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: HDR_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
         });
         let level = |at| {
-            texture.create_view(&wgpu::TextureViewDescriptor {
-                base_mip_level: at,
-                mip_level_count: Some(1),
-                ..Default::default()
+            both.each_ref().map(|own| {
+                own.create_view(&wgpu::TextureViewDescriptor {
+                    base_mip_level: at,
+                    mip_level_count: Some(1),
+                    ..Default::default()
+                })
             })
         };
+        let views = both
+            .each_ref()
+            .map(|own| own.create_view(&Default::default()));
         Self {
             id: NEXT.fetch_add(1, Ordering::Relaxed),
             size,
-            view: texture.create_view(&Default::default()),
+            views,
             levels: (0..count).map(level).collect(),
             copy: None,
             camera: None,
@@ -80,6 +91,9 @@ pub(super) struct Source<'a> {
     pub shown: Option<&'a wgpu::Texture>,
     pub from: [u32; 2],
     pub depth: &'a wgpu::TextureView,
+    /// How that goes with the way ahead (`CameraUniform::shadow_params`);
+    /// 1 when the camera is orthographic.
+    pub depth_shape: [f32; 3],
 }
 
 /// Takes pictures.
@@ -90,7 +104,7 @@ pub(super) struct Taker {
     sampler: wgpu::Sampler,
     uniform: wgpu::Buffer,
     /// Seen while there is no picture.
-    pub(super) empty: wgpu::TextureView,
+    pub(super) empty: [wgpu::TextureView; 2],
 }
 
 impl Taker {
@@ -125,8 +139,17 @@ impl Taker {
             })
         };
         let layouts = [
-            layout(&[source, fragment(2, uniform), fragment(3, depth)]),
-            layout(&[source, fragment(1, filtering)]),
+            layout(&[
+                source,
+                fragment(2, uniform),
+                fragment(3, depth),
+                fragment(5, texture(float, wgpu::TextureViewDimension::D2)),
+            ]),
+            layout(&[
+                source,
+                fragment(1, filtering),
+                fragment(4, texture(float, wgpu::TextureViewDimension::D2)),
+            ]),
         ];
         let module = Module::new(
             device,
@@ -135,6 +158,7 @@ impl Taker {
         );
         let pipeline = |layout: &wgpu::BindGroupLayout, entry| {
             Building::new(Recipe {
+                targets: 2,
                 samples: 1,
                 label: "Axiom last picture",
                 module: module.clone(),
@@ -169,11 +193,11 @@ impl Taker {
             }),
             uniform: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Axiom last picture"),
-                size: 16,
+                size: 32,
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
-            empty: History::new(device, [2, 2]).view,
+            empty: History::new(device, [2, 2]).views,
         }
     }
 
@@ -222,15 +246,22 @@ impl Taker {
             }
         }
         let curve = f32::from(u8::from(source.shown.is_some()));
-        let taking = [source.from[0] as f32, source.from[1] as f32, curve, 0.0];
+        let [x, y] = source.from.map(|side| side as f32);
+        let [a, b, flat] = source.depth_shape;
+        let taking = [x, y, curve, 0.0, a, b, flat, 0.0];
         queue.write_buffer(&self.uniform, 0, bytemuck::cast_slice(&taking));
-        let read = |view| wgpu::BindGroupEntry {
-            binding: 0,
+        let read = |binding, view| wgpu::BindGroupEntry {
+            binding,
             resource: wgpu::BindingResource::TextureView(view),
+        };
+        // A picture of one level has none to compare with.
+        let before = match history.levels.as_slice() {
+            [_, .., last] => &last[0],
+            _ => &self.empty[0],
         };
         for (at, level) in history.levels.iter().enumerate() {
             let first = [
-                read(view),
+                read(0, view),
                 wgpu::BindGroupEntry {
                     binding: 2,
                     resource: self.uniform.as_entire_binding(),
@@ -239,9 +270,12 @@ impl Taker {
                     binding: 3,
                     resource: wgpu::BindingResource::TextureView(source.depth),
                 },
+                read(5, before),
             ];
+            let [light, glare] = &history.levels[at.saturating_sub(1)];
             let next = [
-                read(&history.levels[at.saturating_sub(1)]),
+                read(0, light),
+                read(4, glare),
                 wgpu::BindGroupEntry {
                     binding: 1,
                     resource: wgpu::BindingResource::Sampler(&self.sampler),
@@ -258,14 +292,16 @@ impl Taker {
             });
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Axiom last picture"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: level,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
+                color_attachments: &level.each_ref().map(|view| {
+                    Some(wgpu::RenderPassColorAttachment {
+                        view,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })
+                }),
                 depth_stencil_attachment: None,
                 timestamp_writes: None,
                 occlusion_query_set: None,

@@ -143,6 +143,7 @@ impl Targets {
                 }],
             });
             let pipeline = Building::new(Recipe {
+                targets: 1,
                 label: "Axiom depth of samples",
                 module: Module::new(device, "Axiom depth of samples", DEPTH),
                 layout: device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {

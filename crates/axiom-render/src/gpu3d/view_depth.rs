@@ -76,6 +76,7 @@ impl ViewDepth {
         let source = include_str!("../view_depth.wgsl");
         let module = Module::new(device, "Axiom view depth shader", source);
         let recipe = |cutout: bool| Recipe {
+            targets: 1,
             samples: 1,
             label: "Axiom view depth pipeline",
             module: module.clone(),

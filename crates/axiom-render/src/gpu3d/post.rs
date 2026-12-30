@@ -71,6 +71,7 @@ impl PostProcess {
         let module = Module::new(device, "Axiom post shader", include_str!("../post.wgsl"));
         let pipeline = |entry, format| {
             Building::begun(Recipe {
+                targets: 1,
                 samples: 1,
                 label: "Axiom fullscreen pipeline",
                 module: module.clone(),
