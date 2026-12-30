@@ -100,6 +100,8 @@ pub struct MeshPainter {
     errors: Vec<String>,
     /// What the last mesh is drawn with.
     looks: Vec<Look>,
+    /// Looks nothing is given any more; the last frame may have them.
+    dropping: Vec<u32>,
     /// How often looks that were given out went away.
     pub(crate) forgotten: u64,
     vertices: Vec<Vertex>,
@@ -582,9 +584,8 @@ impl MeshPainter {
             return Some(old);
         };
         *material = Material::Ready(look);
-        if let Err(error) = self.drop_look(renderer, old.0) {
-            self.errors.push(error.0);
-        }
+        // Others of this frame are to be drawn with it already.
+        self.dropping.push(old.0);
         Some(look)
     }
 
@@ -620,6 +621,9 @@ impl MeshPainter {
     /// wrong since the last time, for the console.
     pub fn finish(&mut self, renderer: &mut Renderer3d) -> Result<Vec<String>> {
         self.character.forget();
+        for look in std::mem::take(&mut self.dropping) {
+            self.drop_look(renderer, look)?;
+        }
         self.errors.extend(renderer.take_shader_errors());
         let gone = self.meshes.iter().filter(|(_, drawn)| drawn.watch.gone());
         let gone: Vec<u64> = gone.map(|(id, _)| *id).collect();
@@ -661,6 +665,9 @@ impl MeshPainter {
             }
         }
         self.files.clear();
+        for look in self.dropping.drain(..) {
+            renderer.unload_asset(look)?;
+        }
         for (_, material) in self.materials.drain() {
             for handle in material.handles() {
                 renderer.unload_asset(handle)?;
@@ -883,11 +890,26 @@ mod tests {
             ..Default::default()
         };
         let mut target = None;
+        // Several objects wear it: the first has the old look when the new
+        // one comes in the middle of a frame.
+        let others = [(); 3].map(|()| MeshRef::new(&Memory::default(), two("A.amat")).unwrap());
         let mut see = |painter: &mut MeshPainter, renderer: &mut Renderer3d| {
-            let looks = painter
-                .draw(renderer, &root, &library, &mesh, (0, [1.0; 4]))
-                .unwrap()
-                .to_vec();
+            painter.finish(renderer).unwrap();
+            let mut looks = Vec::new();
+            for (at, mesh) in others.iter().chain([&mesh]).enumerate() {
+                if at == 1 {
+                    painter.follow_files(&root, &library);
+                    for material in painter.materials.values() {
+                        if let Material::Renewing(_, next) = material {
+                            if let Material::Loading(job) = &**next {
+                                job.settle();
+                            }
+                        }
+                    }
+                }
+                let own = painter.draw(renderer, &root, &library, mesh, (0, [1.0; 4]));
+                looks.extend_from_slice(own.unwrap());
+            }
             let list: Vec<(u32, [Instance3d; 1])> = looks
                 .iter()
                 .map(|(handle, tint)| {
@@ -923,7 +945,6 @@ mod tests {
         };
         until(&mut painter, [255, 0, 0], None);
         paint([0.0, 1.0, 0.0, 1.0], 1);
-        painter.follow_files(&root, &library);
         assert!(until(&mut painter, [0, 255, 0], Some([255, 0, 0])).is_empty());
         // A mistake in the file is told; what was there goes on.
         std::fs::write(root.join("A.amat"), "{").unwrap();
@@ -935,7 +956,6 @@ mod tests {
         }
         assert!(told[0].contains("A.amat"), "{told:?}");
         paint([1.0, 1.0, 0.0, 1.0], 2);
-        painter.follow_files(&root, &library);
         until(&mut painter, [255, 255, 0], Some([0, 255, 0]));
         std::fs::remove_dir_all(&root).unwrap();
     }
