@@ -971,6 +971,11 @@ fn spawnable_prefabs_are_read_from_the_source() {
     .unwrap();
     assert_eq!(found["Prefabs/Bullet.aprefab"], 200);
     assert_eq!(found["Fx/Boom.aprefab"], 0);
+    // Pieces of a path are no names; whole ones beside them are.
+    let pieces = r#"fn f(n) { "Prefabs/" + n + ".aprefab"; "Prefabs/Gun_" + n + "_big.aprefab"; "A/" + "B.aprefab" }
+        fn g() { ["Prefabs/Box.aprefab", "Prefabs/.aprefab"] }"#;
+    let found = script_prefabs(pieces).unwrap();
+    assert_eq!(found.keys().collect::<Vec<_>>(), ["Prefabs/Box.aprefab"]);
     assert_eq!(script_prefabs("fn prefabs() { [\"A\"] }").unwrap().len(), 1);
     assert!(script_prefabs("fn prefabs() { 5 }").is_err());
     assert!(script_prefabs("fn prefabs() { #{ a: 1000000 } }").is_err());

@@ -227,7 +227,7 @@ pub(crate) fn stage(project: &Project, root: &Path, directory: &Path) -> Result<
         .chain(scenes.iter().map(|(name, scene)| (name.as_str(), scene)))
     {
         let checked = (|| {
-            let playable = scene.for_play(&root)?;
+            let playable = scene.for_build(&root)?;
             // The game would go on without them, but nobody wants to ship it.
             if !playable.broken.is_empty() {
                 return Err(Error(playable.broken.join("; ")));
@@ -277,7 +277,7 @@ pub(crate) fn stage(project: &Project, root: &Path, directory: &Path) -> Result<
     // The validated settings, rewritten (not copied) into the package.
     settings.save(&dest)?;
     for scene in std::iter::once(project).chain(scenes.values()) {
-        let playable = scene.for_play(&dest)?.project;
+        let playable = scene.for_build(&dest)?.project;
         playable.validate_images()?;
         let mut packaged = playable.start_project_game(&dest, &input)?;
         packaged.advance(axiom_game::FIXED_DT)?;

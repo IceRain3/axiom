@@ -95,7 +95,7 @@ impl SceneCheck {
     fn play(&mut self, project: &Project, root: &Path, seconds: f64) -> Result<()> {
         let settings = ProjectSettings::load(root)?;
         let input = settings.compile_input()?;
-        let playable = project.for_play(root)?;
+        let playable = project.for_build(root)?;
         for warning in playable.warnings {
             add(&mut self.warnings, None, None, warning);
         }

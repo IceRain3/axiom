@@ -654,10 +654,26 @@ pub fn script_prefabs(source: &str) -> Result<BTreeMap<String, usize>> {
             format!("{path}.aprefab")
         }
     };
-    let mut spawns: BTreeMap<String, usize> = source
-        .split('"')
-        .filter(|text| text.ends_with(".aprefab") && text.len() <= 256 && !text.contains('\n'))
-        .map(|text| (text.to_owned(), 0))
+    let parts: Vec<&str> = source.split('"').collect();
+    // A piece of a path that is put together names nothing by itself.
+    let glued = |at: usize| {
+        at > 0 && parts[at - 1].trim_end().ends_with('+')
+            || parts
+                .get(at + 1)
+                .is_some_and(|next| next.trim_start().starts_with('+'))
+    };
+    let mut spawns: BTreeMap<String, usize> = parts
+        .iter()
+        .enumerate()
+        .filter(|(at, text)| {
+            text.ends_with(".aprefab")
+                && text.len() <= 256
+                && !text.contains('\n')
+                && !text.ends_with("/.aprefab")
+                && **text != ".aprefab"
+                && !glued(*at)
+        })
+        .map(|(_, text)| ((*text).to_owned(), 0))
         .collect();
     let engine = engine();
     let ast = engine
@@ -1017,6 +1033,10 @@ impl Behaviors {
         lock(&self.cell).supplier = Some(supplier);
     }
 
+    pub(crate) fn set_stock(&self, stock: Vec<(String, usize)>) {
+        lock(&self.cell).stock = stock;
+    }
+
     pub(crate) fn set_preparer(&self, preparer: crate::growth::Preparer) {
         lock(&self.cell).preparer = Some(preparer);
     }
@@ -1167,6 +1187,7 @@ impl Behaviors {
             next_node: host.next_node,
             took_ids: true,
             growing: std::mem::take(&mut host.growing),
+            stock: std::mem::take(&mut host.stock),
             clips: std::mem::take(&mut host.clips),
             rest: std::mem::take(&mut host.rest),
             growth: std::mem::take(&mut host.growth),

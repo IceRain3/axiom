@@ -468,7 +468,7 @@ fn materials_of_made_prefabs_follow_their_files() {
         session.change(|project| *project = project.stage_delete(id).unwrap().0);
     }
     let maker = session.add_cube().unwrap();
-    let code = format!("fn start(ctx) {{ ctx.instantiate(\"{PATH}\"); }}");
+    let code = format!("fn prefabs() {{ #{{ \"{PATH}\": 1 }} }}");
     std::fs::write(bench.root.join("Make.rhai"), code).unwrap();
     session.change(|project| {
         project.surfaces.materials.clear();
@@ -501,7 +501,7 @@ fn materials_of_made_prefabs_follow_their_files() {
     let assets = out.join("assets");
     assert!(assets.join(&material).is_file());
     let built = Project::load(&out.join("project.ascene")).unwrap();
-    let play = built.for_play(&assets).unwrap().project;
+    let play = built.for_build(&assets).unwrap().project;
     assert_eq!(play.surfaces.materials[&material].tint, blue.tint);
 }
 

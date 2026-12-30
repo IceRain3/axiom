@@ -280,6 +280,10 @@ pub struct Project {
     /// [`Project::for_play`], never saved.
     #[serde(skip)]
     pub pools: Vec<axiom_game::Pool>,
+    /// Prefabs scripts name and how many of each the game prepares in the
+    /// background once it runs; as `pools`, only in a project to play.
+    #[serde(skip)]
+    pub stock: Vec<(String, usize)>,
     /// Script components by object, in Inspector order.
     #[serde(
         default,
@@ -396,6 +400,7 @@ impl Project {
             inactive: BTreeSet::new(),
             tags: BTreeMap::new(),
             pools: Vec::new(),
+            stock: Vec::new(),
             scripts: BTreeMap::new(),
             surfaces: MaterialLibrary::default(),
             visual: Visual {
@@ -672,6 +677,7 @@ impl Project {
                 |setup| {
                     setup_scene(setup)?;
                     setup.set_supplier(supplier.clone());
+                    setup.set_stock(self.stock.clone());
                     configure(setup)?;
                     // Additional assets declared by trusted game code still
                     // have to resolve under the project root before Start
@@ -1137,6 +1143,7 @@ mod tests {
             inactive: BTreeSet::new(),
             tags: BTreeMap::new(),
             pools: Vec::new(),
+            stock: Vec::new(),
             scripts: BTreeMap::new(),
             surfaces: MaterialLibrary::default(),
             visual: Visual {

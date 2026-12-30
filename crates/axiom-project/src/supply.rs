@@ -50,11 +50,17 @@ impl Parts {
     }
 
     /// Keep the models of what is built by that name: more of it needs them.
-    /// Whether there was some before.
-    fn hold(&self, name: String, models: Vec<Arc<axiom_assets::Asset>>) -> bool {
+    fn hold(&self, name: String, models: Vec<Arc<axiom_assets::Asset>>) {
         let held = self.held.lock();
         let mut held = held.unwrap_or_else(PoisonError::into_inner);
-        held.insert(name, models).is_some()
+        held.insert(name, models);
+    }
+
+    /// Whether something of that name was built before.
+    fn holds(&self, name: &str) -> bool {
+        let held = self.held.lock();
+        let held = held.unwrap_or_else(PoisonError::into_inner);
+        held.contains_key(name)
     }
 
     /// Keep the models the game starts with.
@@ -246,7 +252,15 @@ impl Supplier for Parts {
         });
         let held = project.held_assets(&self.root)?;
         // More of what was built before is as valid as that was.
-        let known = self.hold(wanted.pool(), held) && matches!(wanted, Wanted::Prefab(_));
+        let known = matches!(wanted, Wanted::Prefab(_)) && self.holds(&wanted.pool());
+        if !known {
+            // Those who draw it would find out, but not every game is drawn.
+            let materials = project.surfaces.materials.values();
+            for own in materials.flat_map(|material| material.dependencies()) {
+                axiom_assets::resolve_file(&self.root, Path::new(own))
+                    .map_err(|error| Error(format!("{own}: {}", error.0)))?;
+            }
+        }
         progress.set(0.4);
         let game = project.configured_valid(&self.root, known, |scene, rules, setup_scene| {
             progress.set(0.7);
@@ -256,6 +270,8 @@ impl Supplier for Parts {
             })
         })?;
         progress.set(0.9);
+        // Not before all went well: another build may be under way.
+        self.hold(wanted.pool(), held);
         // Copies may be made of these too.
         self.project().join(&project);
         Ok(Part {

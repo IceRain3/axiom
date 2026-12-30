@@ -107,7 +107,7 @@ Then a frame is drawn: the renderer takes the places of objects and changes noth
 
 ### Where new objects come from
 
-Before the start, `Project::for_play` (`crates/axiom-project/src/play.rs`) reads the scripts, learns which prefabs they create and puts ready instances into a copy of the project. So their models, sounds and lights are already loaded. While an instance is not needed, its data lies aside (`World::park`) and no system of the engine sees it. `instantiate` puts it back, `destroy` returns it to the stock.
+Before the start, `Project::for_play` (`crates/axiom-project/src/play.rs`) reads the scripts and learns which prefabs they create. Instances with a number in `fn prefabs()` are put ready into a copy of the project; the game prepares the others in the background from the first tick on (`Project::stock`). While an instance is not needed, its data lies aside (`World::park`) and no system of the engine sees it. `instantiate` puts it back, `destroy` returns it to the stock.
 
 ## What happens when you press a button in the Inspector
 

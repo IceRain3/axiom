@@ -141,6 +141,8 @@ pub(crate) struct Host {
     pub supplier: Option<Arc<dyn crate::growth::Supplier>>,
     pub preparer: Option<crate::growth::Preparer>,
     pub growing: Vec<crate::growth::Growing>,
+    /// Prefabs to build in the background from the first tick on.
+    pub stock: Vec<(String, usize)>,
     /// How often a script waited for objects.
     pub build_waits: u32,
     pub clips: crate::script_animation::ClipLoads,

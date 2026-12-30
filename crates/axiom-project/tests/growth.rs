@@ -1262,7 +1262,8 @@ fn a_prefab_with_missing_files_does_not_end_the_game() {
         .stage_script(1, Some("Main.rhai".into()))
         .unwrap();
     let input = ProjectSettings::default().compile_input().unwrap();
-    let playable = project.for_play(&bench.root).unwrap();
+    // A build is refused; the game itself finds them when it needs them.
+    let playable = project.for_build(&bench.root).unwrap();
     let files = [
         ("Model", "Models/none.json"),
         ("Torn", "Torn.json"),
@@ -1277,6 +1278,7 @@ fn a_prefab_with_missing_files_does_not_end_the_game() {
         assert!(told.any(named), "{name}: {:?}", playable.broken);
     }
     assert_eq!(playable.broken.len(), 5, "{:?}", playable.broken);
+    let playable = project.for_play(&bench.root).unwrap();
     let game = playable.project.start_project_game(&bench.root, &input);
     let mut game = game.unwrap();
     run(&mut game, 3);
@@ -1287,6 +1289,63 @@ fn a_prefab_with_missing_files_does_not_end_the_game() {
         let made = seen[&format!("Prefabs/{name}")].as_str().unwrap();
         assert!(made.contains(file), "{name}: {made}");
     }
+}
+
+/// Prefabs that are only named do not hold up the start: they are built once
+/// the game runs, and one that cannot be is told of.
+#[test]
+fn named_prefabs_are_built_after_the_start() {
+    let bench = Bench::new("named");
+    let one = bench.project(vec![node(1, "Gun", None, [0.0; 3])]);
+    let prefab = one.export_prefab(1).unwrap();
+    for at in 0..12 {
+        prefab
+            .save(&bench.root, &format!("Prefabs/G{at}.aprefab"))
+            .unwrap();
+    }
+    let mut torn = one.clone();
+    torn.empty_nodes.clear();
+    torn.scene.nodes[0].asset = Some("Models/none.json".into());
+    let lost = torn.visual.materials.entry("Models/none.json".into());
+    lost.or_default();
+    let torn = torn.export_prefab(1).unwrap();
+    torn.save(&bench.root, "Prefabs/Torn.aprefab").unwrap();
+    let names: Vec<String> = (0..12).map(|at| format!("\"Prefabs/G{at}\"")).collect();
+    let code = format!(
+        "fn all() {{ [{}, \"Prefabs/Torn\"] }}
+        fn start(ctx) {{ ctx.save(\"first\", ctx.instantiate(all()[3]) != -1); }}",
+        names.join(", ")
+    );
+    bench.script("Main.rhai", &code);
+    let project = bench
+        .project(vec![node(1, "Main", None, [0.0; 3])])
+        .stage_script(1, Some("Main.rhai".into()))
+        .unwrap();
+    let playable = project.for_play(&bench.root).unwrap();
+    assert_eq!(playable.project.scene.nodes.len(), 1);
+    assert_eq!(playable.project.stock.len(), 13);
+    let input = ProjectSettings::default().compile_input().unwrap();
+    let game = playable.project.start_project_game(&bench.root, &input);
+    let mut game = game.unwrap();
+    game.advance(1.0 / 60.0).unwrap();
+    let mut seen = BTreeMap::new();
+    look(&game, &mut seen);
+    assert_eq!(seen["first"], json!(true), "a script does not wait for all");
+    let mut told = String::new();
+    for _ in 0..2000 {
+        run(&mut game, 1);
+        for log in game.game().drain_script_logs() {
+            told += &log.text;
+        }
+        if !game.game().is_growing() {
+            break;
+        }
+    }
+    assert!(
+        told.contains("Prefabs/Torn.aprefab") && told.contains("Models/none.json"),
+        "{told}"
+    );
+    assert!(game.game().stage_size() > 12 * 2);
 }
 
 #[test]

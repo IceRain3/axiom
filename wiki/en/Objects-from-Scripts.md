@@ -57,11 +57,11 @@ In place of the prefab there may be the id of any object: you get a copy of it. 
 
 ### How many can be created
 
-Nothing has to be counted beforehand. The engine prepares some instances before the start and the others in the background when the stock runs low. A destroyed object goes back to the stock. A game holds up to 100,000 objects, the stock among them; when they are used up, `instantiate` returns `-1`.
+Nothing has to be counted beforehand. The engine prepares a stock in the background once the game runs, and more when the stock runs low. A destroyed object goes back to the stock. A game holds up to 100,000 objects, the stock among them; when they are used up, `instantiate` returns `-1`.
 
 Some components have a limit of their own: up to 1024 particle systems and 512 Animators at once, for example. Only what is in the game now counts, the stock does not. When an instance does not fit in, `instantiate` returns `-1` too, and the Console names the prefab, the limit and the present number once. As soon as there is room, it works again. All the numbers are on the page [[Limitations]].
 
-The first instance of a prefab that is named neither in a field, nor in quotes, nor in `fn prefabs()` is read from the disk in that very tick. With a large prefab that is a hitch. Of a prefab named in quotes 16 to 64 instances are ready before the start, by its size. When more than eight prefabs are named, as in a table of weapons, they share the stock and fewer of each are ready. When more are needed at once, a hint prepares them in the background:
+The first instance of a prefab that is named neither in a field, nor in quotes, nor in `fn prefabs()` is read from the disk in that very tick. With a large prefab that is a hitch. A prefab named in quotes or in a field does not hold up the start: its stock, 16 to 64 instances by its size, is prepared in the background from the first tick on. When it is needed sooner, the script waits for one instance only. When more than eight prefabs are named, as in a table of weapons, they share the stock and fewer of each are ready. When more are needed at once, a hint prepares them in the background:
 
 ```rust
 fn start(ctx) {
@@ -69,7 +69,7 @@ fn start(ctx) {
 }
 ```
 
-`fn prefabs() { #{ "Prefabs/Bullet": 300 } }` prepares them before the start. For a build of the game the name has to stand in a script in full somewhere: the file gets into the build by it.
+`fn prefabs() { #{ "Prefabs/Bullet": 300 } }` prepares them before the start: that takes longer, but all is ready for the first tick. For a build of the game the name has to stand in a script in full somewhere: the file gets into the build by it.
 
 When a file of a prefab is missing or broken — a model, a clip, a material, a picture, a sound or a script — the game begins without it: the Console names the prefab and the file, and `instantiate` gives an error. The editor does not build such a game.
 

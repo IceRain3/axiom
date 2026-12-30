@@ -252,6 +252,14 @@ impl Host {
         self.build_later(wanted, missing, Progress::default())
     }
 
+    /// Have what scripts name built: the game runs, and nobody waits for it.
+    fn begin_stock(&mut self) -> Outcome<()> {
+        for (path, count) in std::mem::take(&mut self.stock) {
+            self.prepare(&Wanted::Prefab(path), count)?;
+        }
+        Ok(())
+    }
+
     /// Script indices in the order they run: execution order, then object
     /// and component order. Scripts that joined later are among the others.
     pub fn running_order(&mut self) -> Arc<Vec<usize>> {
@@ -1170,6 +1178,7 @@ pub(crate) fn finish_builds(engine: &Engine, cell: &Cell) -> Outcome<()> {
     let mut over = BTreeSet::new();
     let mut waiting = Vec::new();
     let before = host.stage.objects.len();
+    host.begin_stock()?;
     for build in std::mem::take(&mut host.growing) {
         // As much as a tick takes in without being felt.
         let full = host.stage.objects.len() - before >= OBJECTS_OF_A_BUILD / 2;

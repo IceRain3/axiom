@@ -208,29 +208,43 @@ impl Project {
     /// inactive instances. Hosts (the editor's Play and built games) run
     /// this one.
     pub fn for_play(&self, root: &Path) -> Result<Playable> {
+        self.made_ready(root, false)
+    }
+
+    /// [`Self::for_play`] with an instance of every prefab scripts name, all
+    /// of them looked over: for a build and for checks, where nothing may
+    /// come to light only later.
+    pub fn for_build(&self, root: &Path) -> Result<Playable> {
+        self.made_ready(root, true)
+    }
+
+    fn made_ready(&self, root: &Path, whole: bool) -> Result<Playable> {
         // Without fonts (a build with no window) they stay as they are.
         if self.ui.texts.values().any(|text| text.line_sized) {
             let new = self.clone().renewed(root);
-            return new.with_material_files(root).unwrap_or(new).playable(root);
+            return new
+                .with_material_files(root)
+                .unwrap_or(new)
+                .playable(root, whole);
         }
         match self.with_material_files(root) {
-            Some(new) => new.playable(root),
-            None => self.playable(root),
+            Some(new) => new.playable(root, whole),
+            None => self.playable(root, whole),
         }
     }
 
-    fn playable(&self, root: &Path) -> Result<Playable> {
+    fn playable(&self, root: &Path, whole: bool) -> Result<Playable> {
         let mut playable = match self.lacks_files(root) {
             // The game goes on without them, as it does without prefabs.
             true => {
                 let lost = self.lost_files(root);
-                let mut playable = self.without_lost(&lost)?.with_prefabs(root)?;
+                let mut playable = self.without_lost(&lost)?.with_prefabs(root, whole)?;
                 let told: Vec<String> = lost.into_iter().map(|own| own.error).collect();
                 playable.warnings.splice(0..0, told.iter().cloned());
                 playable.broken.splice(0..0, told);
                 playable
             }
-            false => self.with_prefabs(root)?,
+            false => self.with_prefabs(root, whole)?,
         };
         if let Some(fit) = playable.project.for_game() {
             playable.project = fit;
@@ -240,7 +254,7 @@ impl Project {
         Ok(playable)
     }
 
-    fn with_prefabs(&self, root: &Path) -> Result<Playable> {
+    fn with_prefabs(&self, root: &Path, whole: bool) -> Result<Playable> {
         let (mut warnings, mut broken) = (Vec::new(), Vec::new());
         if self.scripts.is_empty() {
             return Ok(Playable {
@@ -274,7 +288,14 @@ impl Project {
                 let objects = prefab.clip.objects.iter();
                 let read = needs
                     .of(objects.flat_map(|object| &object.scripts))
-                    .and_then(|inner| checked::prefab(root, &path, &prefab).map(|()| inner));
+                    .and_then(|inner| {
+                        // The files of one that is built while the game runs
+                        // are read then: a level is not to wait for them.
+                        if whole || count > 0 {
+                            checked::prefab(root, &path, &prefab)?;
+                        }
+                        Ok(inner)
+                    });
                 match read {
                     Ok(inner) => {
                         for (path, count) in inner {
@@ -297,16 +318,20 @@ impl Project {
             });
         }
         let kinds = wanted.values().filter(|(_, count)| *count == 0).count();
+        // Only what somebody told the number of is there from the start.
+        let mut stock = Vec::new();
+        if !whole {
+            for (path, (prefab, count)) in &wanted {
+                if *count == 0 {
+                    let objects = prefab.clip.objects.len();
+                    stock.push((path.clone(), shared_count(objects, kinds)));
+                }
+            }
+            wanted.retain(|_, (_, count)| *count > 0);
+        }
         let mut counts: BTreeMap<&str, usize> = wanted
             .iter()
-            .map(|(path, (prefab, count))| {
-                let count = if *count == 0 {
-                    shared_count(prefab.clip.objects.len(), kinds)
-                } else {
-                    *count
-                };
-                (path.as_str(), count.clamp(1, MAX_POOL))
-            })
+            .map(|(path, (_, count))| (path.as_str(), (*count).clamp(1, MAX_POOL)))
             .collect();
         let asked = counts.clone();
         // What does not fit the scene's limits is prepared in smaller
@@ -323,7 +348,8 @@ impl Project {
                 self.with_pools(&wanted, &counts)
             };
             match built {
-                Ok(project) => {
+                Ok(mut project) => {
+                    project.stock = std::mem::take(&mut stock);
                     for (path, count) in &counts {
                         if *count < asked[path] {
                             warnings.push(format!(
@@ -615,16 +641,21 @@ mod tests {
             std::fs::write(root.join("Scripts/Gun.rhai"), table).unwrap();
             let playable = project.for_play(&root).unwrap();
             assert!(playable.warnings.is_empty(), "{:?}", playable.warnings);
-            let pools = &playable.project.pools;
-            let count = |path: &str| {
-                let pool = pools.iter().find(|pool| pool.path == path);
-                pool.unwrap_or_else(|| panic!("no {path}")).roots.len()
-            };
-            (count("W0.aprefab"), count("Spark.aprefab"), pools.len())
+            // Only the one with a number is there before the start.
+            let play = &playable.project;
+            assert_eq!(play.pools.len(), 1);
+            assert_eq!(play.pools[0].roots.len(), 100);
+            let stock = &play.stock;
+            let own = stock.iter().find(|(path, _)| path == "W0.aprefab");
+            // A build has and looks over one of each.
+            let whole = project.for_build(&root).unwrap().project;
+            assert!(whole.stock.is_empty());
+            assert_eq!(whole.pools.len(), stock.len() + 1);
+            (own.unwrap().1, stock.len())
         };
-        assert_eq!(play(3), (64, 100, 5));
-        let (each, told, all) = play(43);
-        assert_eq!((told, all), (100, 45));
+        assert_eq!(play(3), (64, 4));
+        let (each, all) = play(43);
+        assert_eq!(all, 44);
         assert!((2..=12).contains(&each), "{each}");
         std::fs::remove_dir_all(&root).unwrap();
     }
@@ -653,7 +684,7 @@ mod tests {
         let materials = &mut project.surfaces.materials;
         materials.insert("Glow.amat".into(), of(1.0));
         let played = |project: &Project| {
-            let play = project.for_play(&root).unwrap().project;
+            let play = project.for_build(&root).unwrap().project;
             play.surfaces.materials["Glow.amat"].tint[0]
         };
         assert_eq!(played(&project), 1.0);
@@ -746,11 +777,15 @@ mod tests {
             .iter()
             .map(|pool| (pool.path.as_str(), pool.roots.len()))
             .collect();
-        assert_eq!(sizes, [("Bullet.aprefab", 64), ("Spark.aprefab", 100)]);
-        assert_eq!(play.pooled_objects().len(), 64 * 2 + 100);
+        assert_eq!(sizes, [("Spark.aprefab", 100)]);
+        assert_eq!(play.stock, [("Bullet.aprefab".to_owned(), 64)]);
+        assert_eq!(play.pooled_objects().len(), 100);
         assert_eq!(play.inactive_objects(), play.pooled_objects());
         // Pools are never saved.
         assert!(!serde_json::to_string(play).unwrap().contains("pools"));
+        // A build has one of each from the start.
+        let whole = project.for_build(&root).unwrap();
+        let play = &whole.project;
         let mut game = play.start_portable_game(&root).unwrap();
         let count = |game: &axiom_game::Game| {
             play.scene
@@ -801,11 +836,11 @@ mod tests {
         )
         .unwrap();
         let named = project.for_play(&root).unwrap();
-        assert_eq!(named.project.pools[0].path, "Spark.aprefab");
+        assert!(named.project.pools.is_empty());
+        assert_eq!(named.project.stock[0].0, "Spark.aprefab");
         let mut game = named.project.start_portable_game(&root).unwrap();
         game.advance(axiom_game::FIXED_DT).unwrap();
-        let made = named.project.pools[0].roots[0];
-        assert!(game.game().is_active(made));
+        assert!(game.game().stage_size() > named.project.scene.nodes.len());
         // A scene without scripts plays as it is.
         project.scripts.clear();
         let plain = project.for_play(&root).unwrap();

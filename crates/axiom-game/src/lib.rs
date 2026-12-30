@@ -751,6 +751,14 @@ impl GameSetup<'_> {
         }
     }
 
+    /// Prefabs to have so many instances of, built in the background from the
+    /// first tick on; after the supplier.
+    pub fn set_stock(&mut self, stock: Vec<(String, usize)>) {
+        if let Some(behaviors) = self.behaviors {
+            behaviors.set_stock(stock);
+        }
+    }
+
     /// Load the modules scripts name (`ctx.module`), after the scripts.
     #[cfg(feature = "modules")]
     pub fn set_modules(&mut self, sources: &[modules::ModuleSource]) -> Result<()> {
