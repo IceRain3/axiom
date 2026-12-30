@@ -269,7 +269,6 @@ impl MeshPainter {
                 handle
             }
         };
-        renderer.follow_mesh(handle, shown.0);
         Ok((handle, look.1))
     }
 
@@ -1411,6 +1410,170 @@ mod tests {
             "{told:?}"
         );
         painter.unload(&mut renderer).unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A figure with bones and a material from a script looks as one that
+    /// has that material by itself: whatever is ready first, also when it was
+    /// out of sight before, and when the material changes on the way.
+    #[test]
+    fn another_material_moves_with_the_bones() {
+        use axiom_assets::surfaces::SurfaceMaterial;
+        let Ok(context) = pollster::block_on(GpuContext::headless()) else {
+            eprintln!("no GPU adapter; skipped");
+            return;
+        };
+        let root = std::env::temp_dir().join(format!("axiom-dressed-{}", std::process::id()));
+        bars(&root);
+        let of = |tint: [f32; 4]| SurfaceMaterial {
+            tint,
+            ..Default::default()
+        };
+        let mut library = MaterialLibrary::default();
+        let (red, blue) = ([1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 1.0, 1.0]);
+        library.materials.insert("Red".into(), of(red));
+        library.materials.insert("Blue".into(), of(blue));
+        let library = Arc::new(library);
+        let mut game = figures(1);
+        crate::script_tests::steps(&mut game, 40);
+        let mut store = axiom_assets::AssetStore::default();
+        let load = |store: &mut axiom_assets::AssetStore, name: &str| {
+            let id = store.load(&root, Path::new(name)).unwrap();
+            store.get(id).unwrap()
+        };
+        let thin = load(&mut store, "thin.json");
+        let nodes: Vec<_> = game
+            .hierarchy()
+            .map(|(id, parent, name)| SkinNode { id, parent, name })
+            .collect();
+        let bind = || {
+            let mut files = SkinFiles::default();
+            let mesh = SkinnedMesh::bind(&root, &nodes, 4, &thin, &mut files);
+            mesh.unwrap().unwrap()
+        };
+        let camera = Camera3d {
+            eye: [0.0, 1.0, 5.0],
+            target: [0.0, 1.0, 0.0],
+            ..Default::default()
+        };
+        // Only shapes and colours, wherever the figure stands.
+        let draw = |renderer: &mut Renderer3d, (handle, tint): Look| {
+            let instance = Instance3d {
+                model: glam::Mat4::IDENTITY.to_cols_array_2d(),
+                color: tint,
+                values: [0.0; 4],
+                glow: [0.0; 4],
+            };
+            let mut target = None;
+            renderer
+                .render_to(&mut target, [64, 64], &[(handle, &[instance])], &camera)
+                .unwrap();
+            context.read_pixels(target.unwrap().texture())
+        };
+        // The material on a mesh whose vertices are where the bones put them.
+        let wanted = |renderer: &mut Renderer3d, name: &str, tint: [f32; 4]| {
+            let mut store = axiom_assets::AssetStore::default();
+            let asset = load(&mut store, name);
+            let mut files = SkinFiles::default();
+            let mesh = SkinnedMesh::bind(&root, &nodes, 4, &asset, &mut files);
+            let mut mesh = mesh.unwrap().unwrap();
+            mesh.deform(|id| game.node_world(id));
+            let look = of(tint).resolve(&root, &asset).unwrap().asset;
+            let handle = renderer.upload_asset(&look).unwrap();
+            renderer.set_material(handle, of(tint).settings()).unwrap();
+            renderer
+                .update_mesh_vertices(handle, mesh.vertices())
+                .unwrap();
+            draw(renderer, (handle, tint))
+        };
+        let alike = |a: &[u8], b: &[u8], what: &str| {
+            let pixels = a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0);
+            let apart = pixels.filter(|(a, b)| (0..3).any(|at| a[at].abs_diff(b[at]) > 60));
+            let apart = apart.count();
+            assert!(apart < 10, "{what}: {apart} pixels");
+        };
+        let wearer = |model: Option<&'static str>, material: &'static str| Wearer {
+            node: 4,
+            model,
+            material: Some(material),
+            bones: 4,
+            game: &game,
+        };
+        // Its own mesh; the bones before the material, or long after it.
+        for late in [false, true] {
+            let mut renderer = offscreen(&context);
+            let mut painter = MeshPainter::default();
+            let own = (renderer.upload_asset(&thin).unwrap(), [1.0; 4]);
+            let mut mesh = bind();
+            let mut pose = |renderer: &mut Renderer3d| {
+                mesh.show(renderer, own.0, |id| game.node_world(id))
+                    .unwrap()
+            };
+            if !late {
+                pose(&mut renderer);
+            }
+            let dress = |painter: &mut MeshPainter, renderer: &mut Renderer3d, name| {
+                let since = Instant::now();
+                loop {
+                    painter.finish(renderer).unwrap();
+                    let wearer = wearer(None, name);
+                    let look = painter.worn(renderer, &root, &library, &wearer, own);
+                    let look = look.unwrap();
+                    if painter.settled(None, Some(name)) {
+                        return look;
+                    }
+                    assert!(since.elapsed() < Duration::from_secs(20));
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            };
+            let look = dress(&mut painter, &mut renderer, "Red");
+            // Settled: from here on nobody asks for the look again.
+            draw(&mut renderer, look);
+            pose(&mut renderer);
+            let picture = draw(&mut renderer, look);
+            alike(&picture, &wanted(&mut renderer, "thin.json", red), "red");
+            let look = dress(&mut painter, &mut renderer, "Blue");
+            let picture = draw(&mut renderer, look);
+            alike(&picture, &wanted(&mut renderer, "thin.json", blue), "blue");
+        }
+        // Model and material from a script, one of them there before the other.
+        for first in [None, Some("model"), Some("material")] {
+            let mut renderer = offscreen(&context);
+            let mut painter = MeshPainter::default();
+            let own = (renderer.upload_asset(&thin).unwrap(), [1.0; 4]);
+            let since = Instant::now();
+            let asked = |painter: &mut MeshPainter, renderer: &mut Renderer3d, model, material| {
+                painter.finish(renderer).unwrap();
+                let wearer = Wearer {
+                    model,
+                    material,
+                    ..wearer(None, "Red")
+                };
+                let look = painter.worn(renderer, &root, &library, &wearer, own);
+                assert!(since.elapsed() < Duration::from_secs(20));
+                std::thread::sleep(Duration::from_millis(1));
+                look.unwrap()
+            };
+            let (model, material) = (Some("wide.json"), Some("Red"));
+            let ready = |painter: &MeshPainter, model: Option<&str>, material: Option<&str>| {
+                model.is_none_or(|model| painter.wears(model)) && painter.settled(None, material)
+            };
+            let before = match first {
+                Some("model") => (model, None),
+                Some(_) => (None, material),
+                None => (None, None),
+            };
+            while !ready(&painter, before.0, before.1) {
+                asked(&mut painter, &mut renderer, before.0, before.1);
+            }
+            while !ready(&painter, model, material) {
+                asked(&mut painter, &mut renderer, model, material);
+            }
+            let look = asked(&mut painter, &mut renderer, model, material);
+            let picture = draw(&mut renderer, look);
+            let wanted = wanted(&mut renderer, "wide.json", red);
+            alike(&picture, &wanted, first.unwrap_or("together"));
+        }
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

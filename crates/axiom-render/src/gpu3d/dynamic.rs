@@ -221,6 +221,7 @@ impl Renderer3d {
             index_count: 0,
             vertex_count: 0,
             like: Some(source.like.unwrap_or(like)),
+            shows: None,
             skin: None,
             payload_bytes: 0,
             bounds: from.bounds,
@@ -241,6 +242,8 @@ impl Renderer3d {
         let unknown = || Error("unknown GPU mesh handle".into());
         let from = self.meshes.get(mesh).ok_or_else(unknown)?;
         let source = self.meshes.get(like).ok_or_else(unknown)?;
+        // Of a mesh that shows another one, that one.
+        let shows = from.shows.unwrap_or(mesh);
         let dressed = GpuMesh {
             base: source.base.clone(),
             maps: source.maps.clone(),
@@ -256,21 +259,15 @@ impl Renderer3d {
             index_count: from.index_count,
             vertex_count: from.vertex_count,
             like: Some(source.like.unwrap_or(like)),
+            shows: Some(shows),
             skin: None,
             payload_bytes: 0,
             bounds: from.bounds,
         };
         let id = self.meshes.insert_with(|| Ok(dressed))?;
         self.meshes.parts += 1;
+        self.meshes.wearers.entry(shows).or_default().push(id);
         Ok(id)
-    }
-
-    /// A dressed mesh is as large as the mesh it shows is now.
-    pub fn follow_mesh(&mut self, dressed: u32, mesh: u32) {
-        let bounds = self.meshes.get(mesh).map(|mesh| mesh.bounds);
-        if let (Some(dressed), Some(bounds)) = (self.meshes.get_mut(dressed), bounds) {
-            dressed.bounds = bounds;
-        }
     }
 
     /// Point a part at a geometry as it is now.

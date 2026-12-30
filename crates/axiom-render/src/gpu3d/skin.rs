@@ -444,6 +444,7 @@ impl Renderer3d {
         let place = self.skinner.place(&self.gpu.device, &unposed);
         mesh.vertices = place.page.vertices.clone();
         mesh.first_byte = u64::from(place.at) * unposed.whole.size();
+        mesh.shows = None;
         let fresh = (unposed.clone(), mesh.vertices.clone(), mesh.first_byte);
         self.skinner.fresh.push(fresh);
         self.skinner.waiting = true;
@@ -453,6 +454,8 @@ impl Renderer3d {
             pending: None,
             mixes: Vec::new(),
         });
+        // Those that were dressed before the bones came show them too.
+        self.meshes.follow(handle);
         Ok(())
     }
 
@@ -558,6 +561,7 @@ impl Renderer3d {
         }
         skin.pending = Some(shared.first);
         self.skinner.waiting = true;
+        self.meshes.follow(handle);
         Ok(true)
     }
 

@@ -692,6 +692,9 @@ struct GpuMesh {
     vertex_count: usize,
     /// A part of a runtime mesh: whose material and shader it has.
     like: Option<u32>,
+    /// Whose vertices it shows, wherever those are: another material on the
+    /// same mesh. None once it has bones of its own.
+    shows: Option<u32>,
     skin: Option<skin::GpuSkin>,
     payload_bytes: usize,
     bounds: Bounds,
@@ -849,6 +852,7 @@ impl GpuMesh {
             first_index: 0,
             index_count,
             like: None,
+            shows: None,
             skin: None,
             vertex_count,
             payload_bytes,
@@ -1201,6 +1205,8 @@ struct MeshPool<T> {
     next_id: u32,
     /// How many of them are parts of runtime meshes.
     parts: usize,
+    /// Those that show the vertices of another ([`GpuMesh::shows`]).
+    wearers: BTreeMap<u32, Vec<u32>>,
 }
 
 impl<T> MeshPool<T> {
@@ -1209,6 +1215,7 @@ impl<T> MeshPool<T> {
             entries: BTreeMap::from([(0, default)]),
             next_id: 0,
             parts: 0,
+            wearers: BTreeMap::new(),
         }
     }
 
@@ -1235,10 +1242,37 @@ impl<T> MeshPool<T> {
         if id == 0 {
             return Err(Error("cannot unload the default GPU mesh".into()));
         }
+        self.wearers.remove(&id);
         self.entries
             .remove(&id)
             .ok_or_else(|| Error("unknown GPU mesh handle".into()))?;
         Ok(())
+    }
+}
+
+impl MeshPool<GpuMesh> {
+    /// The vertices of a mesh are elsewhere, or reach farther: those that show
+    /// them follow.
+    fn follow(&mut self, mesh: u32) {
+        let Some(wearers) = self.wearers.get_mut(&mesh) else {
+            return;
+        };
+        let Some(from) = self.entries.get(&mesh) else {
+            return;
+        };
+        let (vertices, first_byte, bounds) = (from.vertices.clone(), from.first_byte, from.bounds);
+        let entries = &mut self.entries;
+        wearers.retain(|wearer| {
+            let own = entries.get_mut(wearer);
+            let Some(own) = own.filter(|own| own.shows == Some(mesh)) else {
+                return false;
+            };
+            if own.first_byte != first_byte || own.vertices != vertices {
+                (own.vertices, own.first_byte) = (vertices.clone(), first_byte);
+            }
+            own.bounds = bounds;
+            true
+        });
     }
 }
 
@@ -2475,6 +2509,7 @@ impl Renderer3d {
             bytemuck::cast_slice(&self.vertex_upload),
         );
         mesh.bounds = bounds;
+        self.meshes.follow(handle);
         Ok(())
     }
 
