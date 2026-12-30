@@ -418,7 +418,8 @@ mod tests {
         for _ in 0..10 {
             assert!(GamepadDevices::new(&slots).unwrap().is_some());
         }
-        assert_eq!(threads(), before);
+        // Other tests may have opened theirs meanwhile, but not ten.
+        assert!(threads() < before + 5, "{before} {}", threads());
         assert!(GamepadDevices::new(&["Space".to_owned()])
             .unwrap()
             .is_none());
