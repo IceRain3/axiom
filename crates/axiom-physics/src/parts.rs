@@ -62,13 +62,13 @@ impl ColliderPart {
 
 /// Whether any collider belongs to another body.
 pub fn any(components: &Components) -> bool {
-    let parts = components.column::<ColliderPart>(PART_COMPONENT);
-    parts.is_ok_and(|parts| parts.iter().next().is_some())
+    let parts = components.find::<ColliderPart>(PART_COMPONENT);
+    parts.is_some_and(|parts| parts.iter().next().is_some())
 }
 
 /// Where a collider is in the body it belongs to.
 pub fn part_of(components: &Components, part: u32) -> Option<ColliderPart> {
-    let parts = components.column::<ColliderPart>(PART_COMPONENT).ok()?;
+    let parts = components.find::<ColliderPart>(PART_COMPONENT)?;
     parts.get(part).copied()
 }
 

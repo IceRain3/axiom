@@ -5,6 +5,8 @@ use crate::index::{BodyIndex, Bounds};
 use crate::joints::Constraint;
 use crate::memory::{self, Held, Memory, AWAKE};
 use crate::parts::{self, Links};
+use crate::party::{self, Parties};
+use crate::passes::{Across, Contact, Given, Plan, Push, Rule};
 use crate::shapes::{self, Shapes};
 use crate::{
     ccd, convex, joint3d, Body3d, ColliderShape, ASLEEP, GRAVITY, MAX_ANGULAR_SPEED, MAX_POSITION,
@@ -12,11 +14,11 @@ use crate::{
 };
 use axiom_runtime::IdMap;
 use glam::{Mat3, Quat, Vec2, Vec3};
+use rayon::prelude::*;
 use std::collections::HashSet;
+use std::ops::Range;
 
 const ITERATIONS: usize = 4;
-/// Joint passes per iteration: joints converge slower than contacts.
-const JOINT_PASSES: usize = 3;
 const RESTITUTION_THRESHOLD: f32 = 0.5;
 
 fn clamp_velocity(v: Vec3) -> Vec3 {
@@ -193,28 +195,33 @@ pub(crate) fn step_full(
     if !dynamic.is_empty()
         && (!shapes.is_empty() || !joints.is_empty() || bodies.iter().any(Body3d::oriented_box))
     {
-        pairs.sort(bodies, &index.extents, CONTACT_GAP);
-        (held, apart) = settle(
+        pairs.near(bodies, &index.extents, CONTACT_GAP);
+        let settled = settle(
             (ids, bodies),
-            (&pairs.sorted, &index.extents),
+            &pairs.sorted,
             (&links, shapes),
             (joints, &groups),
             (&ignored, &hung),
-            (dt, &mut scratch),
+            dt,
             (&known, &mut touched, memory.pushed()),
         );
+        for pair in settled.away {
+            pairs.known[pair as usize] = Known::Apart;
+        }
+        (held, apart) = (settled.held, settled.apart);
         // Bodies that leap or are swept may end up anywhere.
         apart.retain(|apart| {
             let fast = |at: usize| bodies[at].ccd || leaps(&bodies[at], dt);
             !fast(apart.first) && !fast(apart.second)
         });
         for apart in &apart {
-            pairs.solved[apart.pair] = true;
+            pairs.known[apart.pair] = Known::Solved;
         }
     }
     // Joints of bodies that touch nothing: so that they are kept after the
     // bodies have moved.
-    let arrived = hold_free((joints, &groups), bodies, &touched, (dt, dt));
+    let mut parties = Parties::new(joints, &groups, bodies);
+    let arrived = parties.hold_free(bodies, &touched, (dt, dt));
     let mut near = Vec::new();
     // How much of their way the bodies go that look ahead: found for all of
     // them before anybody moves.
@@ -283,49 +290,12 @@ pub(crate) fn step_full(
     // By contacts, in this step.
     let mut struck = vec![false; bodies.len()];
     let mut left = Vec::new();
+    let mut spots = Spots::new(&mut apart, bodies.len());
     for iteration in 0..ITERATIONS {
         for joint in distance {
             joint.solve(bodies);
         }
-        // What a joint holds rigidly is put right for the whole chain: one
-        // joint after another they would never get there.
-        for group in &groups {
-            let moved = |at: &usize| {
-                let (a, b) = joints[*at].ends();
-                before[a] || b.is_some_and(|b| before[b])
-            };
-            if group.iter().any(moved)
-                && group
-                    .iter()
-                    .any(|at| joints[*at].off(bodies) > joint3d::MOVED)
-            {
-                let mut chain = Chain::new(group, joints, bodies);
-                for at in chain.straighten(bodies, dt, integrate) {
-                    before[at] = true;
-                }
-            }
-        }
-        // What contacts moved is only moved back: how deep a fast body got
-        // would become its speed.
-        for pass in 0..JOINT_PASSES {
-            let mut busy = false;
-            for joint in joints.iter_mut().filter(|joint| !joint.asleep) {
-                let (a, b) = joint.ends();
-                let other = b.unwrap_or(a);
-                let struck = struck[a] || struck[other];
-                let pace = if struck { f32::INFINITY } else { dt };
-                if (before[a] || before[other]) && joint.solve(bodies, pace) {
-                    (before[a], before[other]) = (true, true);
-                    busy = true;
-                    if pass + 1 == JOINT_PASSES {
-                        left.extend([a, other]);
-                    }
-                }
-            }
-            if !busy {
-                break;
-            }
-        }
+        parties.correct(bodies, (&mut before, &struck), &mut left, dt);
         for (at, tied) in tied.iter().enumerate() {
             before[at] |= tied;
         }
@@ -333,10 +303,12 @@ pub(crate) fn step_full(
             break;
         }
         links.pose(bodies);
-        pairs.refresh(bodies, index);
-        pairs.sort(bodies, &index.extents, 0.0);
-        for &(_, _, a, b, _) in &pairs.sorted {
-            let (left, right) = if a < b { (a, b) } else { (b, a) };
+        pairs.refresh(bodies, index, |at| {
+            iteration == 0 || before[links.owner(at)]
+        });
+        pairs.near(bodies, &index.extents, 0.0);
+        for &(near, _) in &pairs.sorted {
+            let (left, right) = both(near);
             let owners = (links.owner(left), links.owner(right));
             if owners.0 == owners.1
                 || !(before[owners.0] || before[owners.1] || now[owners.0] || now[owners.1])
@@ -366,12 +338,7 @@ pub(crate) fn step_full(
                 touched.push(pair);
             }
         }
-        for apart in &apart {
-            let (a, b) = (apart.first, apart.second);
-            if (before[a] || before[b] || now[a] || now[b]) && apart.part(bodies) {
-                (now[a], now[b]) = (true, true);
-            }
-        }
+        spots.part(&apart, bodies, &before, &mut now);
         for (struck, now) in struck.iter_mut().zip(&now) {
             *struck |= now;
         }
@@ -383,7 +350,8 @@ pub(crate) fn step_full(
         now.fill(false);
     }
 
-    hold_free((joints, &groups), bodies, &touched, (0.0, dt));
+    parties.hold_free(bodies, &touched, (0.0, dt));
+    parties.tell(joints);
     for &at in &dynamic {
         let body = &mut bodies[at];
         keep_in_bounds(body);
@@ -407,39 +375,6 @@ pub(crate) fn step_full(
         index.follow(at, &bodies[at], 0.0);
     }
     index.kept = Some((pairs.met, pairs.counts));
-}
-
-/// Hold the joints of bodies that touch nothing, for where the bodies are
-/// after `ahead` seconds. Returns the bodies that did not go straight: with
-/// the speed they have for now, and as they are at the end.
-fn hold_free(
-    (joints, groups): (&mut [joint3d::Compiled], &[Vec<usize>]),
-    bodies: &mut [Body3d],
-    touched: &[(usize, usize)],
-    (ahead, dt): (f32, f32),
-) -> Vec<(usize, Body3d, Body3d)> {
-    let mut arrived = Vec::new();
-    if joints.is_empty() {
-        return arrived;
-    }
-    let mut reached = vec![false; bodies.len()];
-    for &(a, b) in touched {
-        (reached[a], reached[b]) = (true, true);
-    }
-    let mut free = vec![true; joints.len()];
-    for at in joint3d::reached(joints, bodies, &mut reached) {
-        free[at] = false;
-    }
-    for group in groups.iter().filter(|group| free[group[0]]) {
-        let mut chain = Chain::new(group, joints, bodies);
-        if ahead > 0.0 {
-            arrived.extend(chain.go(joints, bodies, ahead, integrate));
-            continue;
-        }
-        chain.solve(bodies, ahead);
-        chain.tell(joints, dt);
-    }
-    arrived
 }
 
 /// The joints of sleeping heaps by the heap and the component, without what
@@ -813,7 +748,7 @@ fn stop(body: &mut Body3d) {
     }
 }
 
-fn root(above: &mut [u32], mut at: u32) -> u32 {
+pub(crate) fn root(above: &mut [u32], mut at: u32) -> u32 {
     while above[at as usize] != at {
         above[at as usize] = above[above[at as usize] as usize];
         at = above[at as usize];
@@ -827,7 +762,7 @@ fn close(bodies: &[Body3d], extents: &[Vec3], a: usize, b: usize, gap: f32) -> b
     let away = Vec3::from_array(bodies[a].position) - Vec3::from_array(bodies[b].position);
     // The rest is for rounding.
     let reach = extents[a] + extents[b] + Vec3::splat(gap + 1e-3);
-    away.y.abs() <= reach.y && away.z.abs() <= reach.z
+    away.abs().cmple(reach).all()
 }
 
 /// What may touch during a step: only pairs with a body of mass (or a part
@@ -838,14 +773,18 @@ struct Pairs {
     /// Whether contacts of a body are of interest by themselves.
     counts: Vec<bool>,
     /// Pairs whose boxes in the index meet. These have some room, so the
-    /// pairs hold until a body leaves its own.
+    /// pairs hold until a body leaves its own. In their order.
     met: Vec<(u32, u32)>,
-    /// Those of them that are kept apart by their points of contact.
-    solved: Vec<bool>,
+    /// What is known of each of them in this step.
+    known: Vec<Known>,
+    /// Where the bodies in `moving` were when that was found out, and how far
+    /// (m) any point of each body went since at most.
+    starts: Vec<(Vec3, Quat)>,
+    gone: Vec<f32>,
     /// Whether a body left its box in this refresh.
     left: Vec<bool>,
-    /// Those near enough along X: the left ends of both and the bodies, by
-    /// these. Contacts are answered in this order.
+    /// Those near enough, by the bodies: contacts are answered in this order,
+    /// which nothing but the bodies decides.
     sorted: Vec<Near>,
 }
 
@@ -871,7 +810,9 @@ impl Pairs {
             moving,
             counts,
             met: Vec::new(),
-            solved: Vec::new(),
+            known: Vec::new(),
+            starts: Vec::new(),
+            gone: vec![0.0; count],
             left: vec![false; count],
             sorted: Vec::new(),
         }
@@ -909,14 +850,30 @@ impl Pairs {
         let counts = &self.counts;
         self.met
             .retain(|(a, b)| counts[*a as usize] || counts[*b as usize]);
-        self.solved = vec![false; self.met.len()];
+        self.known = vec![Known::Nothing; self.met.len()];
+        let pose = |at: &usize| {
+            (
+                Vec3::from_array(bodies[*at].position),
+                bodies[*at].orientation(),
+            )
+        };
+        self.starts = self.moving.iter().map(pose).collect();
         self.look(gone, index);
     }
 
     /// Take in where the bodies are now.
-    fn refresh(&mut self, bodies: &[Body3d], index: &mut BodyIndex) {
+    fn refresh(&mut self, bodies: &[Body3d], index: &mut BodyIndex, moved: impl Fn(usize) -> bool) {
         let mut gone = Vec::new();
-        for &at in &self.moving {
+        for (&at, start) in self.moving.iter().zip(&self.starts) {
+            if !moved(at) {
+                continue;
+            }
+            let body = &bodies[at];
+            let way = (Vec3::from_array(body.position) - start.0).length();
+            let turned = body.orientation().dot(start.1).abs().min(1.0);
+            // Never less than the angle.
+            let angle = 2.5 * (2.0 - 2.0 * turned).sqrt();
+            self.gone[at] = way + angle * Vec3::from_array(body.half_extents).length();
             // `close` lets this much through.
             if index.follow(at, &bodies[at], CONTACT_GAP + 2e-3) {
                 gone.push(at);
@@ -936,27 +893,28 @@ impl Pairs {
         }
         let Self {
             met,
-            solved,
+            known: knowledge,
             left,
             counts,
             ..
         } = self;
         let mut kept = 0;
-        // They stay solved when they are found again.
-        let mut known: Vec<(u32, u32)> = Vec::new();
+        // It stays known when they are found again.
+        let mut known: Vec<((u32, u32), Known)> = Vec::new();
         for at in 0..met.len() {
             let (a, b) = met[at];
             if !left[a as usize] && !left[b as usize] {
                 met[kept] = met[at];
-                solved[kept] = solved[at];
+                knowledge[kept] = knowledge[at];
                 kept += 1;
-            } else if solved[at] {
-                known.push((a.min(b), a.max(b)));
+            } else if knowledge[at] != Known::Nothing {
+                known.push((met[at], knowledge[at]));
             }
         }
-        known.sort_unstable();
+        known.sort_unstable_by_key(|(pair, _)| *pair);
         met.truncate(kept);
-        solved.truncate(kept);
+        knowledge.truncate(kept);
+        let mut new: Vec<((u32, u32), Known)> = Vec::new();
         for &at in &gone {
             let Some(room) = index.room(at) else {
                 continue;
@@ -966,49 +924,73 @@ impl Pairs {
                 let twice = left[other] && other <= at;
                 if other != at && !twice && (counts[at] || counts[other]) {
                     let pair = (at.min(other) as u32, at.max(other) as u32);
-                    met.push(pair);
-                    solved.push(known.binary_search(&pair).is_ok());
+                    let of = known.binary_search_by_key(&pair, |(pair, _)| *pair);
+                    new.push((pair, of.map_or(Known::Nothing, |at| known[at].1)));
                 }
             });
         }
         for at in gone {
             left[at] = false;
         }
+        if new.is_empty() {
+            return;
+        }
+        // The new ones go between the old ones, from the last place on.
+        new.sort_unstable_by_key(|(pair, _)| *pair);
+        met.resize(kept + new.len(), (0, 0));
+        knowledge.resize(kept + new.len(), Known::Nothing);
+        let mut to = met.len();
+        while let Some(&(pair, done)) = new.last() {
+            to -= 1;
+            if kept > 0 && met[kept - 1] > pair {
+                kept -= 1;
+                (met[to], knowledge[to]) = (met[kept], knowledge[kept]);
+            } else {
+                (met[to], knowledge[to]) = (pair, done);
+                new.pop();
+            }
+        }
     }
 
-    /// The pairs at most `gap` apart along X, from left to right.
-    fn sort(&mut self, bodies: &[Body3d], extents: &[Vec3], gap: f32) {
+    /// The pairs at most `gap` apart that are not solved, in their order.
+    fn near(&mut self, bodies: &[Body3d], extents: &[Vec3], gap: f32) {
         self.sorted.clear();
-        let open = self.met.iter().zip(&self.solved).enumerate();
+        let gone = &self.gone;
+        let open = self.met.iter().zip(&self.known).enumerate();
         self.sorted
-            .extend(open.filter_map(|(pair, (&(a, b), &solved))| {
-                if solved {
-                    return None;
-                }
-                let (a, b) = (a as usize, b as usize);
-                let from = |at: usize| bodies[at].position[0] - extents[at].x;
-                let (min_a, min_b) = (from(a), from(b));
-                let swap = min_b.total_cmp(&min_a).then(b.cmp(&a)).is_lt();
-                let (a, b, min_a, min_b) = if swap {
-                    (b, a, min_b, min_a)
-                } else {
-                    (a, b, min_a, min_b)
+            .extend(open.filter_map(|(pair, (&(a, b), known))| {
+                let open = match known {
+                    Known::Nothing => true,
+                    Known::Solved => false,
+                    // Some of the gap is for rounding.
+                    Known::Apart => gone[a as usize] + gone[b as usize] > CONTACT_GAP * 0.9,
                 };
-                let max_a = bodies[a].position[0] + extents[a].x;
-                (min_b <= max_a + gap).then_some((min_a, min_b, a, b, pair))
+                let near = open && close(bodies, extents, a as usize, b as usize, gap);
+                near.then(|| (u64::from(a) << 32 | u64::from(b), pair as u32))
             }));
-        self.sorted.sort_unstable_by(|x, y| {
-            let first = x.0.total_cmp(&y.0).then(x.2.cmp(&y.2));
-            first.then(x.1.total_cmp(&y.1)).then(x.3.cmp(&y.3))
-        });
     }
 }
 
 type Turn = Option<[f32; 4]>;
 
-/// The left ends of two bodies along X, their dense indices, and which pair
-/// of [`Pairs::met`] it is.
-type Near = (f32, f32, usize, usize, usize);
+/// What is known of a pair whose boxes meet.
+#[derive(Clone, Copy, PartialEq)]
+enum Known {
+    Nothing,
+    /// Its points of contact keep it apart.
+    Solved,
+    /// Two boxes more than the gap apart, before they moved.
+    Apart,
+}
+
+/// The dense indices of two bodies, the smaller one above the other, and which
+/// pair of [`Pairs::met`] it is.
+type Near = (u64, u32);
+
+/// Both bodies of such a number.
+fn both(near: u64) -> (usize, usize) {
+    ((near >> 32) as usize, near as u32 as usize)
+}
 
 /// Pairs with a capsule or a static mesh: each contact moves the bodies
 /// apart (by inverse mass) and exchanges an impulse at its point. A mesh
@@ -1170,7 +1152,7 @@ pub(crate) fn apply_contact(a: &mut Body3d, b: &mut Body3d, contact: shapes::Con
     b.enforce_locks();
 }
 
-fn integrate(body: &mut Body3d, seconds: f32) {
+pub(crate) fn integrate(body: &mut Body3d, seconds: f32) {
     let way = Vec3::from_array(body.velocity) * seconds;
     body.position = (Vec3::from_array(body.position) + way).to_array();
     integrate_rotation(body, seconds);
@@ -1269,81 +1251,24 @@ pub(crate) fn move_apart(a: &mut Body3d, b: &mut Body3d, correction: Vec3, mass:
     b.position = (pb + correction * wb * b.linear_mask()).to_array();
 }
 
-#[derive(Clone, Copy, Default)]
-struct Push {
-    ra: Vec3,
-    rb: Vec3,
-    /// How deep the bodies are in each other there.
-    deep: f32,
-    /// Speed along the normal wanted at the point, at least.
-    target: f32,
-    effective: f32,
-    /// How a push of 1 along the normal turns the bodies.
-    turn_a: Vec3,
-    turn_b: Vec3,
-    normal: f32,
-    /// The same along each of the two ways across the normal.
-    across: [Across; 2],
-}
-
-impl Push {
-    /// Along the normal and both ways across.
-    fn all(&self) -> Vec3 {
-        Vec3::new(self.normal, self.across[0].push, self.across[1].push)
-    }
-}
-
-#[derive(Clone, Copy, Default)]
-struct Across {
-    effective: f32,
-    turn_a: Vec3,
-    turn_b: Vec3,
-    push: f32,
-}
-
-/// The speeds of a body while its contacts are solved.
-#[derive(Clone, Copy, Default)]
-struct Motion {
-    velocity: Vec3,
-    turning: Vec3,
-}
-
-impl Motion {
-    fn of(body: &Body3d) -> Self {
-        let turning = body.angular.map(|angular| angular.velocity);
-        Self {
-            velocity: Vec3::from_array(body.velocity),
-            turning: Vec3::from_array(turning.unwrap_or_default()),
-        }
-    }
-
-    fn give(self, body: &mut Body3d) {
-        body.velocity = clamp_velocity(self.velocity).to_array();
-        if let Some(angular) = &mut body.angular {
-            let most = Vec3::splat(MAX_ANGULAR_SPEED);
-            angular.velocity = self.turning.clamp(-most, most).to_array();
-        }
-    }
-
-    fn at(&self, offset: Vec3) -> Vec3 {
-        self.velocity + self.turning.cross(offset)
-    }
-}
-
 /// How bodies answer to a torque, for a share of the weight of 1: found
 /// once a step for each.
 #[derive(Default)]
 struct Inertias(Vec<Option<Mat3>>);
 
 impl Inertias {
-    fn of(&mut self, at: usize, body: &Body3d) -> Mat3 {
+    fn find(&mut self, at: usize, body: &Body3d) {
         if self.0.len() <= at {
             self.0.resize(at + 1, None);
         }
-        *self.0[at].get_or_insert_with(|| {
+        self.0[at].get_or_insert_with(|| {
             let answer = |axis| body.angular_response(axis, 1.0).to_array();
             Mat3::from_cols_array_2d(&Vec3::AXES.map(answer))
-        })
+        });
+    }
+
+    fn of(&self, at: usize) -> Mat3 {
+        self.0[at].unwrap_or(Mat3::ZERO)
     }
 }
 
@@ -1357,15 +1282,9 @@ struct Touching {
     pair: Option<usize>,
     /// How high it is.
     height: f32,
-    /// Its points among those of all contacts.
-    from: usize,
-    count: usize,
-    normal: Vec3,
-    /// Two ways across the normal.
-    ways: [Vec3; 2],
-    wa: f32,
-    wb: f32,
-    friction: f32,
+    /// Its points among those found with it, and how it answers.
+    part: usize,
+    contact: Contact,
 }
 
 impl Touching {
@@ -1435,13 +1354,18 @@ impl Touching {
             colliders: (0, 0),
             pair: None,
             height: height / points.len() as f32,
-            from,
-            count: pushes.len() - from,
-            normal,
-            ways,
-            wa,
-            wb,
-            friction: a.friction_with(b),
+            part: 0,
+            contact: Contact {
+                a: 0,
+                b: 0,
+                from: from as u32,
+                count: (pushes.len() - from) as u32,
+                normal,
+                ways,
+                wa,
+                wb,
+                friction: a.friction_with(b),
+            },
         }
     }
 
@@ -1449,7 +1373,7 @@ impl Touching {
     /// turns nothing: 1 in all, nothing below 0. `origin` is the place of
     /// the first body.
     fn shares(&self, points: &[Push], origin: Vec3, centre: Vec3) -> [f32; geometry::MAX_POINTS] {
-        let even = 1.0 / self.count as f32;
+        let even = 1.0 / self.contact.count as f32;
         let flat = |push: &Push| {
             let point = origin + push.ra;
             Vec2::new(point.x, point.z)
@@ -1492,84 +1416,13 @@ impl Touching {
         let mut sum = Vec3::ZERO;
         for (point, share) in points.iter_mut().zip(shares) {
             point.normal = push * share * mass;
-            apply_change(a, point.ra, -self.normal * point.normal, self.wa);
-            apply_change(b, point.rb, self.normal * point.normal, self.wb);
+            let normal = self.contact.normal;
+            apply_change(a, point.ra, -normal * point.normal, self.contact.wa);
+            apply_change(b, point.rb, normal * point.normal, self.contact.wb);
             let place = origin + point.ra;
             sum += Vec3::new(place.x, 1.0, place.z) * (push * share);
         }
         sum
-    }
-
-    /// Begin with the pushes of the last step at the same places.
-    fn recall(&self, points: &mut [Push], known: &[Held], a: &mut Motion, b: &mut Motion) {
-        let mut taken = 0u64;
-        for push in points {
-            let mut best = (0.04f32.powi(2), None);
-            for (at, held) in known.iter().enumerate().take(64) {
-                let away = held.place.distance_squared(push.ra);
-                if taken & (1 << at) == 0 && away < best.0 && held.normal.dot(self.normal) > 0.95 {
-                    best = (away, Some(at));
-                }
-            }
-            let Some(at) = best.1 else {
-                continue;
-            };
-            taken |= 1 << at;
-            let held = &known[at];
-            let most = held.push * self.friction;
-            let tangent = held.tangent.clamp_length_max(most);
-            push.normal = held.push;
-            push.across[0].push = tangent.dot(self.ways[0]);
-            push.across[1].push = tangent.dot(self.ways[1]);
-            self.give(self.normal, push.normal, (push.turn_a, push.turn_b), a, b);
-            for (way, across) in self.ways.iter().zip(&push.across) {
-                self.give(*way, across.push, (across.turn_a, across.turn_b), a, b);
-            }
-        }
-    }
-
-    /// Change the speeds by a push of `change` along `way`.
-    #[inline(always)]
-    fn give(&self, way: Vec3, change: f32, turns: (Vec3, Vec3), a: &mut Motion, b: &mut Motion) {
-        a.velocity -= way * (change * self.wa);
-        a.turning -= turns.0 * change;
-        b.velocity += way * (change * self.wb);
-        b.turning += turns.1 * change;
-    }
-
-    /// Correct the push at every point once; returns the largest change.
-    fn pass(&self, points: &mut [Push], a: &mut Motion, b: &mut Motion) -> f32 {
-        let mut changed = 0.0f32;
-        for push in points {
-            let speed = (b.at(push.rb) - a.at(push.ra)).dot(self.normal);
-            let change = (push.target - speed) / push.effective;
-            let total = (push.normal + change).max(0.0);
-            let change = total - push.normal;
-            if change != 0.0 {
-                push.normal = total;
-                changed = changed.max(change.abs());
-                self.give(self.normal, change, (push.turn_a, push.turn_b), a, b);
-            }
-            // Friction, within what the point carries now.
-            let [one, other] = &mut push.across;
-            if push.normal == 0.0 && one.push == 0.0 && other.push == 0.0 {
-                continue;
-            }
-            let slip = b.at(push.rb) - a.at(push.ra);
-            // One give for both ways, or a sliding body would be held aslant.
-            let slip = Vec2::from_array(self.ways.map(|way| slip.dot(way)));
-            let wanted = (Vec2::new(one.push, other.push)
-                - slip / one.effective.max(other.effective))
-            .clamp_length_max(push.normal * self.friction);
-            for ((way, across), wanted) in self.ways.iter().zip([one, other]).zip(wanted.to_array())
-            {
-                let change = wanted - across.push;
-                across.push = wanted;
-                changed = changed.max(change.abs());
-                self.give(*way, change, (across.turn_a, across.turn_b), a, b);
-            }
-        }
-        changed
     }
 }
 
@@ -1590,14 +1443,15 @@ fn stands(first: usize, second: usize, normal: Vec3) -> Option<(usize, usize)> {
 /// the upper ones too slowly.
 fn share_weight(
     bodies: &mut [Body3d],
-    piles: &[Touching],
-    pushes: &mut [Push],
+    (piles, high): (&[Touching], &[u32]),
+    parts: &mut [Vec<Push>],
     dt: f32,
     wanted: impl Fn(usize) -> bool,
 ) {
     let mut supports = vec![0u32; bodies.len()];
-    for (_, touching) in piles.iter().enumerate().filter(|(at, _)| wanted(*at)) {
-        if let Some((upper, _)) = stands(touching.first, touching.second, touching.normal) {
+    for touching in high.iter().filter(|at| wanted(**at as usize)) {
+        let touching = &piles[*touching as usize];
+        if let Some((upper, _)) = stands(touching.first, touching.second, touching.contact.normal) {
             supports[upper] += 1;
         }
     }
@@ -1615,9 +1469,10 @@ fn share_weight(
             }
         })
         .collect();
-    for (_, touching) in piles.iter().enumerate().rev().filter(|(at, _)| wanted(*at)) {
+    for touching in high.iter().rev().filter(|at| wanted(**at as usize)) {
+        let touching = &piles[*touching as usize];
         let (first, second) = (touching.first, touching.second);
-        let Some((upper, lower)) = stands(first, second, touching.normal) else {
+        let Some((upper, lower)) = stands(first, second, touching.contact.normal) else {
             continue;
         };
         let part = load[upper] / supports[upper] as f32;
@@ -1625,7 +1480,7 @@ fn share_weight(
             continue;
         }
         let (mut a, mut b) = (bodies[first], bodies[second]);
-        let points = &mut pushes[touching.from..touching.from + touching.count];
+        let points = &mut parts[touching.part][touching.contact.points()];
         let shares = touching.shares(points, a.centre_of_mass(), part / part.y);
         let mass = a.inverse_mass + b.inverse_mass;
         load[lower] += touching.start(&mut a, &mut b, points, (&shares, part.y), mass);
@@ -1647,8 +1502,12 @@ const SLEEP_SPEED: f32 = 0.1;
 /// those of the last one.
 const SETTLE_PASSES: usize = 40;
 const FEWEST_PASSES: usize = 6;
-/// The same for a heap with joints.
+/// The same for a heap with joints, and the fewest of a large one: joints are
+/// right in each pass, and contacts begin with the pushes of the last step.
 const JOINED_PASSES: usize = 40;
+const JOINED_FEWEST: usize = 10;
+/// Joints and contacts times passes of such a heap.
+const JOINED_WORK: usize = 12_000;
 /// A small heap in which nobody is faster than this gets many more: what the
 /// passes leave wrong would sway a stack whose boxes lie aside of each other,
 /// and once it is right the heap sleeps and costs nothing.
@@ -1665,7 +1524,7 @@ const CALM_PASSES: usize = 240;
 const MOST_CALM_PASSES: usize = 1000;
 const CALM_BUDGET: usize = 20_000;
 
-fn passes(contacts: u32) -> usize {
+fn fair_passes(contacts: u32) -> usize {
     (4000 / contacts.max(1) as usize).clamp(FEWEST_PASSES, SETTLE_PASSES)
 }
 
@@ -1674,8 +1533,6 @@ fn passes(contacts: u32) -> usize {
 struct Heaps {
     /// The heap of each contact.
     of: Vec<u32>,
-    changed: Vec<f32>,
-    done: Vec<bool>,
     /// How many passes each may take.
     most: Vec<usize>,
     /// Which have few contacts, and no joints.
@@ -1690,7 +1547,7 @@ impl Heaps {
     /// `ends`: the bodies of joints, which tie together what does not touch.
     /// Also returns the heap of every body.
     fn new(
-        piles: &[Touching],
+        (piles, high): (&[Touching], &[u32]),
         bodies: &[Body3d],
         ends: &[(usize, Option<usize>)],
     ) -> (Self, Vec<u32>) {
@@ -1708,7 +1565,9 @@ impl Heaps {
         }
         let mut names = vec![u32::MAX; bodies.len()];
         let mut count = 0;
-        let of = piles.iter().map(|touching| {
+        let mut of = vec![0; piles.len()];
+        for at in high {
+            let touching = &piles[*at as usize];
             let body = if moves(touching.first) {
                 touching.first
             } else {
@@ -1719,30 +1578,35 @@ impl Heaps {
                 *name = count;
                 count += 1;
             }
-            *name
-        });
-        let of: Vec<u32> = of.collect();
+            of[*at as usize] = *name;
+        }
         let mut contacts = vec![0; count as usize];
         for heap in &of {
             contacts[*heap as usize] += 1;
         }
         let mut heap_of = Vec::new();
         let mut joined = vec![false; count as usize];
-        let mut most: Vec<usize> = contacts.into_iter().map(passes).collect();
+        let mut most: Vec<usize> = contacts.iter().copied().map(fair_passes).collect();
         if !ends.is_empty() {
             let bodies = 0..bodies.len() as u32;
             let heaps = bodies.map(|at| names[root(&mut above, at) as usize]);
             heap_of = heaps.collect();
             let ends = ends.iter().flat_map(|(a, b)| [Some(*a), *b]).flatten();
+            let mut size = contacts.clone();
             for at in ends.filter(|at| moves(*at)) {
-                most[heap_of[at] as usize] = JOINED_PASSES;
+                size[heap_of[at] as usize] += 1;
                 joined[heap_of[at] as usize] = true;
+            }
+            for (most, (size, _)) in most
+                .iter_mut()
+                .zip(size.iter().zip(&joined))
+                .filter(|(_, (_, joined))| **joined)
+            {
+                *most = (JOINED_WORK / *size as usize).clamp(JOINED_FEWEST, JOINED_PASSES);
             }
         }
         let heaps = Self {
             of,
-            changed: vec![0.0; count as usize],
-            done: vec![false; count as usize],
             most,
             small: vec![false; count as usize],
             calm: vec![false; count as usize],
@@ -1754,7 +1618,7 @@ impl Heaps {
     /// Give small heaps that are nearly still more passes, as many as there
     /// is time for.
     fn take_time(&mut self, piles: &[Touching], bodies: &[Body3d]) {
-        let mut contacts = vec![0usize; self.done.len()];
+        let mut contacts = vec![0usize; self.most.len()];
         self.calm.fill(true);
         for (touching, heap) in piles.iter().zip(&self.of) {
             let heap = *heap as usize;
@@ -1789,20 +1653,19 @@ impl Heaps {
         }
     }
 
-    /// Mark what changed little in this pass, or had enough of them;
-    /// whether that is all.
-    fn settled(&mut self, pass: usize) -> bool {
-        for (at, done) in self.done.iter_mut().enumerate() {
-            let least = if self.joined[at] {
-                1e-3
-            } else if self.calm[at] {
-                2e-4
-            } else {
-                1e-4
-            };
-            *done |= self.changed[at] < least || pass + 1 >= self.most[at];
-        }
-        self.done.iter().all(|done| *done)
+    /// How each is solved.
+    fn rules(&self) -> Vec<Rule> {
+        let least = |at: usize| match (self.joined[at], self.calm[at]) {
+            (true, _) => 1e-3,
+            (_, true) => 2e-4,
+            _ => 1e-4,
+        };
+        let rule = |at: usize| Rule {
+            most: self.most[at],
+            small: self.small[at],
+            least: least(at),
+        };
+        (0..self.most.len()).map(rule).collect()
     }
 }
 
@@ -1844,32 +1707,40 @@ fn drop_edges(planes: &mut Vec<Plane>) {
     planes.retain(|plane| plane.face || !between(plane.normal));
 }
 
-/// The speeds of turning boxes that lie on something, before they move.
-///
-/// All their contacts are solved together: each pass corrects the push at
-/// every point, where it may become smaller again but never a pull, until
-/// the speeds agree in the whole pile. A box then lies flat (one point, or
-/// pushes that only grow, would turn it) and the lower boxes of a stack
-/// carry the upper ones.
-fn settle(
-    (ids, bodies): (&[u32], &mut [Body3d]),
-    (pairs, extents): (&[Near], &[Vec3]),
-    (links, shapes): (&Links, &Shapes),
-    (joints, groups): (&mut [joint3d::Compiled], &[Vec<usize>]),
+/// What [`settle`] leaves for the rest of the step.
+#[derive(Default)]
+struct Settled {
+    held: Vec<Held>,
+    apart: Vec<Apart>,
+    /// See [`Found::apart`].
+    away: Vec<u32>,
+}
+
+/// Fewer pairs than this are looked at on one thread.
+const TOUCH_ALONE: usize = 256;
+
+/// Colliders that touch, in the order of their pairs.
+#[derive(Default)]
+struct Found {
+    piles: Vec<Touching>,
+    pushes: Vec<Push>,
+    /// Pairs of boxes that are more than the gap apart ([`Near`]).
+    apart: Vec<u32>,
+}
+
+/// Where the colliders of each pair touch.
+fn touch(
+    pairs: &[Near],
+    (bodies, links, shapes, inertias): (&[Body3d], &Links, &Shapes, &Inertias),
     (ignored, hung): (&[(usize, usize)], &[bool]),
-    (dt, scratch): (f32, &mut Vec<u32>),
-    // `pushed`: what limits pushed with in the last step; then in this one.
-    (known, touched, pushed): (&[Held], &mut Vec<(usize, usize)>, &mut Vec<joint3d::Pushed>),
-) -> (Vec<Held>, Vec<Apart>) {
-    let limits = std::mem::take(pushed);
+    dt: f32,
+) -> Found {
     let mut piles: Vec<Touching> = Vec::new();
     let mut pushes: Vec<Push> = Vec::new();
-    let mut inertias = Inertias::default();
-    for &(_, _, a, b, pair) in pairs {
-        if !close(bodies, extents, a, b, CONTACT_GAP) {
-            continue;
-        }
-        let (left, right) = (a.min(b), a.max(b));
+    let mut apart = Vec::new();
+    let mut scratch = Vec::new();
+    for &(near, pair) in pairs {
+        let (left, right) = both(near);
         let (first, second) = (links.owner(left), links.owner(right));
         let (own_a, own_b) = (&bodies[left], &bodies[right]);
         let solid = |body: &Body3d| shapes::is_flat(body.shape) || shapes::is_mesh(body.shape);
@@ -1909,12 +1780,9 @@ fn settle(
         body_a.feel_like(own_a);
         body_b.feel_like(own_b);
         let boxes = shapes::is_flat(own_a.shape) && shapes::is_flat(own_b.shape);
-        let turns = (
-            inertias.of(first, &bodies[first]),
-            inertias.of(second, &bodies[second]),
-        );
+        let turns = (inertias.of(first), inertias.of(second));
         let mut keep = |normal: Vec3, points: &[(Vec3, f32)]| {
-            let touching = Touching::new(
+            let mut touching = Touching::new(
                 &body_a,
                 &body_b,
                 normal,
@@ -1923,18 +1791,18 @@ fn settle(
                 turns,
                 &mut pushes,
             );
+            (touching.contact.a, touching.contact.b) = (first as u32, second as u32);
             piles.push(Touching {
                 first,
                 second,
                 colliders: (left, right),
-                pair: boxes.then_some(pair),
+                pair: boxes.then_some(pair as usize),
                 ..touching
             });
-            touched.push((first.min(second), first.max(second)));
         };
         let mesh_a = shapes::is_mesh(own_a.shape);
         if tied {
-            for plane in round_planes(own_a, own_b, shapes, scratch) {
+            for plane in round_planes(own_a, own_b, shapes, &mut scratch) {
                 keep(plane.normal, &plane.points);
             }
         } else if round {
@@ -1951,7 +1819,7 @@ fn settle(
             let Some(mesh) = shapes.get(mesh_body.mesh) else {
                 continue;
             };
-            shapes::mesh_candidates(shape, mesh_body, mesh, CONTACT_GAP, scratch);
+            shapes::mesh_candidates(shape, mesh_body, mesh, CONTACT_GAP, &mut scratch);
             // Triangles of one plane are one contact.
             let mut planes: Vec<Plane> = Vec::new();
             for &triangle in scratch.iter() {
@@ -2001,23 +1869,74 @@ fn settle(
         {
             let manifold = geometry::box_manifold(own_a, own_b, normal, depth, CONTACT_GAP);
             keep(normal, manifold.points());
+        } else if (first, second) == (left, right) {
+            apart.push(pair);
         }
     }
+    Found {
+        piles,
+        pushes,
+        apart,
+    }
+}
+
+/// The speeds of turning boxes that lie on something, before they move.
+///
+/// All their contacts are solved together: each pass corrects the push at
+/// every point, where it may become smaller again but never a pull, until
+/// the speeds agree in the whole pile. A box then lies flat (one point, or
+/// pushes that only grow, would turn it) and the lower boxes of a stack
+/// carry the upper ones.
+fn settle(
+    (ids, bodies): (&[u32], &mut [Body3d]),
+    pairs: &[Near],
+    (links, shapes): (&Links, &Shapes),
+    (joints, groups): (&mut [joint3d::Compiled], &[Vec<usize>]),
+    (ignored, hung): (&[(usize, usize)], &[bool]),
+    dt: f32,
+    // `pushed`: what limits pushed with in the last step; then in this one.
+    (known, touched, pushed): (&[Held], &mut Vec<(usize, usize)>, &mut Vec<joint3d::Pushed>),
+) -> Settled {
+    let limits = std::mem::take(pushed);
+    let mut inertias = Inertias::default();
+    for &(near, _) in pairs {
+        let (left, right) = both(near);
+        for at in [links.owner(left), links.owner(right)] {
+            inertias.find(at, &bodies[at]);
+        }
+    }
+    let world = (&*bodies, links, shapes, &inertias);
+    let find = |pairs: &[Near]| touch(pairs, world, (ignored, hung), dt);
+    let found: Vec<Found> = if pairs.len() > TOUCH_ALONE {
+        pairs.par_chunks(TOUCH_ALONE / 4).map(find).collect()
+    } else {
+        vec![find(pairs)]
+    };
+    let mut piles = Vec::with_capacity(found.iter().map(|found| found.piles.len()).sum());
+    let mut parts: Vec<Vec<Push>> = Vec::with_capacity(found.len());
+    let mut away = Vec::new();
+    for mut found in found {
+        for touching in &mut found.piles {
+            touching.part = parts.len();
+        }
+        let ends = found.piles.iter().map(|own| (own.first, own.second));
+        touched.extend(ends.map(|(a, b)| (a.min(b), a.max(b))));
+        piles.append(&mut found.piles);
+        parts.push(found.pushes);
+        away.append(&mut found.apart);
+    }
     if piles.is_empty() && joints.is_empty() {
-        return (Vec::new(), Vec::new());
+        return Settled {
+            away,
+            ..Default::default()
+        };
     }
     // Up from the ground, then down from the top, and again.
-    piles.sort_by(|a, b| a.height.total_cmp(&b.height));
-    // The points in the same order: the passes go over them many times.
-    let found = std::mem::take(&mut pushes);
-    pushes.reserve(found.len());
-    for touching in &mut piles {
-        let from = pushes.len();
-        pushes.extend_from_slice(&found[touching.from..touching.from + touching.count]);
-        touching.from = from;
-    }
+    let mut high: Vec<u32> = (0..piles.len() as u32).collect();
+    let height = |at: &u32| piles[*at as usize].height;
+    high.sort_by(|a, b| height(a).total_cmp(&height(b)));
     if known.is_empty() {
-        share_weight(bodies, &piles, &mut pushes, dt, |_| true);
+        share_weight(bodies, (&piles, &high), &mut parts, dt, |_| true);
     }
     // Joints of bodies that touch something are part of the pile: solved
     // after it, they would push the bodies back into each other.
@@ -2032,13 +1951,10 @@ fn settle(
     let mut holds = joint3d::holds(joints, bodies, &reached, dt);
     let mut mine = vec![false; joints.len()];
     reached.iter().for_each(|at| mine[*at] = true);
-    let mut chains: Vec<Chain> = groups
-        .iter()
-        .filter(|group| mine[group[0]])
-        .map(|group| Chain::new(group, joints, bodies))
-        .collect();
+    let own: Vec<&Vec<usize>> = groups.iter().filter(|group| mine[group[0]]).collect();
+    let mut chains = party::chains(&own, joints, bodies);
     let ends: Vec<_> = reached.iter().map(|at| joints[*at].ends()).collect();
-    let (mut heaps, heap_of) = Heaps::new(&piles, bodies, &ends);
+    let (mut heaps, heap_of) = Heaps::new((&piles, &high), bodies, &ends);
     heaps.take_time(&piles, bodies);
     // Those there is no time for begin from the weights, not from what was
     // not right in the last step either: errors would add up to a sway.
@@ -2047,118 +1963,58 @@ fn settle(
         .map(|(calm, most)| *calm && *most < CALM_PASSES)
         .collect();
     if !known.is_empty() && fresh.contains(&true) {
-        share_weight(bodies, &piles, &mut pushes, dt, |at| {
+        share_weight(bodies, (&piles, &high), &mut parts, dt, |at| {
             fresh[heaps.of[at] as usize]
         });
     }
-    let mut motions = vec![Motion::default(); bodies.len()];
-    for touching in &piles {
-        for at in [touching.first, touching.second] {
-            motions[at] = Motion::of(&bodies[at]);
+    // What joints hold together is gone over together.
+    let mut tied: Vec<u32> = Vec::new();
+    if !ends.is_empty() {
+        let ends = ends.iter().filter_map(|(a, b)| Some((*a, (*b)?)));
+        tied = heaps_of(&ends.collect::<Vec<_>>(), bodies);
+        for at in 0..tied.len() as u32 {
+            tied[at as usize] = root(&mut tied, at);
         }
     }
-    let held = holds.iter().flat_map(joint3d::Hold::bodies);
-    for at in held.chain(chains.iter().flat_map(Chain::bodies)) {
-        motions[at] = Motion::of(&bodies[at]);
-    }
-    for (at, touching) in piles.iter().enumerate() {
-        if fresh[heaps.of[at] as usize] {
-            continue;
+    let recall = |at: usize| {
+        if known.is_empty() || fresh[heaps.of[at] as usize] {
+            return &known[..0];
         }
-        let pair = (ids[touching.colliders.0], ids[touching.colliders.1]);
+        let (a, b) = piles[at].colliders;
+        let pair = (ids[a], ids[b]);
         let from = known.partition_point(|held| held.pair < pair);
-        let to = known[from..].partition_point(|held| held.pair == pair) + from;
-        if from < to {
-            let points = &mut pushes[touching.from..touching.from + touching.count];
-            let (mut a, mut b) = (motions[touching.first], motions[touching.second]);
-            touching.recall(points, &known[from..to], &mut a, &mut b);
-            (motions[touching.first], motions[touching.second]) = (a, b);
-        }
+        let count = known[from..].iter().take_while(|held| held.pair == pair);
+        &known[from..from + count.count()]
+    };
+    let given = Given {
+        bodies,
+        contact: &|at| {
+            let Touching { part, contact, .. } = &piles[at];
+            (contact, &parts[*part][contact.points()])
+        },
+        known: &recall,
+        high,
+        heaps: &heaps.of,
+        rules: heaps.rules(),
+        tied: &tied,
+        heap_of: &heap_of,
+    };
+    let mut plan = Plan::new(given, &mut holds, &mut chains);
+    let recalled = |at: usize| !known.is_empty() && !fresh[heaps.of[at] as usize];
+    plan.begin(recalled, (&mut holds, &limits));
+    plan.solve(&mut holds, &mut chains);
+    // Where the points of each contact are now.
+    let mut now = vec![0..0; piles.len()];
+    for (contact, at) in plan.contacts.iter().zip(&plan.order) {
+        now[*at as usize] = contact.points();
     }
-    for hold in holds.iter_mut().filter(|_| !limits.is_empty()) {
-        for at in hold.bodies() {
-            motions[at].give(&mut bodies[at]);
-        }
-        hold.recall(bodies, &limits);
-        for at in hold.bodies() {
-            motions[at] = Motion::of(&bodies[at]);
-        }
-    }
-    let chain_bodies = chains.iter().map(|chain| {
-        let mut own: Vec<usize> = chain.bodies().collect();
-        own.sort_unstable();
-        own.dedup();
-        own
-    });
-    let chain_bodies: Vec<Vec<usize>> = chain_bodies.collect();
-    let mut leaps = Leaps::new(pushes.len(), heaps.done.len());
-    for pass in 0usize.. {
-        heaps.changed.fill(0.0);
-        for step in 0..piles.len() {
-            let at = if pass % 2 == 0 {
-                step
-            } else {
-                piles.len() - 1 - step
-            };
-            let heap = heaps.of[at] as usize;
-            if heaps.done[heap] {
-                continue;
-            }
-            let touching = &piles[at];
-            let (mut a, mut b) = (motions[touching.first], motions[touching.second]);
-            let points = &mut pushes[touching.from..touching.from + touching.count];
-            let own = touching.from..touching.from + touching.count;
-            let small = heaps.small[heap];
-            if small {
-                let last = leaps.last[own.clone()].iter_mut();
-                last.zip(points.iter())
-                    .for_each(|(last, push)| *last = push.all());
-            }
-            let changed = touching.pass(points, &mut a, &mut b);
-            if small {
-                for (last, push) in leaps.last[own].iter_mut().zip(points.iter()) {
-                    *last = push.all() - *last;
-                    leaps.now[heap] += last.length_squared();
-                }
-            }
-            heaps.changed[heap] = heaps.changed[heap].max(changed);
-            (motions[touching.first], motions[touching.second]) = (a, b);
-        }
-        for hold in &mut holds {
-            let heap = heap_of[hold.moving] as usize;
-            if heaps.done[heap] {
-                continue;
-            }
-            for at in hold.bodies() {
-                motions[at].give(&mut bodies[at]);
-            }
-            heaps.changed[heap] = heaps.changed[heap].max(hold.pass(bodies));
-            for at in hold.bodies() {
-                motions[at] = Motion::of(&bodies[at]);
-            }
-        }
-        for (chain, own) in chains.iter_mut().zip(&chain_bodies) {
-            let heap = heap_of[chain.body] as usize;
-            if heaps.done[heap] {
-                continue;
-            }
-            for &at in own {
-                motions[at].give(&mut bodies[at]);
-            }
-            let changed = chain.pass(bodies, 0.0);
-            heaps.changed[heap] = heaps.changed[heap].max(changed);
-            for &at in own {
-                motions[at] = Motion::of(&bodies[at]);
-            }
-        }
-        if heaps.settled(pass) {
-            break;
-        }
-        leaps.leap(&heaps, &piles, &mut pushes, &mut motions);
-    }
+    let pushes = &plan.pushes;
+    let mut done = vec![false; bodies.len()];
     // Joined bodies that touch nothing themselves.
-    for &at in chain_bodies.iter().flatten() {
-        motions[at].give(&mut bodies[at]);
+    for at in chains.iter().flat_map(Chain::bodies) {
+        if let Some(motion) = plan.motion(at) {
+            motion.give(&mut bodies[at]);
+        }
     }
     for chain in &chains {
         chain.tell(joints, dt);
@@ -2168,123 +2024,65 @@ fn settle(
     }
     pushed.extend(holds.iter().flat_map(joint3d::Hold::pushed));
     pushed.sort_unstable_by_key(|(key, _)| *key);
-    let mut held = Vec::with_capacity(pushes.len());
     for touching in &piles {
         for at in [touching.first, touching.second] {
-            let body = &mut bodies[at];
-            if body.inverse_mass == 0.0 {
+            if std::mem::replace(&mut done[at], true) {
                 continue;
             }
-            motions[at].give(body);
+            let body = &mut bodies[at];
+            let Some(motion) = plan.motion(at) else {
+                continue;
+            };
+            motion.give(body);
             body.enforce_locks();
             let slow = |speed: Vec3| speed.length() < REST_SPEED;
-            if body.rest >= ASLEEP && slow(motions[at].velocity) && slow(motions[at].turning) {
+            if body.rest >= ASLEEP && slow(motion.velocity) && slow(motion.turning) {
                 stop(body);
             }
         }
-        let pair = (ids[touching.colliders.0], ids[touching.colliders.1]);
-        let points = &pushes[touching.from..touching.from + touching.count];
-        held.extend(
-            points
-                .iter()
-                .filter(|push| push.normal > 0.0)
-                .map(|push| Held {
-                    pair,
-                    normal: touching.normal,
-                    place: push.ra,
-                    push: push.normal,
-                    tangent: touching.ways[0] * push.across[0].push
-                        + touching.ways[1] * push.across[1].push,
-                }),
-        );
     }
-    let apart = piles.iter().filter_map(|touching| {
-        let points = &pushes[touching.from..touching.from + touching.count];
-        Apart::new(touching, points, bodies, dt)
-    });
-    let apart = apart.collect();
-    (held, apart)
-}
-
-/// Makes the passes agree sooner: after each, the pushes go on a little the
-/// way they went (nonsmooth nonlinear conjugate gradients). High stacks need
-/// a small part of the passes then. Not worth it for
-/// large heaps.
-struct Leaps {
-    /// What the last pass changed at every point, and the way they go on.
-    last: Vec<Vec3>,
-    way: Vec<Vec3>,
-    /// The sum of the squares of the changes of each heap, and that before.
-    now: Vec<f32>,
-    before: Vec<f32>,
-}
-
-impl Leaps {
-    fn new(points: usize, heaps: usize) -> Self {
-        Self {
-            last: vec![Vec3::ZERO; points],
-            way: vec![Vec3::ZERO; points],
-            now: vec![0.0; heaps],
-            before: vec![0.0; heaps],
+    let bodies = &*bodies;
+    let tell = |(piles, now): (&[Touching], &[Range<usize>])| {
+        let (mut held, mut apart) = (Vec::with_capacity(piles.len() * 4), Vec::new());
+        for (touching, now) in piles.iter().zip(now) {
+            let points = &pushes[now.clone()];
+            let Contact { normal, ways, .. } = touching.contact;
+            let pair = (ids[touching.colliders.0], ids[touching.colliders.1]);
+            let pushing = points.iter().filter(|push| push.normal > 0.0);
+            held.extend(pushing.map(|push| Held {
+                pair,
+                normal,
+                place: push.ra,
+                push: push.normal,
+                tangent: ways[0] * push.across[0].push + ways[1] * push.across[1].push,
+            }));
+            apart.extend(Apart::new(touching, points, bodies, dt));
         }
+        (held, apart)
+    };
+    let least = if piles.len() > TOUCH_ALONE {
+        TOUCH_ALONE / 2
+    } else {
+        piles.len().max(1)
+    };
+    let told: Vec<(Vec<Held>, Vec<Apart>)> = piles
+        .par_chunks(least)
+        .zip(now.par_chunks(least))
+        .map(tell)
+        .collect();
+    let mut all = Settled {
+        held: Vec::with_capacity(pushes.len()),
+        apart: Vec::with_capacity(piles.len()),
+        away,
+    };
+    for (mut held, mut apart) in told {
+        all.held.append(&mut held);
+        all.apart.append(&mut apart);
     }
-
-    fn leap(
-        &mut self,
-        heaps: &Heaps,
-        piles: &[Touching],
-        pushes: &mut [Push],
-        motions: &mut [Motion],
-    ) {
-        let shares = self.now.iter().zip(&self.before).enumerate();
-        let shares: Vec<f32> = shares
-            .map(|(heap, (now, before))| {
-                let share = now / before;
-                let on = heaps.small[heap] && !heaps.done[heap] && share < 1.0;
-                if on {
-                    share
-                } else {
-                    0.0
-                }
-            })
-            .collect();
-        for (at, touching) in piles.iter().enumerate() {
-            let heap = heaps.of[at] as usize;
-            if heaps.done[heap] || !heaps.small[heap] {
-                continue;
-            }
-            let share = shares[heap];
-            let (mut a, mut b) = (motions[touching.first], motions[touching.second]);
-            for point in touching.from..touching.from + touching.count {
-                let way = &mut self.way[point];
-                if share > 0.0 {
-                    let more = *way * share;
-                    let push = &mut pushes[point];
-                    push.normal += more.x;
-                    push.across[0].push += more.y;
-                    push.across[1].push += more.z;
-                    touching.give(
-                        touching.normal,
-                        more.x,
-                        (push.turn_a, push.turn_b),
-                        &mut a,
-                        &mut b,
-                    );
-                    for (along, (across, more)) in touching
-                        .ways
-                        .iter()
-                        .zip(push.across.iter().zip([more.y, more.z]))
-                    {
-                        touching.give(*along, more, (across.turn_a, across.turn_b), &mut a, &mut b);
-                    }
-                }
-                *way = *way * share + self.last[point];
-            }
-            (motions[touching.first], motions[touching.second]) = (a, b);
-        }
-        std::mem::swap(&mut self.now, &mut self.before);
-        self.now.fill(0.0);
-    }
+    // Corrected from the ground up as well.
+    all.apart.sort_by(|a, b| a.height.total_cmp(&b.height));
+    plan.spare();
+    all
 }
 
 /// Two boxes in contact while their positions are corrected: they only move
@@ -2293,6 +2091,7 @@ struct Apart {
     first: usize,
     second: usize,
     pair: usize,
+    height: f32,
     normal: Vec3,
     /// How deep they would be with both bodies in the origin.
     deep: f32,
@@ -2307,40 +2106,118 @@ impl Apart {
                 Quat::from_scaled_axis(Vec3::from_array(angular.velocity) * dt)
             })
         };
+        let pair = touching.pair?;
         let (qa, qb) = (turned(a), turned(b));
         // The deepest point after the bodies have turned.
         let deep = points
             .iter()
             .map(|push| {
                 let arms = (qa * push.ra - push.ra) - (qb * push.rb - push.rb);
-                push.deep + arms.dot(touching.normal)
+                push.deep + arms.dot(touching.contact.normal)
             })
             .fold(f32::NEG_INFINITY, f32::max);
         let start = a.centre_of_mass() - b.centre_of_mass();
         Some(Self {
             first: touching.first,
             second: touching.second,
-            pair: touching.pair?,
-            normal: touching.normal,
-            deep: deep - start.dot(touching.normal),
+            pair,
+            height: touching.height,
+            normal: touching.contact.normal,
+            deep: deep - start.dot(touching.contact.normal),
         })
     }
 
-    /// Whether they had to be moved.
-    fn part(&self, bodies: &mut [Body3d]) -> bool {
-        let (low, high) = (self.first.min(self.second), self.first.max(self.second));
-        let (left, right) = bodies.split_at_mut(high);
-        let (mut a, mut b) = (&mut left[low], &mut right[0]);
-        if self.first > self.second {
-            std::mem::swap(&mut a, &mut b);
-        }
-        let depth = self.deep + (a.centre_of_mass() - b.centre_of_mass()).dot(self.normal);
+    /// Whether they have to be moved; `first` and `second` are places of spots.
+    fn part(&self, spots: &mut [Spot]) -> bool {
+        let (a, b) = (spots[self.first], spots[self.second]);
+        let depth = self.deep + (a.centre - b.centre).dot(self.normal);
         if depth <= SLOP {
             return false;
         }
-        let mass = a.inverse_mass + b.inverse_mass;
-        move_apart(a, b, self.normal * way_out(depth), mass);
+        let way = self.normal * (way_out(depth) / (a.inverse_mass + b.inverse_mass));
+        for (at, way) in [(self.first, -way), (self.second, way)] {
+            let spot = &mut spots[at];
+            let way = way * spot.gives;
+            spot.centre += way;
+            spot.way += way;
+            spot.moved |= spot.inverse_mass > 0.0;
+        }
         true
+    }
+}
+
+/// What moving boxes apart needs of one.
+#[derive(Clone, Copy)]
+struct Spot {
+    centre: Vec3,
+    way: Vec3,
+    /// How it gives way along each axis.
+    gives: Vec3,
+    inverse_mass: f32,
+    /// In this look, or to be looked at.
+    moved: bool,
+    busy: bool,
+}
+
+/// The boxes of all [`Apart`], near each other in memory: they are gone over
+/// some times.
+struct Spots {
+    bodies: Vec<u32>,
+    spots: Vec<Spot>,
+}
+
+impl Spots {
+    /// `first` and `second` become places here.
+    fn new(all: &mut [Apart], count: usize) -> Self {
+        let mut places = vec![u32::MAX; if all.is_empty() { 0 } else { count }];
+        let mut bodies = Vec::new();
+        for apart in all {
+            for at in [&mut apart.first, &mut apart.second] {
+                let place = &mut places[*at];
+                if *place == u32::MAX {
+                    *place = bodies.len() as u32;
+                    bodies.push(*at as u32);
+                }
+                *at = *place as usize;
+            }
+        }
+        Self {
+            bodies,
+            spots: Vec::new(),
+        }
+    }
+
+    /// Move apart what moved and is too deep in each other.
+    fn part(&mut self, all: &[Apart], bodies: &mut [Body3d], before: &[bool], now: &mut [bool]) {
+        self.spots.clear();
+        self.spots.extend(self.bodies.iter().map(|at| {
+            let at = *at as usize;
+            let body = &bodies[at];
+            Spot {
+                centre: body.centre_of_mass(),
+                way: Vec3::ZERO,
+                gives: body.linear_mask() * body.inverse_mass,
+                inverse_mass: body.inverse_mass,
+                moved: false,
+                busy: before[at] || now[at],
+            }
+        }));
+        for apart in all {
+            let (a, b) = (apart.first, apart.second);
+            if (self.spots[a].busy || self.spots[b].busy) && apart.part(&mut self.spots) {
+                (self.spots[a].busy, self.spots[b].busy) = (true, true);
+                (now[self.bodies[a] as usize], now[self.bodies[b] as usize]) = (true, true);
+            }
+        }
+        for (at, spot) in self
+            .bodies
+            .iter()
+            .zip(&self.spots)
+            .filter(|(_, spot)| spot.moved)
+        {
+            let body = &mut bodies[*at as usize];
+            body.position = (Vec3::from_array(body.position) + spot.way).to_array();
+        }
     }
 }
 

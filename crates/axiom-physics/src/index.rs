@@ -10,6 +10,10 @@ const NONE: u32 = u32::MAX;
 /// How far (m) a body that moved may go before its place in the tree is
 /// looked for again.
 const ROOM: f32 = 0.15;
+/// How long (s) a place is to do for a body in a step that goes on as it
+/// does, and how far (m) at most.
+const AHEAD: f32 = 0.08;
+const MOST_AHEAD: f32 = 2.0;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Bounds {
@@ -475,9 +479,13 @@ impl BodyIndex {
     /// Take in where a body is now, with `room` around it; tells whether it
     /// left the box it had in the tree.
     pub(crate) fn follow(&mut self, at: usize, body: &Body3d, room: f32) -> bool {
-        self.places[at].0 = pose(body);
-        let extents = geometry::world_extents(body);
-        self.extents[at] = extents;
+        let pose = pose(body);
+        let old = std::mem::replace(&mut self.places[at].0, pose);
+        // Most only went somewhere else.
+        if (old.1, old.2, old.3) != (pose.1, pose.2, pose.3) || self.places[at].1 == NONE {
+            self.extents[at] = geometry::world_extents(body);
+        }
+        let extents = self.extents[at];
         let Some(bounds) = bounds(body, extents) else {
             let had = self.places[at].1 != NONE;
             self.take_out(at);
@@ -487,16 +495,28 @@ impl BodyIndex {
             return had;
         };
         let bounds = bounds.grown(room);
+        // A fast one gets a box for some steps, not anew in each.
+        let wide = bounds.grown(ROOM);
+        let way = Vec3::from_array(body.velocity) * if room > 0.0 { AHEAD } else { 0.0 };
+        let way = if way.is_finite() {
+            way.clamp(Vec3::splat(-MOST_AHEAD), Vec3::splat(MOST_AHEAD))
+        } else {
+            Vec3::ZERO
+        };
+        let wide = wide.union(Bounds {
+            min: wide.min + way,
+            max: wide.max + way,
+        });
         let leaf = self.places[at].1;
         if leaf != NONE {
             let kept = &self.tree.nodes[leaf as usize].bounds;
             // Not far too big for it either, after it shrank.
-            if kept.contains(&bounds) && kept.area() <= 4.0 * bounds.grown(ROOM).area() {
+            if kept.contains(&bounds) && kept.area() <= 4.0 * wide.area() {
                 return false;
             }
         }
         self.take_out(at);
-        let leaf = self.tree.leaf(at as u32, bounds.grown(ROOM));
+        let leaf = self.tree.leaf(at as u32, wide);
         self.tree.insert(leaf);
         self.places[at].1 = leaf;
         self.replaced.push(at);

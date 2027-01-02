@@ -68,6 +68,8 @@ A collider without a Rigidbody of its own is a part (`parts.rs`) of the nearest 
 
 What joints hold rigidly is solved for a whole chain at once (`chains.rs`): the pushes of all its joints are the unknowns of one system, a narrow band in the order of the chain. It is solved before the bodies move, for where they will be after it, and the speeds are made to agree at the end. One joint after the other would not hold a light body far from its anchor, would take energy from a pendulum and need many passes for a chain. A chain whose bodies turn fast goes through the step in several parts, or its end would win speed from nothing. Limits are no part of the system; they and the contacts of joined bodies, round ones too, are solved in turns with it, beginning with the pushes of the last step. Solved apart, contacts and joints undo each other's work, and a ragdoll never lies still.
 
+The step uses the threads of rayon, and its result must not depend on how many there are (`tests/threads.rs` compares every bit): work is cut by what the bodies are, never by threads, and parts that run at once share nothing they write. Three parts are cut: finding contacts (chunks of pairs in their order), the passes over pushes (`passes.rs`: heaps beside each other, a large heap as strips and then what lies between strips), and joints alone (`party.rs`: bodies joined to each other, on copies).
+
 Joined bodies fall asleep as one heap, by their energy (`Body3d::motion`), unless a motor runs. The heap remembers its joints, and any change of them wakes it.
 
 A box or a capsule faster than its own size in a step stops at the first fixed box in its way. Bodies with `ccd` stop at anything.

@@ -14,6 +14,8 @@ pub mod joint3d;
 pub mod joints;
 mod memory;
 pub mod parts;
+mod party;
+mod passes;
 pub mod queries;
 pub mod shapes;
 mod solver;
@@ -603,6 +605,15 @@ impl Body3d {
             response
         } else {
             response * self.angular_mask()
+        }
+    }
+
+    /// How it answers to pushes, all at once.
+    pub(crate) fn answers(&self) -> passes::Answers {
+        let answer = |axis| self.angular_response(axis, self.inverse_mass);
+        passes::Answers {
+            weight: self.linear_mask() * self.inverse_mass,
+            turning: glam::Mat3::from_cols(answer(Vec3::X), answer(Vec3::Y), answer(Vec3::Z)),
         }
     }
 

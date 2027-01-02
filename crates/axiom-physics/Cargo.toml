@@ -12,5 +12,6 @@ axiom-runtime.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 glam = "0.29"
+rayon = "1"
 
 

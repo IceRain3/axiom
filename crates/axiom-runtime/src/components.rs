@@ -604,10 +604,14 @@ impl Components {
         }
     }
 
+    /// The column of a component when the world has it.
+    pub fn find<T: Component>(&self, name: &str) -> Option<&Column<T>> {
+        let entry = self.entries.get(name)?;
+        entry.storage.as_any().downcast_ref()
+    }
+
     pub fn column<T: Component>(&self, name: &str) -> Result<&Column<T>> {
-        self.entries
-            .get(name)
-            .and_then(|entry| entry.storage.as_any().downcast_ref())
+        self.find(name)
             .ok_or_else(|| Error(format!("unknown component or type mismatch: {name}")))
     }
 

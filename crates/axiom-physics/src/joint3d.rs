@@ -10,10 +10,12 @@
 //! integration with an implicit spring-damper, so stiff settings stay
 //! stable. This is an iterative solver: long chains and heavy mass ratios
 //! keep some error.
+use crate::passes::{self, Answers, Speeds};
 use crate::{Body3d, BODY_COMPONENT};
 use axiom_core::{Error, Result};
 use axiom_runtime::{Column, World};
 use glam::{Quat, Vec3};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -269,6 +271,7 @@ pub fn attach(world: &mut World, owner: u32, joint: Joint3d) -> Result<()> {
 }
 
 /// A joint resolved to dense body indices for one tick.
+#[derive(Clone)]
 pub(crate) struct Compiled {
     owner: u32,
     a: usize,
@@ -598,12 +601,12 @@ impl Compiled {
 
     /// How far what it holds rigidly is from where it is to be (meters or
     /// radians).
-    pub(crate) fn off(&self, bodies: &mut [Body3d]) -> f32 {
+    pub(crate) fn off(&self, bodies: &[Body3d]) -> f32 {
         let joint = &self.joint;
         let (still, stiff) = crate::chains::locked(joint);
-        let (a, b) = pair(bodies, self.a, self.b);
+        let (a, b) = (&bodies[self.a], self.b.map(|b| &bodies[b]));
         let (wa, fa, _) = side(Some(a), joint.anchor_a, joint.frame_a);
-        let (wb, fb, _) = side(b.as_deref(), joint.anchor_b, joint.frame_b);
+        let (wb, fb, _) = side(b, joint.anchor_b, joint.frame_b);
         let most = |held: [bool; 3], away: Vec3| {
             let away = held.into_iter().zip(away.to_array());
             away.filter(|(held, _)| *held)
@@ -615,6 +618,20 @@ impl Compiled {
             off = off.max(most(stiff, Vec3::new(twist, swing.y, swing.z)));
         }
         off
+    }
+
+    /// The same joint for bodies that are elsewhere.
+    pub(crate) fn moved(&self, place: impl Fn(usize) -> usize) -> Self {
+        Self {
+            a: place(self.a),
+            b: self.b.map(place),
+            ..self.clone()
+        }
+    }
+
+    /// Take over what another one of itself had to bear.
+    pub(crate) fn learn(&mut self, other: &Self) {
+        (self.linear, self.angular) = (other.linear, other.angular);
     }
 
     /// The component it is.
@@ -927,6 +944,8 @@ pub(crate) struct Hold {
     owner: u32,
     a: usize,
     b: Option<usize>,
+    /// Where the speeds of both are in the passes.
+    slots: (u32, u32),
     ra: Vec3,
     rb: Vec3,
     rows: Vec<Row>,
@@ -947,19 +966,15 @@ struct Row {
 }
 
 impl Row {
-    fn give(&self, body: &mut Body3d, r: Vec3, push: f32) {
+    fn give(&self, motion: &mut passes::Motion, body: &Answers, r: Vec3, push: f32) {
         let push = self.axis * push;
         let torque = if self.turning {
             push
         } else {
-            let speed = push * body.inverse_mass * body.linear_mask();
-            body.velocity = (Vec3::from_array(body.velocity) + speed).to_array();
+            motion.velocity += push * body.weight;
             r.cross(push)
         };
-        let speed = body.angular_response(torque, body.inverse_mass);
-        if let Some(angular) = &mut body.angular {
-            angular.velocity = (Vec3::from_array(angular.velocity) + speed).to_array();
-        }
+        motion.turning += body.turning * torque;
     }
 }
 
@@ -967,11 +982,12 @@ impl Row {
 /// other joints; `touched` becomes true for all of those bodies.
 pub(crate) fn holds(
     joints: &[Compiled],
-    bodies: &mut [Body3d],
+    bodies: &[Body3d],
     reached: &[usize],
     dt: f32,
 ) -> Vec<Hold> {
-    let holds = reached.iter().map(|at| joints[*at].hold(bodies, dt));
+    let holds = reached.par_iter().with_min_len(32);
+    let holds = holds.map(|at| joints[*at].hold(bodies, dt));
     holds.filter(|hold| !hold.rows.is_empty()).collect()
 }
 
@@ -1007,20 +1023,26 @@ pub(crate) fn reached(joints: &[Compiled], bodies: &[Body3d], touched: &mut [boo
 pub(crate) type Pushed = ((u32, u8), f32);
 
 impl Hold {
+    pub(crate) fn place(&mut self, slots: &[u32]) {
+        self.slots = (slots[self.a], self.b.map_or(passes::FIXED, |b| slots[b]));
+    }
+
     /// Begin with what the limits pushed with in the last step.
-    pub(crate) fn recall(&mut self, bodies: &mut [Body3d], known: &[Pushed]) {
-        let (a, mut b) = pair(bodies, self.a, self.b);
+    pub(crate) fn recall(&mut self, bodies: &mut impl Speeds, known: &[Pushed]) {
+        let (a, b) = self.slots;
+        let (mut one, mut other) = (bodies.get(a), bodies.get(b));
+        let (own, its) = (bodies.answers(a), bodies.answers(b));
         for row in &mut self.rows {
             let key = (self.owner, row.limit);
             let Ok(at) = known.binary_search_by_key(&key, |(key, _)| *key) else {
                 continue;
             };
             row.push = known[at].1;
-            row.give(a, self.ra, -row.push);
-            if let Some(b) = &mut b {
-                row.give(b, self.rb, row.push);
-            }
+            row.give(&mut one, &own, self.ra, -row.push);
+            row.give(&mut other, &its, self.rb, row.push);
         }
+        bodies.put(a, one);
+        bodies.put(b, other);
     }
 
     pub(crate) fn pushed(&self) -> impl Iterator<Item = Pushed> + '_ {
@@ -1033,19 +1055,16 @@ impl Hold {
     }
 
     /// Correct every direction once; returns the largest change of speed.
-    pub(crate) fn pass(&mut self, bodies: &mut [Body3d]) -> f32 {
-        let (a, mut b) = pair(bodies, self.a, self.b);
-        let turn = |body: &Body3d| {
-            body.angular
-                .map_or(Vec3::ZERO, |angular| Vec3::from_array(angular.velocity))
-        };
-        let moved = |body: &Body3d, r: Vec3| Vec3::from_array(body.velocity) + turn(body).cross(r);
+    pub(crate) fn pass(&mut self, bodies: &mut impl Speeds) -> f32 {
+        let (a, b) = self.slots;
+        let (mut one, mut other) = (bodies.get(a), bodies.get(b));
+        let (own, its) = (bodies.answers(a), bodies.answers(b));
         let mut changed = 0.0f32;
         for row in &mut self.rows {
             let speed = if row.turning {
-                b.as_deref().map_or(Vec3::ZERO, turn) - turn(a)
+                other.turning - one.turning
             } else {
-                b.as_deref().map_or(Vec3::ZERO, |b| moved(b, self.rb)) - moved(a, self.ra)
+                other.at(self.rb) - one.at(self.ra)
             };
             let missing = row.target - speed.dot(row.axis);
             // A limit pushes back, it never pulls.
@@ -1053,20 +1072,38 @@ impl Hold {
             let change = push - row.push;
             row.push = push;
             changed = changed.max((change * row.weight).abs());
-            row.give(a, self.ra, -change);
-            if let Some(b) = &mut b {
-                row.give(b, self.rb, change);
-            }
+            row.give(&mut one, &own, self.ra, -change);
+            row.give(&mut other, &its, self.rb, change);
         }
-        limit_speeds(a, b);
+        let (one, other) = limit_motions((one, &own), (other, &its));
+        bodies.put(a, one);
+        bodies.put(b, other);
         changed
     }
 }
 
+/// [`limit_speeds`] in the passes.
+pub(crate) fn limit_motions(
+    (mut a, own): (passes::Motion, &Answers),
+    (mut b, its): (passes::Motion, &Answers),
+) -> (passes::Motion, passes::Motion) {
+    if own.weight != Vec3::ZERO && its.weight != Vec3::ZERO {
+        let limit = Vec3::splat(crate::MAX_SPEED);
+        let excess = |velocity: Vec3| velocity - velocity.clamp(-limit, limit);
+        let shared = excess(a.velocity) + excess(b.velocity);
+        if shared != Vec3::ZERO {
+            a.velocity -= shared;
+            b.velocity -= shared;
+        }
+    }
+    (a.limited(), b.limited())
+}
+
 impl Compiled {
-    fn hold(&self, bodies: &mut [Body3d], dt: f32) -> Hold {
+    fn hold(&self, bodies: &[Body3d], dt: f32) -> Hold {
         let joint = self.joint;
-        let (a, b) = pair(bodies, self.a, self.b);
+        let (mut a, mut b) = (bodies[self.a], self.b.map(|b| bodies[b]));
+        let (a, b) = (&mut a, b.as_mut());
         let (wa, fa, pa) = side(Some(a), joint.anchor_a, joint.frame_a);
         let (wb, fb, pb) = side(b.as_deref(), joint.anchor_b, joint.frame_b);
         let (ra, rb) = (wa - pa, wb - pb);
@@ -1163,6 +1200,7 @@ impl Compiled {
             owner: self.owner,
             a: self.a,
             b: self.b,
+            slots: (passes::FIXED, passes::FIXED),
             ra,
             rb,
             rows,

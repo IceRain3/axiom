@@ -8,6 +8,7 @@
 //! so that in the order of the chain only a narrow band of it is not zero,
 //! and solving it costs little more than going over the joints once.
 use crate::joint3d::{pair, side, twist_swing, Compiled, Motion};
+use crate::passes::{Answers, Speeds, FIXED};
 use crate::{joint3d, Body3d};
 use glam::{Quat, Vec3};
 
@@ -36,11 +37,15 @@ struct Link {
     joint: usize,
     a: usize,
     b: Option<usize>,
+    /// Where the speeds of both are in the passes over contacts.
+    slots: (u32, u32),
     ra: Vec3,
     rb: Vec3,
     /// The centre of `b`, or the point in the world.
     middle_b: Vec3,
     frames: (Quat, Quat),
+    /// How both answer to pushes, turned as they were.
+    answers: [Answers; 2],
     /// Its rows among those of the system.
     from: usize,
     count: usize,
@@ -154,7 +159,7 @@ pub(crate) fn groups(joints: &[Compiled], bodies: &[Body3d]) -> Vec<Vec<usize>> 
 
 impl Chain {
     /// One of [`groups`], with the bodies as they are now.
-    pub(crate) fn new(group: &[usize], joints: &[Compiled], bodies: &mut [Body3d]) -> Self {
+    pub(crate) fn new(group: &[usize], joints: &[Compiled], bodies: &[Body3d]) -> Self {
         let (a, b) = joints[group[0]].ends();
         let body = match b {
             Some(b) if bodies[a].inverse_mass == 0.0 => b,
@@ -217,6 +222,25 @@ impl Chain {
             changed = changed.max(system.pass(bodies, ahead));
         }
         changed
+    }
+
+    /// How many joints there are.
+    pub(crate) fn size(&self) -> usize {
+        self.systems.iter().map(|system| system.links.len()).sum()
+    }
+
+    pub(crate) fn place(&mut self, slots: &[u32]) {
+        for link in self.systems.iter_mut().flat_map(|system| &mut system.links) {
+            link.slots = (slots[link.a], link.b.map_or(FIXED, |b| slots[b]));
+        }
+    }
+
+    /// [`Self::pass`] for now, among the passes over contacts.
+    pub(crate) fn pass_speeds(&mut self, bodies: &mut impl Speeds) -> f32 {
+        let systems = self.systems.iter_mut();
+        systems.fold(0.0, |changed, system| {
+            changed.max(system.pass_speeds(bodies))
+        })
     }
 
     /// Until nothing is left to change.
@@ -333,15 +357,15 @@ impl Chain {
 
 impl System {
     /// None when it would cost too much at once.
-    fn new(order: &[usize], joints: &[Compiled], bodies: &mut [Body3d]) -> Option<Self> {
+    fn new(order: &[usize], joints: &[Compiled], bodies: &[Body3d]) -> Option<Self> {
         let mut links: Vec<Link> = Vec::with_capacity(order.len());
         let mut rows = Vec::with_capacity(order.len() * 3);
         for &at in order {
             let joint = joints[at].settings();
             let (a, b) = joints[at].ends();
-            let (own, other) = pair(bodies, a, b);
+            let (own, other) = (&bodies[a], b.map(|b| &bodies[b]));
             let (wa, fa, pa) = side(Some(own), joint.anchor_a, joint.frame_a);
-            let (wb, fb, pb) = side(other.as_deref(), joint.anchor_b, joint.frame_b);
+            let (wb, fb, pb) = side(other, joint.anchor_b, joint.frame_b);
             let from = rows.len();
             let (linear, angular) = locked(joint);
             // Where nothing is held from turning nobody asks for the ways.
@@ -367,10 +391,12 @@ impl System {
                 joint: at,
                 a,
                 b,
+                slots: (FIXED, FIXED),
                 ra: wa - pa,
                 rb: wb - pb,
                 middle_b: pb,
                 frames: (fa, fb),
+                answers: Default::default(),
                 from,
                 count: rows.len() - from,
                 pull: (Vec3::ZERO, Vec3::ZERO),
@@ -410,27 +436,39 @@ impl System {
         if work > MOST_WORK && order.len() > 1 {
             return None;
         }
+        // Once for each body, though many joints may hang on it.
+        let bodies_of = firsts.iter().enumerate().map(|(at, (body, _))| {
+            if at > 0 && firsts[at - 1].0 == *body {
+                Answers::default()
+            } else {
+                bodies[*body].answers()
+            }
+        });
+        let known: Vec<Answers> = bodies_of.collect();
+        for link in &mut links {
+            let of = |body: Option<usize>| {
+                let moves = body.filter(|body| bodies[*body].inverse_mass > 0.0);
+                moves.map_or_else(Answers::default, |body| {
+                    known[firsts.partition_point(|(other, _)| *other < body)]
+                })
+            };
+            link.answers = [of(Some(link.a)), of(link.b)];
+        }
         // How the bodies answer to a push along each row, with its sign.
         let answers: Vec<[Answer; 2]> = links
             .iter()
             .flat_map(|link| {
                 rows[link.from..link.from + link.count].iter().map(|row| {
-                    let answer = |body: Option<usize>, r: Vec3, sign: f32| {
-                        let Some(body) = body.map(|body| &bodies[body]) else {
-                            return (Vec3::ZERO, Vec3::ZERO);
-                        };
+                    let answer = |body: &Answers, r: Vec3, sign: f32| {
                         let axis = row.axis * sign;
                         if row.turning {
-                            return (Vec3::ZERO, body.angular_response(axis, body.inverse_mass));
+                            return (Vec3::ZERO, body.turning * axis);
                         }
-                        (
-                            axis * body.inverse_mass * body.linear_mask(),
-                            body.angular_response(r.cross(axis), body.inverse_mass),
-                        )
+                        (axis * body.weight, body.turning * r.cross(axis))
                     };
                     [
-                        answer(Some(link.a), link.ra, -1.0),
-                        answer(link.b, link.rb, 1.0),
+                        answer(&link.answers[0], link.ra, -1.0),
+                        answer(&link.answers[1], link.rb, 1.0),
                     ]
                 })
             })
@@ -546,6 +584,57 @@ impl System {
         }
     }
 
+    fn pass_speeds(&mut self, bodies: &mut impl Speeds) -> f32 {
+        let mut changed = 0.0f32;
+        for link in &self.links {
+            let (a, b) = (bodies.get(link.slots.0), bodies.get(link.slots.1));
+            let moving = b.at(link.rb) - a.at(link.ra);
+            let turning = b.turning - a.turning;
+            for at in link.from..link.from + link.count {
+                let row = &self.rows[at];
+                let speed = match row.turning {
+                    true => turning.dot(row.axis),
+                    false => moving.dot(row.axis),
+                };
+                self.wanted[at] = -f64::from(speed);
+                if self.pivots[at] > 0.0 {
+                    changed = changed.max(speed.abs());
+                }
+            }
+        }
+        if changed == 0.0 {
+            return 0.0;
+        }
+        self.pushes();
+        for link in &mut self.links {
+            let (mut push, mut twist) = (Vec3::ZERO, Vec3::ZERO);
+            for at in link.from..link.from + link.count {
+                let row = &self.rows[at];
+                let sum = if row.turning { &mut twist } else { &mut push };
+                *sum += row.axis * self.wanted[at] as f32;
+            }
+            let ends = [(link.slots.0, link.ra, -1.0), (link.slots.1, link.rb, 1.0)];
+            for ((slot, r, sign), answers) in ends.into_iter().zip(&link.answers) {
+                let mut motion = bodies.get(slot);
+                motion.velocity += push * sign * answers.weight;
+                motion.turning += answers.turning * ((r.cross(push) + twist) * sign);
+                bodies.put(slot, motion);
+            }
+            link.pull.0 += push;
+            link.pull.1 += twist;
+        }
+        // Only when all have theirs: what one has too much is taken from
+        // both, and none of them is stopped in the air.
+        for link in &self.links {
+            let (a, b) = link.slots;
+            let [own, its] = &link.answers;
+            let (one, other) = joint3d::limit_motions((bodies.get(a), own), (bodies.get(b), its));
+            bodies.put(a, one);
+            bodies.put(b, other);
+        }
+        changed
+    }
+
     fn pass(&mut self, bodies: &mut [Body3d], ahead: f32) -> f32 {
         let speeds = |body: Option<&Body3d>| {
             body.map_or((Vec3::ZERO, Vec3::ZERO), |body| {
@@ -604,18 +693,18 @@ impl System {
                 let sum = if row.turning { &mut twist } else { &mut push };
                 *sum += row.axis * self.wanted[at] as f32;
             }
-            let give = |body: &mut Body3d, r: Vec3, push: Vec3, twist: Vec3| {
-                let moved = push * body.inverse_mass * body.linear_mask();
+            let give = |body: &mut Body3d, own: &Answers, r: Vec3, push: Vec3, twist: Vec3| {
+                let moved = push * own.weight;
                 body.velocity = (Vec3::from_array(body.velocity) + moved).to_array();
-                let turned = body.angular_response(r.cross(push) + twist, body.inverse_mass);
+                let turned = own.turning * (r.cross(push) + twist);
                 if let Some(angular) = &mut body.angular {
                     angular.velocity = (Vec3::from_array(angular.velocity) + turned).to_array();
                 }
             };
             let (a, b) = pair(bodies, link.a, link.b);
-            give(a, link.ra, -push, -twist);
+            give(a, &link.answers[0], link.ra, -push, -twist);
             if let Some(b) = b {
-                give(b, link.rb, push, twist);
+                give(b, &link.answers[1], link.rb, push, twist);
             }
             link.pull.0 += push;
             link.pull.1 += twist;

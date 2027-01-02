@@ -279,6 +279,15 @@ impl ContactTracker {
                     continue;
                 }
                 let (b, right) = (ids[other], &values[other]);
+                // The box it has in the index is larger.
+                let away = Vec3::from_array(left.position) - Vec3::from_array(right.position);
+                if away
+                    .abs()
+                    .cmpgt(half + index.extents[other] + Vec3::splat(1e-3))
+                    .any()
+                {
+                    continue;
+                }
                 if right.collision.layers & self.config.layers == 0 {
                     continue;
                 }
