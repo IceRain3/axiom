@@ -18,21 +18,20 @@ mod screen;
 mod shadow;
 mod skin;
 mod timing;
-mod view_depth;
 
 use self::environment::EnvironmentMaps;
-use self::history::{History, Source, Taker};
+use self::history::{Eye, History, Source, Taker};
 pub use self::mips::TEXTURE_QUALITY;
 use self::post::{PostProcess, HDR_FORMAT};
 pub use self::samples::SAMPLES;
-use self::samples::{Samples, Targets};
+use self::samples::{Samples, Targets, SURFACE_FORMAT};
 use self::shadow::{LampShadows, ShadowMap};
 pub use self::skin::{HeldSkin, SharedBones, SkinBinding};
 use self::timing::GpuTimer;
-use self::view_depth::ViewDepth;
 use crate::effects::{EffectFrame, VisualEffectDraw};
 use crate::environment::{
-    EnvironmentSettings, EnvironmentSource, Surroundings, RADIANCE_SCALE, SPECULAR_LEVELS,
+    EnvironmentSettings, EnvironmentSource, Reflections, Surroundings, RADIANCE_SCALE,
+    SPECULAR_LEVELS,
 };
 use crate::graph::{ExtensionSpec, ExtensionStage, FrameConfig, FramePass, FramePlan};
 use crate::lamp_shadows::LampMaps;
@@ -115,8 +114,8 @@ struct CameraUniform {
     ahead: [f32; 4],
     /// Where the camera was in the last picture.
     former: [[f32; 4]; 4],
-    /// 1 when there is a last picture, how many of its pixels something a
-    /// metre large is a metre away, how many smaller ones there are of it.
+    /// 1 when there is a last picture, 1 when the camera is orthographic, and
+    /// where the view begins.
     former_shape: [f32; 4],
 }
 
@@ -979,7 +978,8 @@ impl Kind {
 /// The mesh pipelines of one shader, each kind for direct and for HDR
 /// output, for each number of samples. Built when somebody wants them.
 struct MeshPipelines {
-    all: [[[Building; 4]; 2]; 5],
+    /// The last: with the surface beside the colour ([`SURFACE_FORMAT`]).
+    all: [[[[Building; 4]; 2]; 2]; 5],
     samples: Samples,
 }
 
@@ -988,14 +988,15 @@ impl MeshPipelines {
         module: Module,
         layout: &wgpu::PipelineLayout,
         format: wgpu::TextureFormat,
-        entries: [&'static str; 2],
+        entries: [[&'static str; 2]; 2],
         samples: &Samples,
     ) -> Self {
         let all = Kind::ALL.map(|kind| {
-            [(format, entries[0]), (HDR_FORMAT, entries[1])].map(|(format, entry)| {
+            [(format, entries[0]), (HDR_FORMAT, entries[1])].map(|(format, [alone, beside])| {
                 let through = matches!(kind, Kind::ThroughFront | Kind::ThroughBack);
                 let recipe = Recipe {
                     targets: 1,
+                    beside: None,
                     label: "Axiom 3D pipeline",
                     module: module.clone(),
                     layout: layout.clone(),
@@ -1012,7 +1013,7 @@ impl MeshPipelines {
                         bias: Default::default(),
                     }),
                     fragment: Some((
-                        entry,
+                        alone,
                         Some(wgpu::ColorTargetState {
                             format,
                             blend: through.then_some(wgpu::BlendState::ALPHA_BLENDING),
@@ -1021,10 +1022,17 @@ impl MeshPipelines {
                     )),
                     samples: 1,
                 };
-                SAMPLES.map(|samples| {
-                    Building::new(Recipe {
-                        samples,
-                        ..recipe.clone()
+                [(alone, None), (beside, Some(SURFACE_FORMAT))].map(|(entry, surface)| {
+                    SAMPLES.map(|samples| {
+                        let mut recipe = Recipe {
+                            samples,
+                            beside: surface,
+                            ..recipe.clone()
+                        };
+                        if let Some(fragment) = &mut recipe.fragment {
+                            fragment.0 = entry;
+                        }
+                        Building::new(recipe)
                     })
                 })
             })
@@ -1036,17 +1044,20 @@ impl MeshPipelines {
     }
 
     fn of(&self, kind: Kind, hdr: bool) -> &Building {
-        &self.all[kind as usize][usize::from(hdr)][self.samples.index()]
+        let through = matches!(kind, Kind::ThroughFront | Kind::ThroughBack);
+        let surface = self.samples.surface() && !through;
+        &self.all[kind as usize][usize::from(hdr)][usize::from(surface)][self.samples.index()]
     }
 
     /// Those for the number of samples there is now.
     fn now(&self) -> impl Iterator<Item = &Building> {
-        let at = self.samples.index();
-        self.all.iter().flatten().map(move |samples| &samples[at])
+        Kind::ALL
+            .into_iter()
+            .flat_map(|kind| [false, true].map(|hdr| self.of(kind, hdr)))
     }
 
     fn all(&self) -> impl Iterator<Item = &Building> {
-        self.all.iter().flatten().flatten()
+        self.all.iter().flatten().flatten().flatten()
     }
 
     /// The first error of a pipeline that has been built.
@@ -1331,6 +1342,8 @@ pub struct Renderer3d {
     culling: bool,
     lighting: Lighting,
     environment: EnvironmentSettings,
+    /// What the player chose instead of the scene's.
+    reflections: Option<Reflections>,
     /// What the camera shows behind the scene, for reflections.
     around: Surroundings,
     fog: Fog,
@@ -1342,7 +1355,6 @@ pub struct Renderer3d {
     skinner: skin::Skinner,
     shadows: ShadowSettings,
     shadow_map: ShadowMap,
-    view_depth: ViewDepth,
     taker: Taker,
     /// Of the window.
     history: Option<History>,
@@ -1410,7 +1422,7 @@ fn camera_group(
     shadow_map: &ShadowMap,
     environment_maps: &EnvironmentMaps,
     (lamps, lamp_shadows): (&lamps::LampBuffers, &LampShadows),
-    (view_depth, [last_light, last_glare]): (&ViewDepth, &[wgpu::TextureView; 2]),
+    [near_light, near_place]: &[wgpu::TextureView; 2],
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("Axiom camera bind group"),
@@ -1462,15 +1474,11 @@ fn camera_group(
             },
             wgpu::BindGroupEntry {
                 binding: 11,
-                resource: wgpu::BindingResource::TextureView(view_depth.view()),
+                resource: wgpu::BindingResource::TextureView(near_light),
             },
             wgpu::BindGroupEntry {
                 binding: 12,
-                resource: wgpu::BindingResource::TextureView(last_light),
-            },
-            wgpu::BindGroupEntry {
-                binding: 13,
-                resource: wgpu::BindingResource::TextureView(last_glare),
+                resource: wgpu::BindingResource::TextureView(near_place),
             },
         ],
     })
@@ -1632,9 +1640,8 @@ impl Renderer3d {
                 depths(8),
                 lamps(9),
                 texture(10, wgpu::TextureSampleType::Float { filterable: true }),
-                depths(11),
+                texture(11, wgpu::TextureSampleType::Float { filterable: true }),
                 texture(12, wgpu::TextureSampleType::Float { filterable: true }),
-                texture(13, wgpu::TextureSampleType::Float { filterable: true }),
             ],
         });
         let material_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -1660,7 +1667,7 @@ impl Renderer3d {
             Module::new(device, "Axiom 3D shader", BUILTIN),
             &pipeline_layout,
             gpu.config.format,
-            ["fs_main", "fs_hdr"],
+            [["fs_main", "fs_main_surface"], ["fs_hdr", "fs_hdr_surface"]],
             &samples,
         );
         let formats = [gpu.config.format, HDR_FORMAT];
@@ -1676,7 +1683,6 @@ impl Renderer3d {
         });
         let shadow_map = ShadowMap::new(device, mesh_buffers(), &material_layout);
         let taker = Taker::new(device);
-        let view_depth = ViewDepth::new(device, mesh_buffers(), &material_layout);
         let lamp_shadows = LampShadows::new(device);
         let environment_maps = EnvironmentMaps::new(device, &gpu.queue);
         let lamps = lamps::LampBuffers::new(device);
@@ -1687,7 +1693,7 @@ impl Renderer3d {
             &shadow_map,
             &environment_maps,
             (&lamps, &lamp_shadows),
-            (&view_depth, &taker.empty),
+            &taker.empty,
         );
         let mut pictures = GpuPictures {
             quality: TEXTURE_QUALITY,
@@ -1737,6 +1743,7 @@ impl Renderer3d {
             culling: true,
             lighting: Lighting::default(),
             environment: EnvironmentSettings::default(),
+            reflections: None,
             around: Surroundings::Color(DEFAULT_BACKGROUND),
             fog: Fog::default(),
             normal_mapping: true,
@@ -1747,7 +1754,6 @@ impl Renderer3d {
             skinner: Default::default(),
             shadows: ShadowSettings::default(),
             shadow_map,
-            view_depth,
             taker,
             history: None,
             seen_history: 0,
@@ -1840,7 +1846,10 @@ impl Renderer3d {
             module,
             &self.pipeline_layout,
             self.gpu.config.format,
-            ["fs_custom_main", "fs_custom_hdr"],
+            [
+                ["fs_custom_main", "fs_custom_main_surface"],
+                ["fs_custom_hdr", "fs_custom_hdr_surface"],
+            ],
             &self.samples,
         ));
         let worn = Worn {
@@ -2015,7 +2024,7 @@ impl Renderer3d {
                 &self.shadow_map,
                 &self.environment_maps,
                 (&self.lamps, &self.lamp_shadows),
-                (&self.view_depth, &self.taker.empty),
+                &self.taker.empty,
             );
             self.seen_history = 0;
         }
@@ -2028,7 +2037,9 @@ impl Renderer3d {
 
     /// Whether reflections look for what stands in their way.
     fn looks_around(&self) -> bool {
-        self.environment.enabled && self.environment.occlusion > 0.0
+        self.environment.enabled
+            && self.environment.occlusion > 0.0
+            && self.reflections() != Reflections::Off
     }
 
     /// The scene is there: compile first what its first picture needs.
@@ -2037,9 +2048,9 @@ impl Renderer3d {
         self.pipelines.of(Kind::Plain, hdr).hurry();
         self.shadow_map.pipeline.hurry();
         if self.looks_around() {
-            self.view_depth.pipeline.hurry();
             self.taker.take.hurry();
             self.taker.shrink.hurry();
+            self.taker.reflect.hurry();
         }
         let cutout = |mesh: &GpuMesh| mesh.settings.blend == Blend::Cutout;
         if self.meshes.entries.values().any(cutout) {
@@ -2066,10 +2077,9 @@ impl Renderer3d {
     pub fn compile_rest(&mut self) {
         self.pipelines.now().for_each(Building::begin);
         self.shadow_map.cutout.begin();
-        self.view_depth.pipeline.begin();
-        self.view_depth.cutout.begin();
         self.taker.take.begin();
         self.taker.shrink.begin();
+        self.taker.reflect.begin();
         self.effect_gpu.begin_rest();
         if self.can_skin() {
             self.skinner.pipeline().begin(&self.gpu.device);
@@ -2084,9 +2094,9 @@ impl Renderer3d {
         let hdr = self.post_settings.enabled;
         self.pipelines.of(Kind::Plain, hdr).pending()
             || self.shadow_map.pipeline.pending()
-            || self.view_depth.pipeline.pending()
             || self.taker.take.pending()
             || self.taker.shrink.pending()
+            || self.taker.reflect.pending()
             || self.effect_gpu.compiling_sky()
             || self.post.as_ref().is_some_and(PostProcess::pending)
             || self
@@ -2165,7 +2175,19 @@ impl Renderer3d {
     pub fn set_environment(&mut self, settings: EnvironmentSettings) -> Result<()> {
         settings.validate()?;
         self.environment = settings;
+        self.samples.set_surface(self.looks_around());
         Ok(())
+    }
+
+    /// How finely reflections are looked for now.
+    pub fn reflections(&self) -> Reflections {
+        self.reflections.unwrap_or(self.environment.reflections)
+    }
+
+    /// What the player chose; None: as the scene has it.
+    pub fn set_reflections(&mut self, chosen: Option<Reflections>) {
+        self.reflections = chosen;
+        self.samples.set_surface(self.looks_around());
     }
 
     pub fn fog(&self) -> Fog {
@@ -2852,23 +2874,17 @@ impl Renderer3d {
         let relit = self
             .environment_maps
             .follow(device, queue, self.environment, &self.around);
-        let looks = self.looks_around()
-            && (self.draws.iter().map(|draw| draw.0))
-                .chain(self.see_through.iter().map(|own| own.1))
-                .any(|id| {
-                    self.meshes
-                        .get(id)
-                        .is_some_and(|m| m.settings.pbr.is_some())
-                });
-        let mut moved = looks && self.view_depth.fit(device, [width, height]);
+        let looks = self.looks_around();
         if !looks {
             *history = None;
         }
-        let last = looks.then(|| History::of(history, device, [width, height]));
+        let last = looks.then(|| {
+            let sizes = [[width, height], size];
+            History::of(history, device, sizes, self.reflections())
+        });
         let last = last.as_deref();
-        let seen = last.map_or(0, |last| last.id);
-        moved |= std::mem::replace(&mut self.seen_history, seen) != seen;
-        let last_picture = last.map_or(&self.taker.empty, |last| &last.views);
+        let (found, seen) = last.map_or((&self.taker.empty, 0), History::found);
+        let moved = std::mem::replace(&mut self.seen_history, seen) != seen;
         let first = &maps.first;
         if self
             .lamps
@@ -2884,7 +2900,7 @@ impl Renderer3d {
                 &self.shadow_map,
                 &self.environment_maps,
                 (&self.lamps, &self.lamp_shadows),
-                (&self.view_depth, last_picture),
+                found,
             );
         }
         let turn = match self.environment.source {
@@ -2892,19 +2908,6 @@ impl Renderer3d {
             EnvironmentSource::Studio => self.environment.rotation_degrees,
         };
         let (sin, cos) = turn.to_radians().sin_cos();
-        // How the depth in `view_depth` goes with the way ahead: a + b / way,
-        // of an orthographic camera a + b * way.
-        let depth_shape = {
-            let at = |way: f32| {
-                let place = Vec3::from(camera.eye) + ahead * way;
-                view_projection.project_point3(place).z
-            };
-            let (one, two) = (at(1.0), at(2.0));
-            match camera.orthographic {
-                Some(_) => [2.0 * one - two, two - one],
-                None => [2.0 * two - one, 2.0 * (one - two)],
-            }
-        };
         let uniform = CameraUniform {
             view_projection: deep.to_cols_array_2d(),
             eye: [eye_x, eye_y, eye_z, 1.0],
@@ -2930,8 +2933,8 @@ impl Renderer3d {
             shadow_params: [
                 if self.shadows.enabled { 1.0 } else { 0.0 },
                 self.shadows.distance,
-                depth_shape[0],
-                depth_shape[1],
+                1.0 / width as f32,
+                1.0 / height as f32,
             ],
             local_count: [
                 self.local_lights.len().min(UNIFORM_LIGHTS) as u32,
@@ -2966,11 +2969,10 @@ impl Renderer3d {
                 .unwrap_or(Mat4::IDENTITY)
                 .to_cols_array_2d(),
             former_shape: {
+                let flag = |own: bool| f32::from(u8::from(own));
                 let there = last.is_some_and(|last| last.camera.is_some());
-                // How large a metre is, up and down the picture.
-                let up = view_projection.row(1).truncate().length() * height as f32 / 4.0;
-                let levels = last.map_or(0, History::count) as f32 - 1.0;
-                [f32::from(u8::from(there)), up, levels.max(0.0), 0.0]
+                let flat = camera.orthographic.is_some();
+                [flag(there), flag(flat), x as f32, y as f32]
             },
         };
         self.gpu
@@ -3011,12 +3013,13 @@ impl Renderer3d {
         // The scene is drawn there, and is then one colour for each pixel.
         let samples = self.samples.get();
         let mut targets = std::mem::take(&mut self.targets);
-        let (drawn, tested) = match samples > 1 {
+        let (drawn, tested, surfaces) = match samples > 1 {
             true => {
-                let target = targets.of(&self.gpu.device, samples, size, scene_format);
-                (target.color.clone(), target.depth.clone())
+                let target = targets.of(&self.gpu.device, samples, size, scene_format, looks);
+                let own = (target.color.clone(), target.depth.clone());
+                (own.0, own.1, target.surface.clone())
             }
-            false => (color_view.clone(), depth.clone()),
+            false => (color_view.clone(), depth.clone(), None),
         };
         let mut encoder = self
             .gpu
@@ -3030,18 +3033,8 @@ impl Renderer3d {
         let mut extension_passes = 0;
         let mut screen_uploaded_bytes = 0;
         let mut effect_draw_calls = 0;
-        let keep_depth = self.effect_gpu.active(&self.effect_frame) || !glass.is_empty();
+        let keep_depth = self.effect_gpu.active(&self.effect_frame) || !glass.is_empty() || looks;
         let mut overlay = overlay;
-        if looks {
-            self.view_depth.encode(
-                &self.gpu.queue,
-                &mut encoder,
-                &self.meshes,
-                &self.instances,
-                &self.draws,
-                (view_projection, self.front_view.map(|_| front_projection)),
-            );
-        }
         if !self.lamp_maps.views.is_empty() {
             let maps = &self.lamp_maps;
             let (device, queue) = (&self.gpu.device, &self.gpu.queue);
@@ -3064,21 +3057,44 @@ impl Renderer3d {
                 }
                 FramePass::Opaque => {
                     {
-                        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                            label: Some("Axiom opaque pass"),
-                            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                                view: &drawn,
-                                resolve_target: None,
+                        // What the surfaces are like, for reflections.
+                        let surface = history.as_ref().filter(|_| looks).map(|history| {
+                            let many = surfaces.as_ref();
+                            wgpu::RenderPassColorAttachment {
+                                view: many.unwrap_or(&history.surface),
+                                resolve_target: many.map(|_| &history.surface),
                                 ops: wgpu::Operations {
                                     load: wgpu::LoadOp::Clear(wgpu::Color {
-                                        r: f64::from(self.background[0]),
-                                        g: f64::from(self.background[1]),
-                                        b: f64::from(self.background[2]),
-                                        a: 1.0,
+                                        r: 0.5,
+                                        g: 0.5,
+                                        b: 1.0,
+                                        a: 0.0,
                                     }),
-                                    store: wgpu::StoreOp::Store,
+                                    store: match many {
+                                        Some(_) => wgpu::StoreOp::Discard,
+                                        None => wgpu::StoreOp::Store,
+                                    },
                                 },
-                            })],
+                            }
+                        });
+                        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: Some("Axiom opaque pass"),
+                            color_attachments: &[
+                                Some(wgpu::RenderPassColorAttachment {
+                                    view: &drawn,
+                                    resolve_target: None,
+                                    ops: wgpu::Operations {
+                                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                                            r: f64::from(self.background[0]),
+                                            g: f64::from(self.background[1]),
+                                            b: f64::from(self.background[2]),
+                                            a: 1.0,
+                                        }),
+                                        store: wgpu::StoreOp::Store,
+                                    },
+                                }),
+                                surface,
+                            ][..1 + usize::from(looks)],
                             depth_stencil_attachment: Some(
                                 wgpu::RenderPassDepthStencilAttachment {
                                     view: &tested,
@@ -3122,7 +3138,7 @@ impl Renderer3d {
                     if let Some(timer) = self.timer.as_ref().filter(|_| measure) {
                         timer.resolve(&mut encoder);
                     }
-                    if samples > 1 && self.effect_gpu.reads_depth(&self.effect_frame) {
+                    if samples > 1 && (looks || self.effect_gpu.reads_depth(&self.effect_frame)) {
                         targets.take_depth(&self.gpu.device, &mut encoder, depth);
                     }
                     effect_draw_calls = self.effect_gpu.encode(
@@ -3184,10 +3200,13 @@ impl Renderer3d {
                             view: color_view,
                             shown: post.is_none().then_some(texture),
                             from: [x, y],
-                            depth: self.view_depth.view(),
-                            depth_shape: {
-                                let flat = u8::from(camera.orthographic.is_some());
-                                [depth_shape[0], depth_shape[1], f32::from(flat)]
+                            depth,
+                            eye: Eye {
+                                world: deep,
+                                front: front_drawn,
+                                place: camera.eye.into(),
+                                ahead,
+                                orthographic: camera.orthographic.is_some(),
                             },
                         };
                         let (device, queue) = (&self.gpu.device, &self.gpu.queue);
@@ -3969,7 +3988,7 @@ mod tests {
         );
         let broken = broken.unwrap().named("Shaders/Broken.wgsl");
         let module = Module::new(&renderer.gpu.device, "broken", BUILTIN);
-        let entries = ["fs_nobody", "fs_nobody"];
+        let entries = [["fs_nobody"; 2]; 2];
         let pipelines = MeshPipelines::new(
             module,
             &renderer.pipeline_layout,
@@ -5427,9 +5446,12 @@ mod tests {
                     })
                     .unwrap();
                 let batches: [(u32, &[Instance3d]); 2] = [(black, &shape), (floor, &[ground])];
-                renderer
-                    .render_to(&mut target, [320, 240], &batches, &camera)
-                    .unwrap();
+                // What is found in one picture is seen in the next.
+                for _ in 0..12 {
+                    renderer
+                        .render_to(&mut target, [320, 240], &batches, &camera)
+                        .unwrap();
+                }
                 let pixels = read_pixels(&context, target.as_ref().unwrap());
                 if let Ok(folder) = std::env::var("AXIOM_PICTURES") {
                     let bytes: Vec<u8> = pixels.iter().flatten().copied().collect();
@@ -5639,9 +5661,9 @@ mod tests {
         let light = thing([0.0, 1.3, -1.0], Vec3::new(0.5, 0.5, 0.1));
         let batches: [(u32, &[Instance3d]); 2] = [(floor, &ground), (lamp, &light)];
         let mut target = None;
-        for step in 0..5 {
+        for step in 0..20 {
             let camera = Camera3d {
-                eye: [step as f32 * 0.01, 1.4, 5.0],
+                eye: [step.min(5) as f32 * 0.01, 1.4, 5.0],
                 target: [0.0, 0.7, 0.0],
                 ..Default::default()
             };
@@ -5674,6 +5696,90 @@ mod tests {
         assert!(turns <= 1, "{turns} {row:?}");
         let edge = row.windows(3).map(|own| (own[2] - own[0]).abs()).max();
         assert!(edge < Some(9), "{edge:?} {row:?}");
+    }
+
+    /// The player's choice goes before the scene's; without reflections only
+    /// the sky is in the floor, and nothing is kept for them.
+    #[test]
+    fn reflections_are_switched_off_and_on() {
+        let Ok(context) = pollster::block_on(GpuContext::headless()) else {
+            eprintln!("no GPU adapter; skipped");
+            return;
+        };
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let mut renderer = pollster::block_on(Renderer3d::offscreen(&context, format)).unwrap();
+        renderer.set_background([0.6, 0.7, 0.9]).unwrap();
+        renderer.set_surroundings(Surroundings::Color([0.6, 0.7, 0.9]));
+        let cube = axiom_assets::builtin::Primitive::Cube.asset().unwrap();
+        let mut material = |metallic: f32, roughness: f32| {
+            let mesh = renderer.upload_asset(&cube).unwrap();
+            let settings = MaterialSettings {
+                pbr: Some(axiom_assets::PbrMaterial {
+                    metallic,
+                    roughness,
+                    emissive: [0.0; 3],
+                }),
+                ..Default::default()
+            };
+            renderer.set_material(mesh, settings).unwrap();
+            mesh
+        };
+        let (floor, red) = (material(1.0, 0.1), material(0.0, 0.9));
+        let thing = |[x, y, z]: [f32; 3], size: Vec3, [r, g, b]: [f32; 3]| {
+            let place = Mat4::from_translation(Vec3::new(x, y, z)) * Mat4::from_scale(size);
+            [Instance3d {
+                model: place.to_cols_array_2d(),
+                color: [r, g, b, 1.0],
+                values: [0.0; 4],
+                glow: [0.0; 4],
+            }]
+        };
+        let ground = thing([0.0, -0.5, 0.0], Vec3::new(40.0, 1.0, 40.0), [0.9; 3]);
+        let block = thing([0.0, 0.6, 0.0], Vec3::splat(1.2), [0.9, 0.0, 0.0]);
+        let batches: [(u32, &[Instance3d]); 2] = [(floor, &ground), (red, &block)];
+        let camera = Camera3d {
+            eye: [0.0, 1.5, 5.0],
+            target: [0.0, 0.3, 0.0],
+            ..Default::default()
+        };
+        let mut target = None;
+        // How much more red than blue the floor before the block is.
+        let mut look = |renderer: &mut Renderer3d| {
+            for _ in 0..4 {
+                renderer
+                    .render_to(&mut target, [160, 120], &batches, &camera)
+                    .unwrap();
+            }
+            let kept = target.as_ref().unwrap().history.is_some();
+            let pixel = read_pixel(&context, target.as_ref().unwrap(), [80, 84]);
+            (i32::from(pixel[0]) - i32::from(pixel[2]), kept)
+        };
+        let scene = |renderer: &mut Renderer3d, reflections| {
+            let settings = EnvironmentSettings {
+                enabled: true,
+                reflections,
+                ..Default::default()
+            };
+            renderer.set_environment(settings).unwrap();
+        };
+        for samples in [1, 4] {
+            renderer.set_samples(samples);
+            for level in [Reflections::Low, Reflections::Medium, Reflections::High] {
+                scene(&mut renderer, level);
+                let (red, kept) = look(&mut renderer);
+                assert!(red > 60 && kept, "{samples} {level:?}: {red}");
+            }
+            renderer.set_reflections(Some(Reflections::Off));
+            let (red, kept) = look(&mut renderer);
+            assert!(red < 0 && !kept, "{red}");
+            renderer.set_reflections(None);
+            assert!(look(&mut renderer).0 > 60);
+            scene(&mut renderer, Reflections::Off);
+            assert!(look(&mut renderer).0 < 0);
+            renderer.set_reflections(Some(Reflections::High));
+            assert!(look(&mut renderer).0 > 60);
+            renderer.set_reflections(None);
+        }
     }
 
     /// A bevel narrower than a pixel has no row of bright dots on it.
@@ -5795,7 +5901,7 @@ mod tests {
         let start = std::time::Instant::now();
         let green = loop {
             let seen = draw(&mut renderer);
-            if seen[1] > seen[0] || start.elapsed().as_secs() > 20 {
+            if seen[1] > seen[0].saturating_add(60) || start.elapsed().as_secs() > 20 {
                 break seen;
             }
         };
@@ -6488,6 +6594,7 @@ mod tests {
         });
         let recipe = |source: &'static str| Recipe {
             targets: 1,
+            beside: None,
             label: "test",
             module: Module::new(device, "test", source),
             layout: layout.clone(),

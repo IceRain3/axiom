@@ -142,6 +142,7 @@ The Lighting window, **Sky and reflections**: the light from all around, and wha
 
 - **The scene's sky**: the sky of the main camera (the Skybox component, a gradient or a panorama) or its background colour. When a script changes `ctx.background` the reflections follow within a few frames.
 - **Studio**: a room with three lamps, for showing things.
+- **Reflections**: objects, the floor and lamps in shiny surfaces: sky only, low, usual, high. They are looked for once for each place that is seen and appear with the next picture; transparent surfaces reflect only the sky. `ctx.reflections` lets the player choose.
 - **Reflection occlusion**: the reflection of the sky is weaker where the floor, a wall, another thing or the thing itself stands in its way, so that black gloss has no bright lines below and in its gaps. Instead of the sky the real colour of the thing is seen there, from the last picture, the more blurred the rougher the surface and the farther the thing. The engine knows only what was on the screen; past its edge it takes the floor and the walls to go on. 0 turns it off, which is a little faster.
 
 It is on in new scenes, with the scene's sky. Scenes saved before stay as they were: off, or the studio. The objects of the scene are seen in reflections as long as they are on the screen themselves. The sun and the lamps make highlights but are not drawn in reflections.

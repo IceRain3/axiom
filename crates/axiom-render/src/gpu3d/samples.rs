@@ -2,30 +2,41 @@
 //! samples for each pixel, which becomes the usual one when it is done.
 use super::building::{Building, Module, Recipe};
 use super::DEPTH_FORMAT;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 
 /// Samples of a pixel there may be.
 pub const SAMPLES: [u32; 4] = [1, 2, 4, 8];
 
-/// How many samples the pipelines are made for now; all of a renderer look
-/// at one number.
+/// Which way a surface looks and how rough it is, beside its colour.
+pub(super) const SURFACE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgb10a2Unorm;
+
+/// What the pipelines are made for now, how many samples and whether they
+/// write the surface for reflections; all of a renderer look at one.
 #[derive(Clone)]
-pub(super) struct Samples(Arc<AtomicU32>);
+pub(super) struct Samples(Arc<(AtomicU32, AtomicBool)>);
 
 impl Default for Samples {
     fn default() -> Self {
-        Self(Arc::new(AtomicU32::new(1)))
+        Self(Arc::new((AtomicU32::new(1), AtomicBool::new(false))))
     }
 }
 
 impl Samples {
     pub fn get(&self) -> u32 {
-        self.0.load(Ordering::Relaxed)
+        self.0 .0.load(Ordering::Relaxed)
     }
 
     pub fn set(&self, count: u32) {
-        self.0.store(count, Ordering::Relaxed);
+        self.0 .0.store(count, Ordering::Relaxed);
+    }
+
+    pub fn surface(&self) -> bool {
+        self.0 .1.load(Ordering::Relaxed)
+    }
+
+    pub fn set_surface(&self, wanted: bool) {
+        self.0 .1.store(wanted, Ordering::Relaxed);
     }
 
     /// Where the pipelines for it are among others.
@@ -39,6 +50,8 @@ pub(super) struct Target {
     key: (u32, [u32; 2], wgpu::TextureFormat),
     pub color: wgpu::TextureView,
     pub depth: wgpu::TextureView,
+    /// See [`SURFACE_FORMAT`]; when it is wanted.
+    pub surface: Option<wgpu::TextureView>,
     /// What the shader that takes its depth over reads.
     group: Option<wgpu::BindGroup>,
 }
@@ -80,10 +93,14 @@ impl Targets {
         samples: u32,
         size: [u32; 2],
         format: wgpu::TextureFormat,
+        surface: bool,
     ) -> &Target {
         const MOST: usize = 3;
         let key = (samples, size, format);
-        let known = self.known.iter().position(|own| own.key == key);
+        let known = self
+            .known
+            .iter()
+            .position(|own| own.key == key && own.surface.is_some() == surface);
         let target = match known {
             Some(at) => self.known.remove(at),
             None => {
@@ -112,6 +129,10 @@ impl Targets {
                         DEPTH_FORMAT,
                         wgpu::TextureUsages::TEXTURE_BINDING,
                     ),
+                    surface: surface.then(|| {
+                        let none = wgpu::TextureUsages::empty();
+                        picture("Axiom surfaces of samples", SURFACE_FORMAT, none)
+                    }),
                     group: None,
                 }
             }
@@ -144,6 +165,7 @@ impl Targets {
             });
             let pipeline = Building::new(Recipe {
                 targets: 1,
+                beside: None,
                 label: "Axiom depth of samples",
                 module: Module::new(device, "Axiom depth of samples", DEPTH),
                 layout: device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {

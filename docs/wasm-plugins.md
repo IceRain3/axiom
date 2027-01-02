@@ -391,7 +391,7 @@ The editor calls `ui_panel` with `{"panel": ..., "context": <context command res
 | `copy_objects` | read | clip of objects (default: the selection) with children and components |
 | `paste_objects` | write | `{clip, parent?}`: omitted pastes next to the originals, `null` at the scene root and an id under that object (world positions kept); returns `{ids}`, which become the selection |
 | `duplicate` | write | `{ids?}` (default: the selection) next to the originals; returns `{ids}` |
-| `lighting` / `set_lighting` | read / write | sun `directional {direction, color, intensity}`, `environment {enabled, intensity, rotation_degrees, occlusion, source: sky/studio}`, `post {enabled, bloom, exposure_ev, threshold, strength}`, `shadows`, `local_lights`, `normal_mapping`; validated and undoable |
+| `lighting` / `set_lighting` | read / write | sun `directional {direction, color, intensity}`, `environment {enabled, intensity, rotation_degrees, occlusion, reflections: off/low/medium/high, source: sky/studio}`, `post {enabled, bloom, exposure_ev, threshold, strength}`, `shadows`, `local_lights`, `normal_mapping`; validated and undoable |
 | `select_file` | write | `{"path"}` of a file or folder relative to the asset root |
 | `rename` | write | `{"id", "name"}` |
 | `set_transform` | write | `{"id", "transform": {translation, rotation (radians), scale: [x, y, z] (or one number)}}` |

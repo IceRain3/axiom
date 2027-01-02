@@ -24,9 +24,65 @@ pub struct EnvironmentSettings {
     /// it, 0 (nothing does) to 1.
     #[serde(default = "whole", skip_serializing_if = "is_whole")]
     pub occlusion: f32,
+    #[serde(default, skip_serializing_if = "Reflections::is_usual")]
+    pub reflections: Reflections,
     /// Scenes saved before there was a choice reflect the studio.
     #[serde(default = "studio_of_old")]
     pub source: EnvironmentSource,
+}
+
+/// How finely reflections of the picture itself are looked for, in shiny
+/// places: floors, metal, lamps in them.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reflections {
+    /// Only the sky is reflected.
+    Off,
+    /// A quarter of the pixels, few steps.
+    Low,
+    /// A quarter of the pixels.
+    #[default]
+    Medium,
+    /// Each pixel, more steps.
+    High,
+}
+
+impl Reflections {
+    /// From the least to the most.
+    pub const ALL: [Self; 4] = [Self::Off, Self::Low, Self::Medium, Self::High];
+
+    /// The level of a number, 0 to 3.
+    pub fn level(level: u32) -> Self {
+        Self::ALL[(level as usize).min(3)]
+    }
+
+    /// 0 to 3.
+    pub fn number(self) -> u32 {
+        self as u32
+    }
+
+    /// Pixels of the picture, each way, for one that is looked at.
+    #[cfg(feature = "gpu")]
+    pub(crate) fn scale(self) -> u32 {
+        match self {
+            Self::High => 1,
+            _ => 2,
+        }
+    }
+
+    #[cfg(feature = "gpu")]
+    pub(crate) fn steps(self) -> u32 {
+        match self {
+            Self::Off => 0,
+            Self::Low => 8,
+            Self::Medium => 14,
+            Self::High => 24,
+        }
+    }
+
+    fn is_usual(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// What is around a scene.
@@ -239,6 +295,7 @@ impl Default for EnvironmentSettings {
             intensity: 1.0,
             rotation_degrees: 0.0,
             occlusion: whole(),
+            reflections: Reflections::default(),
             source: EnvironmentSource::Sky,
         }
     }

@@ -3,14 +3,15 @@
 struct Taking {
     // Where the view begins on the picture; 1 when it has a tone curve.
     corner: vec4<f32>,
-    // How the depth goes with the way ahead (camera.shadow_params in
-    // mesh.wgsl); 1 when the camera is orthographic.
+    // How large the view is.
+    size: vec4<f32>,
+    // How the depth goes with the way ahead (reflect.wgsl); 1 when the camera is orthographic.
     depth: vec4<f32>,
 }
 @group(0) @binding(0) var source: texture_2d<f32>;
 @group(0) @binding(1) var linear_sampler: sampler;
 @group(0) @binding(2) var<uniform> taking: Taking;
-@group(0) @binding(3) var view_depth: texture_depth_2d_array;
+@group(0) @binding(3) var view_depth: texture_depth_2d;
 
 @vertex
 fn vs_all(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
@@ -46,28 +47,29 @@ fn glare_from() -> f32 {
 // out: it hides there what others reflect.
 @fragment
 fn fs_take(@builtin(position) at: vec4<f32>) -> Taken {
-    let size = vec2<i32>(textureDimensions(view_depth));
+    let size = vec2<i32>(taking.size.xy);
     var sum = vec4<f32>(0.0);
     var glare = vec4<f32>(0.0);
     let usual = glare_from();
     for (var i = 0; i < 4; i += 1) {
         let own = min(vec2<i32>(at.xy) * 2 + vec2<i32>(i % 2, i / 2), size - 1);
-        if textureLoad(view_depth, own, 1, 0) < 1.0 {
+        let place = own + vec2<i32>(taking.corner.xy);
+        let depth = textureLoad(view_depth, place, 0);
+        if depth >= 0.99 {
             continue;
         }
-        var color = textureLoad(source, own + vec2<i32>(taking.corner.xy), 0).rgb;
+        var color = textureLoad(source, place, 0).rgb;
         // Behind everything is the sky, which has no curve.
-        let depth = textureLoad(view_depth, own, 0, 0);
-        if taking.corner.z > 0.5 && depth < 1.0 {
+        if taking.corner.z > 0.5 && depth > 0.0 {
             color = color / max(vec3<f32>(1.0) - color, vec3<f32>(0.06));
         }
         // One very bright point would flicker in all it is mixed into.
         color = clamp(color, vec3<f32>(0.0), vec3<f32>(64.0));
         sum += vec4<f32>(color, 1.0);
         let peak = max(color.r, max(color.g, color.b));
-        if peak > usual && depth < 1.0 && taking.depth.z < 0.5 {
+        if peak > usual && depth > 0.0 && taking.depth.z < 0.5 {
             let more = color * (peak - usual) / peak;
-            let ahead = max(taking.depth.y / min(depth - taking.depth.x, -1e-9), 0.05);
+            let ahead = max(taking.depth.y / max(depth - taking.depth.x, 1e-9), 0.05);
             glare += vec4<f32>(more, dot(more, vec3<f32>(1.0)) / ahead);
         }
     }

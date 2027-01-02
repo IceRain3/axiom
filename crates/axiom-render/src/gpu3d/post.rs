@@ -72,6 +72,7 @@ impl PostProcess {
         let pipeline = |entry, format| {
             Building::begun(Recipe {
                 targets: 1,
+                beside: None,
                 samples: 1,
                 label: "Axiom fullscreen pipeline",
                 module: module.clone(),

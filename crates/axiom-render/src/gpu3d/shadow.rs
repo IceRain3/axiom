@@ -180,6 +180,7 @@ impl ShadowMap {
             let layouts = [&camera_layout, materials];
             Recipe {
                 targets: 1,
+                beside: None,
                 samples: 1,
                 label: "Axiom shadow depth pipeline",
                 module: module.clone(),

@@ -1642,5 +1642,11 @@
   "{}: − объект": "{}: − object",
   "{}: материал": "{}: material",
   "Матовость": "Matte",
-  "Затенение отражений": "Reflection occlusion"
+  "Затенение отражений": "Reflection occlusion",
+  "Только небо": "Sky only",
+  "Низкие": "Low",
+  "Обычные": "Usual",
+  "Высокие": "High",
+  "Отражения": "Reflections",
+  "Предметы, пол и лампы в блестящих поверхностях, пока они на экране. Игрок может выбрать своё: ctx.reflections": "Objects, the floor and lamps in shiny surfaces, as long as they are on the screen. The player can choose something else: ctx.reflections"
 }

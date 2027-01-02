@@ -649,6 +649,7 @@ impl EffectRenderer {
                         depth: Option<wgpu::DepthStencilState>| {
             Building::new(Recipe {
                 targets: 1,
+                beside: None,
                 label,
                 module: module.clone(),
                 layout: layout.clone(),

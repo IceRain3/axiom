@@ -1523,6 +1523,11 @@ impl DesktopGame {
         renderer.set_vsync(self.chosen.vsync.unwrap_or(true));
         renderer.set_texture_quality(self.chosen.textures());
         renderer.set_samples(self.samples());
+        renderer.set_reflections(
+            self.chosen
+                .reflections
+                .map(axiom_render::environment::Reflections::level),
+        );
         renderer.warm();
         self.loading = Some(Instant::now());
         self.guard.restart();
@@ -1794,6 +1799,10 @@ impl DesktopGame {
             renderer.set_texture_quality(new.textures());
             let own = self.settings.antialiasing;
             renderer.set_samples(new.antialiasing.unwrap_or(own));
+            renderer.set_reflections(
+                new.reflections
+                    .map(axiom_render::environment::Reflections::level),
+            );
         }
         if let (Some(renderer), true) = (&mut self.renderer, old.vsync != new.vsync) {
             renderer.set_vsync(new.vsync.unwrap_or(true));

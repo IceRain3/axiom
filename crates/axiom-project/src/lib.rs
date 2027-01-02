@@ -756,6 +756,8 @@ impl Project {
             setup.set_objects(self.inactive.clone(), self.tags.clone())?;
             setup.set_fog(self.visual.fog)?;
             setup.set_antialiasing(self.visual.samples())?;
+            let around = self.visual.environment;
+            setup.set_reflections(around.reflections.number())?;
             let mut looks = self.looks();
             for (node, known) in &shapes {
                 let set = self.meshes.shapes.get(node).cloned();

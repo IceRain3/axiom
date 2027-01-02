@@ -1572,6 +1572,7 @@ impl Viewport {
         self.renderer.set_game_values([0.0; 16]);
         self.renderer
             .set_texture_quality(axiom_render::gpu3d::TEXTURE_QUALITY);
+        self.renderer.set_reflections(None);
         self.particles.set_hidden(Default::default());
         self.effects.set_hidden(Default::default());
         self.batches.clear();
@@ -2031,6 +2032,9 @@ impl Viewport {
         let samples = self.app_choices.antialiasing;
         let own = session.shown_project().visual.samples();
         self.renderer.set_samples(samples.unwrap_or(own));
+        let chosen = self.app_choices.reflections;
+        self.renderer
+            .set_reflections(chosen.map(axiom_render::environment::Reflections::level));
         // Lights shine from where their objects are now.
         let lights = session.shown_project().scene_lights();
         if !lights.is_empty() {

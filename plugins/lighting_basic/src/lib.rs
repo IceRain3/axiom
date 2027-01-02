@@ -8,6 +8,12 @@ use axiom_plugin_sdk::prelude::*;
 const PANEL: &str = "lighting";
 const CONTEXT: &str = "project_session.lighting_overview";
 const AROUND: [(&str, &str); 2] = [("sky", "Небо сцены"), ("studio", "Студия")];
+const REFLECTIONS: [(&str, &str); 4] = [
+    ("off", "Только небо"),
+    ("low", "Низкие"),
+    ("medium", "Обычные"),
+    ("high", "Высокие"),
+];
 const FOGS: [(&str, &str); 3] = [
     ("linear", "Линейный"),
     ("exponential", "Экспоненциальный"),
@@ -204,6 +210,9 @@ fn panel(overview: &Value) -> Ui {
         children.push(default_sun(settings));
     }
     let studio = settings["environment"]["source"] == "studio";
+    let level = settings["environment"]["reflections"].as_str();
+    let level = REFLECTIONS.iter().find(|(key, _)| Some(*key) == level);
+    let level = level.map_or(REFLECTIONS[2].1, |(_, label)| label);
     let mut around = vec![
         toggle(
             "Включены",
@@ -226,6 +235,16 @@ fn panel(overview: &Value) -> Ui {
             0.0,
             4.0,
             "environment_intensity",
+        ),
+        Ui::property(
+            "Отражения",
+            [Ui::select(
+                "",
+                level,
+                REFLECTIONS.map(|(_, label)| label.to_owned()),
+                "environment_reflections",
+            )
+            .with_hint("Предметы, пол и лампы в блестящих поверхностях, пока они на экране. Игрок может выбрать своё: ctx.reflections")],
         ),
         slider(
             "Затенение отражений",
@@ -353,6 +372,11 @@ fn apply(settings: &mut Value, action: &str, value: &Value) -> PluginResult<()> 
         "environment_intensity" => ("/environment/intensity", json!(as_number()?)),
         "environment_occlusion" => ("/environment/occlusion", json!(as_number()?)),
         "environment_rotation" => ("/environment/rotation_degrees", json!(as_number()?)),
+        "environment_reflections" => {
+            let known = REFLECTIONS.iter().find(|(_, label)| value == label);
+            let known = known.ok_or_else(|| PluginError::invalid("unknown reflections"))?;
+            ("/environment/reflections", json!(known.0))
+        }
         "environment_source" => {
             let known = AROUND.iter().find(|(_, label)| value == label);
             let known = known.ok_or_else(|| PluginError::invalid("unknown surroundings"))?;

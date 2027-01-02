@@ -334,6 +334,7 @@ fn on_fullscreen(ctx, button) { ctx.fullscreen = !ctx.fullscreen; }
 fn on_vsync(ctx, button) { ctx.vsync = !ctx.vsync; }
 fn on_shadows(ctx, level) { ctx.shadow_quality = level; }
 fn on_textures(ctx, level) { ctx.texture_quality = level; }
+fn on_reflections(ctx, level) { ctx.reflections = level; }
 fn on_smooth(ctx, index) { ctx.antialiasing = [0, 2, 4, 8][index.to_int()]; }
 fn on_volume(ctx, volume) { ctx.master_volume = volume; }
 fn on_music(ctx, volume) { ctx.set_group_volume("music", volume); }

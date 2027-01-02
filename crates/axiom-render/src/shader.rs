@@ -17,6 +17,18 @@ fn fs_custom_hdr(in: VertexOut) -> @location(0) vec4<f32> {
     let color = covered(in, custom_shade(in, true));
     return vec4<f32>(clamp(color.rgb, vec3<f32>(0.0), vec3<f32>(65000.0)), color.a);
 }
+
+@fragment
+fn fs_custom_main_surface(in: VertexOut) -> Drawn {
+    let color = covered(in, custom_shade(in, false));
+    return Drawn(color, axiom_surface);
+}
+
+@fragment
+fn fs_custom_hdr_surface(in: VertexOut) -> Drawn {
+    let color = covered(in, custom_shade(in, true));
+    return Drawn(vec4<f32>(clamp(color.rgb, vec3<f32>(0.0), vec3<f32>(65000.0)), color.a), axiom_surface);
+}
 "#;
 
 /// A host-supplied WGSL function plus optional helpers, validated on the CPU.
@@ -272,15 +284,15 @@ impl CustomShader {
                 Ok(_) => Error(as_written(&error.emit_to_string(&source))),
             }
         })?;
-        // The fixed ABI has fourteen camera and eight material bindings. Extra
+        // The fixed ABI has thirteen camera and eight material bindings. Extra
         // resources and entry points are outside this extension contract.
         if module
             .global_variables
             .iter()
             .filter(|(_, variable)| variable.binding.is_some())
             .count()
-            != 22
-            || module.entry_points.len() != 5
+            != 21
+            || module.entry_points.len() != 9
         {
             return Err(Error(
                 "custom shader cannot declare additional resource bindings or entry points".into(),

@@ -430,6 +430,7 @@ struct SceneSetup {
     tags: BTreeMap<u32, String>,
     fog: axiom_core::fog::Fog,
     antialiasing: Option<u32>,
+    reflections: Option<u32>,
     looks: BTreeMap<u32, Look>,
     /// Text Meshes' texts.
     texts: BTreeMap<u32, String>,
@@ -476,6 +477,16 @@ impl GameSetup<'_> {
             )));
         }
         self.scene_setup.antialiasing = Some(samples);
+        Ok(())
+    }
+
+    /// How finely reflections are looked for while the player chose nothing
+    /// (`ctx.reflections`), 0 to 3.
+    pub fn set_reflections(&mut self, level: u32) -> Result<()> {
+        if level > 3 {
+            return Err(Error(format!("reflections are 0, 1, 2 or 3, not {level}")));
+        }
+        self.scene_setup.reflections = Some(level);
         Ok(())
     }
 
@@ -1444,6 +1455,9 @@ impl Game {
         };
         if let Some(samples) = scene_setup.antialiasing {
             stage.app.antialiasing = samples;
+        }
+        if let Some(level) = scene_setup.reflections {
+            stage.app.reflections = level;
         }
         stage.nav_sources = scene_setup.nav_sources;
         #[cfg(feature = "render")]

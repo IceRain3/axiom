@@ -97,6 +97,8 @@ pub(super) struct Recipe {
     pub samples: u32,
     /// How many such targets the shader writes.
     pub targets: usize,
+    /// Another one after them, of its own format.
+    pub beside: Option<wgpu::TextureFormat>,
 }
 
 impl Recipe {
@@ -117,7 +119,8 @@ impl Recipe {
             let all = target
                 .iter()
                 .flat_map(|own| vec![own.clone(); self.targets]);
-            all.map(Some).collect::<Vec<_>>()
+            let beside = self.beside.map(wgpu::ColorTargetState::from);
+            all.chain(beside).map(Some).collect::<Vec<_>>()
         });
         let device = &self.module.0.device;
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
