@@ -25,6 +25,8 @@ Properties and functions of the **«Any object»** sections belong both to `ctx`
 | `distance_to(who or point)`, `direction_to(…)` | distance and direction |
 | `to_world(point)`, `to_local(point)`, `direction_to_world(v)`, `direction_to_local(v)` | change of coordinates |
 
+Many objects at once: `ctx.get_positions(ids, places)` and `ctx.set_positions(ids, places)`, where `places` is a `floats` with three numbers for each object. One object costs about a fifth of what the `position` property does.
+
 ## Any object: who it is
 
 | Property | | What it is |
@@ -210,7 +212,7 @@ More: [[Objects from Scripts|Objects-from-Scripts]], [[Scripts Together|Scripts-
 | `ctx.move`, `ctx.simple_move` | W | the Character Controller: a move for this tick; a speed |
 | `ctx.add_force`, `ctx.add_torque` | W | a force for this tick, like the functions above |
 
-Functions: `ctx.contact_with(id)`, `ctx.raycast(…)`, `ctx.raycast_all(…)`, `ctx.sphere_cast(…)`, `ctx.overlap_sphere(…)`, `ctx.can_see(id)`.
+Functions: `ctx.contact_with(id)`, `ctx.raycast(…)`, `ctx.raycast_many(…)`, `ctx.raycast_all(…)`, `ctx.sphere_cast(…)`, `ctx.overlap_sphere(…)`, `ctx.can_see(id)`.
 
 ## Input
 

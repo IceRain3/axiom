@@ -4,7 +4,7 @@
 use crate::{geometry, Body3d, BODY_COMPONENT};
 use axiom_core::Result;
 use axiom_runtime::{Changes, Column, World};
-use glam::{DVec3, Vec3};
+use glam::{DVec3, Vec3, Vec3A};
 
 const NONE: u32 = u32::MAX;
 /// How far (m) a body that moved may go before its place in the tree is
@@ -58,24 +58,42 @@ impl Bounds {
         let size = self.max - self.min;
         size.x * size.y + size.y * size.z + size.z * size.x
     }
+}
 
-    /// Where a ray enters the box grown by `radius`, if it does before
-    /// `limit`.
-    fn entry(&self, origin: DVec3, dir: DVec3, limit: f64, radius: f64) -> Option<f64> {
-        let min = self.min.as_dvec3() - radius - origin;
-        let max = self.max.as_dvec3() + radius - origin;
-        let (mut enter, mut exit) = (0.0f64, limit);
-        for axis in 0..3 {
-            if dir[axis] == 0.0 {
-                if min[axis] > 0.0 || max[axis] < 0.0 {
-                    return None;
-                }
-                continue;
+/// A ray as the tree looks at it: in numbers of half the size, several at
+/// once. Boxes are grown by more than that is wrong by.
+struct Line {
+    origin: Vec3A,
+    inverse: Vec3A,
+    radius: Vec3A,
+}
+
+impl Line {
+    fn new(origin: DVec3, dir: DVec3, radius: f64) -> Self {
+        // What does not go along an axis never leaves its slab, or never is
+        // in it: a tiny number says the same without a case of its own.
+        let along = dir.to_array().map(|part| {
+            let part = part as f32;
+            if part.abs() < 1e-25 {
+                1e-25f32.copysign(part)
+            } else {
+                part
             }
-            let (a, b) = (min[axis] / dir[axis], max[axis] / dir[axis]);
-            enter = enter.max(a.min(b));
-            exit = exit.min(a.max(b));
+        });
+        Self {
+            origin: origin.as_vec3a(),
+            inverse: Vec3A::from_array(along).recip(),
+            radius: Vec3A::splat(radius as f32),
         }
+    }
+
+    /// Where it enters a box grown by the radius, if it does before `limit`.
+    #[inline(always)]
+    fn entry(&self, bounds: &Bounds, limit: f32) -> Option<f32> {
+        let a = (Vec3A::from(bounds.min) - self.radius - self.origin) * self.inverse;
+        let b = (Vec3A::from(bounds.max) + self.radius - self.origin) * self.inverse;
+        let enter = a.min(b).max_element().max(0.0);
+        let exit = a.max(b).min_element().min(limit);
         (enter <= exit).then_some(enter)
     }
 }
@@ -105,6 +123,44 @@ impl Default for Tree {
             free: Vec::new(),
             root: NONE,
         }
+    }
+}
+
+/// Nodes still to be looked at: in a tree of any use there are few.
+struct Open {
+    first: [(f32, u32); 48],
+    count: usize,
+    more: Vec<(f32, u32)>,
+}
+
+impl Default for Open {
+    fn default() -> Self {
+        Self {
+            first: [(0.0, NONE); 48],
+            count: 0,
+            more: Vec::new(),
+        }
+    }
+}
+
+impl Open {
+    #[inline(always)]
+    fn push(&mut self, node: (f32, u32)) {
+        if let Some(place) = self.first.get_mut(self.count) {
+            *place = node;
+            self.count += 1;
+        } else {
+            self.more.push(node);
+        }
+    }
+
+    #[inline(always)]
+    fn pop(&mut self) -> Option<(f32, u32)> {
+        if let Some(node) = self.more.pop() {
+            return Some(node);
+        }
+        self.count = self.count.checked_sub(1)?;
+        Some(self.first[self.count])
     }
 }
 
@@ -308,26 +364,36 @@ impl Tree {
         radius: f64,
         mut visit: impl FnMut(usize) -> f64,
     ) {
-        let mut open = Vec::with_capacity(64);
+        let line = Line::new(origin, dir, radius);
+        // Rounded up: what is just before the limit is looked at.
+        let near = |limit: f64| limit as f32 * (1.0 + 1e-6);
+        let mut open = Open::default();
         open.push((0.0, self.root));
         while let Some((enter, at)) = open.pop() {
-            let Some(node) = self.nodes.get(at as usize).filter(|_| enter <= limit) else {
+            let most = near(limit);
+            let Some(node) = self.nodes.get(at as usize).filter(|_| enter <= most) else {
                 continue;
             };
             if node.body != NONE {
                 limit = limit.min(visit(node.body as usize));
                 continue;
             }
-            let [a, b] = node.children.map(|child| {
-                let bounds = &self.nodes[child as usize].bounds;
-                (bounds.entry(origin, dir, limit, radius), child)
-            });
-            let (near, far) = match (a.0, b.0) {
-                (Some(x), Some(y)) if y < x => (b, a),
-                _ => (a, b),
-            };
-            for (enter, child) in [far, near] {
-                open.extend(enter.map(|enter| (enter, child)));
+            let [a, b] = node.children;
+            let x = line.entry(&self.nodes[a as usize].bounds, most);
+            let y = line.entry(&self.nodes[b as usize].bounds, most);
+            // The nearer one is taken first.
+            match (x, y) {
+                (Some(x), Some(y)) if y < x => {
+                    open.push((x, a));
+                    open.push((y, b));
+                }
+                (Some(x), Some(y)) => {
+                    open.push((y, b));
+                    open.push((x, a));
+                }
+                (Some(x), None) => open.push((x, a)),
+                (None, Some(y)) => open.push((y, b)),
+                (None, None) => {}
             }
         }
     }
@@ -616,7 +682,8 @@ mod tests {
             });
             for (at, body) in bodies.iter().enumerate() {
                 let around = super::bounds(body, geometry::world_extents(body));
-                let hit = around.and_then(|around| around.entry(centre.as_dvec3(), dir, 50.0, 0.5));
+                let line = Line::new(centre.as_dvec3(), dir, 0.5);
+                let hit = around.and_then(|around| line.entry(&around, 50.0));
                 assert!(hit.is_none() || met.contains(&at), "body {at} is not met");
             }
         }

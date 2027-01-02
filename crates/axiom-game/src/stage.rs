@@ -1545,25 +1545,31 @@ impl Stage {
 
     /// The world matrix of an object before its and its parents' constraints.
     fn unconstrained(&self, index: usize) -> Mat4 {
+        if let Some(driven) = self.driven_matrix(index, self.body(index)) {
+            return driven;
+        }
+        // Most hang on nothing.
+        let Some(parent) = self.objects[index].parent else {
+            return self.local_of(index);
+        };
         // Up to the first driven object, then back down.
-        let mut chain = Vec::new();
-        let mut current = Some(index);
+        let mut chain = [0usize; MAX_DEPTH];
+        let mut depth = 0;
+        let mut current = Some(parent);
         let mut matrix = Mat4::IDENTITY;
-        while let Some(at) = current {
+        while let Some(at) = current.filter(|_| depth < MAX_DEPTH) {
             if let Some(driven) = self.driven_matrix(at, self.body(at)) {
                 matrix = driven;
                 break;
             }
-            chain.push(at);
-            if chain.len() > MAX_DEPTH {
-                break;
-            }
+            chain[depth] = at;
+            depth += 1;
             current = self.objects[at].parent;
         }
-        for &at in chain.iter().rev() {
+        for &at in chain[..depth].iter().rev() {
             matrix *= self.local_of(at);
         }
-        matrix
+        matrix * self.local_of(index)
     }
 
     /// The transform an object keeps under a parent moved by a constraint.

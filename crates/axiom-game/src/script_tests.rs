@@ -3089,3 +3089,87 @@ fn update(ctx) {
     assert_eq!(text(&game, 1, "back"), "true");
     assert!(text(&game, 1, "why").contains("the object has no camera"));
 }
+
+/// The calls on many do what the calls on one do.
+#[test]
+fn many_places_and_rays_at_once_are_the_same_as_one_by_one() {
+    let mut places = vec![(1, "Main", None, [0.0, 50.0, 0.0])];
+    places.extend((2..40).map(|id| (id, "Box", None, [id as f32 * 2.0, 0.0, 0.0])));
+    let bodies = (2..40).map(|node| {
+        let body =
+            serde_json::json!({"node": node, "half_extents": [0.5, 0.5, 0.5], "dynamic": false});
+        serde_json::from_value(body).unwrap()
+    });
+    let source = r#"
+        fn start(ctx) {
+            let ids = [];
+            for id in 2..40 { ids.push(id); }
+            let places = floats(ids.len() * 3);
+            ctx.get_positions(ids, places);
+            for at in 0..ids.len() { places[at * 3 + 1] = at * 0.25; }
+            ctx.set_positions(ids, places);
+            ctx.state.high = ids[8].y;
+            let count = 300;
+            let from = floats(count * 3);
+            let ways = floats(count * 3);
+            for at in 0..count {
+                from[at * 3] = at * 0.3;
+                from[at * 3 + 1] = 20.0;
+                if at % 7 != 3 { ways[at * 3 + 1] = -2.0; }
+            }
+            let hits = ctx.raycast_many(from, ways, 15.0, #{ ignore: 6 });
+            ctx.state.met = 0;
+            ctx.state.wrong = 0;
+            for at in 0..count {
+                let way = vec3(0.0, ways[at * 3 + 1], 0.0);
+                let one = ctx.raycast(vec3(from[at * 3], 20.0, 0.0), way, 15.0, #{ ignore: 6 });
+                let id = hits.ids[at];
+                if one == () {
+                    if id != -1 || hits.distances[at] != -1.0 { ctx.state.wrong += 1; }
+                } else {
+                    ctx.state.met += 1;
+                    let same = id == one.id && hits.distances[at] == one.distance
+                        && hits.points[at * 3 + 1] == one.point.y
+                        && hits.normals[at * 3 + 1] == one.normal.y;
+                    if !same { ctx.state.wrong += 1; }
+                }
+            }
+            ctx.state.said = [];
+            let try_it = |call| { try { call.call(); "" } catch (error) { `${error}` } };
+            ctx.state.said.push(wrong(ctx, 0, ids, from));
+            ctx.state.said.push(wrong(ctx, 1, ids, from));
+            ctx.state.said.push(wrong(ctx, 2, ids, from));
+            ctx.state.said.push(wrong(ctx, 3, ids, from));
+        }
+        fn wrong(ctx, which, ids, from) {
+            try {
+                switch which {
+                    0 => ctx.set_positions(ids, floats(5)),
+                    1 => ctx.set_positions([2, "x"], floats(6)),
+                    2 => ctx.raycast_many(from, floats(3), 5.0),
+                    _ => ctx.set_positions([2], ints(3)),
+                }
+                return "";
+            } catch (error) { return `${error}`; }
+        }"#;
+    let source = source.replace(
+        "let try_it = |call| { try { call.call(); \"\" } catch (error) { `${error}` } };\n",
+        "",
+    );
+    let scripts = [script(1, "Main", &source)];
+    let mut game = game_with(&scene(&places), bodies.collect(), &scripts, |_| Ok(()));
+    steps(&mut game, 1);
+    assert_eq!(text(&game, 1, "high"), "2.0");
+    assert_eq!(text(&game, 1, "wrong"), "0");
+    let met: u32 = text(&game, 1, "met").parse().unwrap();
+    assert!((60..300).contains(&met), "{met}");
+    let said = text(&game, 1, "said");
+    for part in [
+        "114 in all, not 5",
+        "object ids",
+        "not 900 and 3",
+        "floats(…)",
+    ] {
+        assert!(said.contains(part), "{said}");
+    }
+}

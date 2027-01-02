@@ -1,4 +1,5 @@
 //! Read-only spatial queries on the current native collider column.
+use crate::index::BodyIndex;
 use crate::index::Bounds;
 use crate::parts::Owners;
 use crate::shapes::{self, Shapes};
@@ -6,6 +7,7 @@ use crate::{ccd, Body3d, ColliderShape, MAX_POSITION};
 use axiom_core::{Error, PluginContext, Result, Services};
 use axiom_runtime::{Column, World};
 use glam::{DVec3, Vec3};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BinaryHeap;
@@ -385,27 +387,43 @@ fn cast_each(
     distance: f32,
     radius: f64,
     filter: Filter,
-    mut visit: impl FnMut(Hit) -> f64,
+    visit: impl FnMut(Hit) -> f64,
 ) -> Result<()> {
-    let shapes = Shapes::from_components(world.components());
+    let shapes = Shapes::of(world.components());
     let owners = Owners::of(world.components());
+    crate::index::with(world, |index, bodies| {
+        let among = (index, bodies, &*shapes, &owners);
+        cast_among(among, origin, dir, distance, radius, filter, visit);
+    })
+}
+
+/// [`cast_each`] with all it needs at hand.
+fn cast_among(
+    (index, bodies, shapes, owners): (&BodyIndex, &Column<Body3d>, &Shapes, &Owners),
+    origin: DVec3,
+    dir: DVec3,
+    distance: f32,
+    radius: f64,
+    filter: Filter,
+    mut visit: impl FnMut(Hit) -> f64,
+) {
     let far = f64::from(distance);
-    let mut look = |bodies: &Column<Body3d>, at: usize| {
+    index.cast(origin, dir, far, radius, |at| {
         let (id, body) = (bodies.ids()[at], &bodies.values()[at]);
-        if !filter.accepts(id, body, bodies, &owners) {
+        if !filter.accepts(id, body, bodies, owners) {
             return far;
         }
-        let initial_overlap = overlaps(origin, radius, body, &shapes);
+        let initial_overlap = overlaps(origin, radius, body, shapes);
         if initial_overlap
             && filter.skip_inside
-            && overlaps(origin - dir * SURFACE, radius, body, &shapes)
+            && overlaps(origin - dir * SURFACE, radius, body, shapes)
         {
             return far;
         }
         let contact = if initial_overlap {
             Some((0.0, DVec3::ZERO))
         } else {
-            cast_at(&shapes, body, origin, dir, distance, radius)
+            cast_at(shapes, body, origin, dir, distance, radius)
         };
         let Some((t, normal)) = contact else {
             return far;
@@ -420,10 +438,7 @@ fn cast_each(
             normal: normal.to_array(),
             initial_overlap,
         })
-    };
-    crate::index::with(world, |index, bodies| {
-        index.cast(origin, dir, far, radius, |at| look(bodies, at));
-    })
+    });
 }
 
 /// Every collider a ray hits, nearest first (at most
@@ -456,6 +471,33 @@ pub fn raycast(world: &World, query: Ray) -> Result<Option<Hit>> {
     cast(world, origin, dir, query.distance, 0.0, query.filter)
 }
 
+/// The closest hit of each ray, as [`raycast`] finds them one by one, but the
+/// world is looked up once, and many are shared among threads.
+pub fn raycast_many(world: &World, rays: &[Ray]) -> Result<Vec<Option<Hit>>> {
+    let shapes = Shapes::of(world.components());
+    let owners = Owners::of(world.components());
+    crate::index::with(world, |index, bodies| {
+        let among = (index, bodies, &*shapes, &owners);
+        let one = |ray: &Ray| {
+            let origin = position(ray.origin)?;
+            let dir = direction(ray.direction, ray.distance)?;
+            let mut best: Option<Hit> = None;
+            cast_among(among, origin, dir, ray.distance, 0.0, ray.filter, |hit| {
+                if best.as_ref().is_none_or(|old| nearer(&hit, old)) {
+                    best = Some(hit);
+                }
+                best.map_or(f64::INFINITY, |best| best.distance)
+            });
+            Ok(best)
+        };
+        if rays.len() < 256 {
+            rays.iter().map(one).collect()
+        } else {
+            rays.par_iter().with_min_len(64).map(one).collect()
+        }
+    })?
+}
+
 /// Closest hit for a moving sphere against the current (frozen) collider poses.
 pub fn sphere_cast(world: &World, query: SphereCast) -> Result<Option<Hit>> {
     let origin = position(query.origin)?;
@@ -477,7 +519,7 @@ pub fn overlap_sphere(world: &World, query: SphereOverlap) -> Result<Overlap> {
     if !(1..=MAX_OVERLAP_RESULTS).contains(&query.limit) {
         return Err(Error("invalid overlap result limit".into()));
     }
-    let shapes = Shapes::from_components(world.components());
+    let shapes = Shapes::of(world.components());
     let owners = Owners::of(world.components());
     let mut total = 0;
     let mut ids = BinaryHeap::with_capacity(query.limit);

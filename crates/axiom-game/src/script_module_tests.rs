@@ -279,6 +279,82 @@ fn memory_and_the_scene_need_leave() {
     assert!(error.err().unwrap().0.contains("not a WebAssembly module"));
 }
 
+/// Rays and places of many objects, as the SDK asks for them.
+const MANY: &str = r#"(module
+    (import "axiom_game" "objects_get_positions" (func $places (param i32 i32 i32)))
+    (import "axiom_game" "objects_set_positions" (func $put (param i32 i32 i32)))
+    (import "axiom_game" "scene_raycast"
+        (func $ray (param i32 i32 f32 i64 i32 i32 i32)))
+    (memory (export "memory") 1)
+    ;; A ray down from a place, and the same with no direction.
+    (data (i32.const 128) "\00\00\80\bf")
+    (func (export "swap") (param $a i64) (param $b i64)
+        (i64.store (i32.const 0) (local.get $a))
+        (i64.store (i32.const 8) (local.get $b))
+        (call $places (i32.const 0) (i32.const 2) (i32.const 64))
+        (i64.store (i32.const 0) (local.get $b))
+        (i64.store (i32.const 8) (local.get $a))
+        (call $put (i32.const 0) (i32.const 2) (i32.const 64)))
+    (func (export "below") (param $ignore i64) (param $x f32) (param $y f32) (param $z f32) (result i64)
+        (f32.store (i32.const 256) (local.get $x))
+        (f32.store (i32.const 260) (local.get $y))
+        (f32.store (i32.const 264) (local.get $z))
+        (f32.store (i32.const 272) (f32.load (i32.const 128)))
+        (call $ray (i32.const 256) (i32.const 2) (f32.const 100) (local.get $ignore)
+            (i32.const -1) (i32.const 1) (i32.const 512))
+        (if (i64.ne (i64.load (i32.const 552)) (i64.const -1)) (then unreachable))
+        (i64.load (i32.const 512)))
+    (func (export "far") (result f32) (f32.load (i32.const 520)))
+    (func (export "past") (call $places (i32.const 65532) (i32.const 1) (i32.const 0))))"#;
+
+#[test]
+fn a_module_casts_rays_and_moves_many_objects() {
+    let leave = ModuleSettings {
+        permissions: vec![Permission::Scene],
+        ..Default::default()
+    };
+    let places = [
+        (1, "Main", None, [0.0; 3]),
+        (2, "Near", None, [0.0, 5.0, 0.0]),
+        (3, "Far", None, [0.0, 1.0, 0.0]),
+    ];
+    let bodies = [2, 3].map(|node| {
+        let body =
+            serde_json::json!({"node": node, "half_extents": [0.5, 0.5, 0.5], "dynamic": false});
+        serde_json::from_value(body).unwrap()
+    });
+    let source = r#"
+        fn start(ctx) {
+            let m = ctx.get_module("Modules/tools.wasm");
+            let from = vec3(0, 10, 0);
+            ctx.state.near = m.run("below", [-1, from]);
+            ctx.state.distance = m.run("far", []);
+            ctx.state.behind = m.run("below", [2, from]);
+            m.run("swap", [2, 3]);
+            ctx.state.swapped = m.run("below", [-1, from]);
+            ctx.state.near_y = 2.y;
+            ctx.state.said = "";
+            try { m.run("past", []); } catch (error) { ctx.state.said = `${error}`; }
+            try { m.run("swap", [2, 99]); } catch (error) { ctx.state.gone = `${error}`; }
+        }"#;
+    let source = source.replace("2.y", "near(2).y") + "\nfn near(id) { id }";
+    let scripts = [script(1, "Main", &source)];
+    let game = game_with(&scene(&places), bodies.to_vec(), &scripts, |setup| {
+        setup.set_modules(&[module("Modules/tools.wasm", MANY, leave.clone())])
+    });
+    let mut game = game;
+    steps(&mut game, 1);
+    assert_eq!(text(&game, 1, "near"), "2");
+    assert_eq!(text(&game, 1, "distance"), "4.5");
+    assert_eq!(text(&game, 1, "behind"), "3");
+    assert_eq!(text(&game, 1, "swapped"), "3");
+    assert_eq!(text(&game, 1, "near_y"), "1.0");
+    let said = text(&game, 1, "said");
+    assert!(said.contains("outside the module's memory"), "{said}");
+    let gone = text(&game, 1, "gone");
+    assert!(gone.contains("object 99 is not in the game"), "{gone}");
+}
+
 #[test]
 fn a_module_with_leave_changes_objects() {
     let settings = ModuleSettings {

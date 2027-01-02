@@ -122,6 +122,8 @@ pub(crate) struct Host {
     pub log: LogSink,
     /// What the lists and meshes of scripts take.
     pub memory: crate::buffers::Memory,
+    /// Values on `ctx` of calls that are over: used for the next ones.
+    pub locals: Vec<Arc<std::sync::Mutex<Map>>>,
     /// The tick it was told that a mesh found no room.
     pub refused_at: Option<u64>,
     /// Objects a script was told of that no speed moves them.
@@ -510,6 +512,16 @@ pub(crate) fn told<T>(result: axiom_core::Result<T>) -> Outcome<T> {
     result.or_else(|error| fail(error.to_string()))
 }
 
+/// A hit among those of many rays.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ManyHit {
+    /// -1 for a collider that is of no object.
+    pub id: INT,
+    pub distance: f32,
+    pub point: [f32; 3],
+    pub normal: [f32; 3],
+}
+
 impl Host {
     /// The object an id names: in the game, or switched off.
     pub fn at(&self, node: INT) -> Outcome<usize> {
@@ -579,8 +591,141 @@ impl Host {
     pub fn set_position(&mut self, index: usize, to: Vec3) -> Outcome<()> {
         let mut world = self.stage.world_of(index);
         world.w_axis = to.extend(1.0);
-        told(crate::stage::check_matrix(world))?;
+        // It is looked at there.
         told(self.stage.set_world(index, world))
+    }
+
+    /// `x`, `y` or `z` of an object: by far the most asked for.
+    pub fn axis(&self, index: usize, axis: usize) -> Dynamic {
+        Dynamic::from_float(self.stage.world_of(index).w_axis[axis])
+    }
+
+    pub fn set_axis(&mut self, index: usize, axis: usize, value: &Dynamic) -> Outcome<()> {
+        let to = want_number(["x", "y", "z"][axis], value)?;
+        let mut world = self.stage.world_of(index);
+        // `ctx.position.x.to_string()` writes the unchanged value back.
+        if world.w_axis[axis] == to {
+            return Ok(());
+        }
+        world.w_axis[axis] = to;
+        told(self.stage.set_world(index, world))
+    }
+
+    pub fn set_point(&mut self, index: usize, value: &Dynamic) -> Outcome<()> {
+        let to = self.point("position", value)?;
+        let mut world = self.stage.world_of(index);
+        if world.w_axis.truncate() == to {
+            return Ok(());
+        }
+        world.w_axis = to.extend(1.0);
+        told(self.stage.set_world(index, world))
+    }
+
+    /// Put many objects somewhere: three numbers for each.
+    pub fn set_positions(
+        &mut self,
+        ids: impl ExactSizeIterator<Item = Outcome<INT>>,
+        places: &[f32],
+    ) -> Outcome<()> {
+        let count = ids.len();
+        if places.len() != count * 3 {
+            return fail(format!(
+                "set_positions wants three numbers for each of {count} objects, {} in all, not {}",
+                count * 3,
+                places.len()
+            ));
+        }
+        for (id, place) in ids.zip(places.as_chunks::<3>().0) {
+            let index = self.at(id?)?;
+            self.set_position(index, Vec3::from_array(*place))?;
+        }
+        Ok(())
+    }
+
+    /// Where many objects are, three numbers for each.
+    pub fn positions(
+        &self,
+        ids: impl ExactSizeIterator<Item = Outcome<INT>>,
+        places: &mut [f32],
+    ) -> Outcome<()> {
+        let count = ids.len();
+        if places.len() != count * 3 {
+            return fail(format!(
+                "get_positions writes three numbers for each of {count} objects, {} in all, not {}",
+                count * 3,
+                places.len()
+            ));
+        }
+        for (id, place) in ids.zip(places.as_chunks_mut::<3>().0) {
+            let index = self.at(id?)?;
+            *place = self.stage.world_of(index).w_axis.truncate().to_array();
+        }
+        Ok(())
+    }
+
+    /// The closest hit of many rays at once: three numbers of a start and of
+    /// a direction for each. One without a direction hits nothing.
+    pub fn raycast_many(
+        &self,
+        from: &[f32],
+        ways: &[f32],
+        distance: f32,
+        filter: queries::Filter,
+    ) -> Outcome<Vec<Option<ManyHit>>> {
+        if !from.len().is_multiple_of(3) || from.len() != ways.len() {
+            return fail(format!(
+                "raycast_many wants three numbers of a start and three of a direction for each ray, not {} and {}",
+                from.len(),
+                ways.len()
+            ));
+        }
+        let distance = distance.clamp(0.001, queries::MAX_DISTANCE);
+        let filter = queries::Filter {
+            skip_inside: true,
+            ..filter
+        };
+        let mut rays = Vec::with_capacity(from.len() / 3);
+        // Which ray each of them is: some go nowhere.
+        let mut places = Vec::new();
+        let all = from.as_chunks::<3>().0.iter().zip(ways.as_chunks::<3>().0);
+        for (at, (from, way)) in all.enumerate() {
+            let way = Vec3::from_array(*way);
+            if way.length_squared() < 1e-12 {
+                continue;
+            }
+            places.push(at);
+            rays.push(queries::Ray {
+                origin: *from,
+                direction: way.normalize().to_array(),
+                distance,
+                filter,
+            });
+        }
+        let hits = told(queries::raycast_many(&self.stage.world, &rays))?;
+        let mut found = vec![None; from.len() / 3];
+        for (at, hit) in places.into_iter().zip(hits) {
+            found[at] = hit.map(|hit| ManyHit {
+                id: self
+                    .stage
+                    .owner_of(hit.id)
+                    .map_or(-1, |node| self.stage.id_of(node)),
+                distance: hit.distance as f32,
+                point: hit.position.map(|part| part as f32),
+                normal: hit.normal.map(|part| part as f32),
+            });
+        }
+        Ok(found)
+    }
+
+    /// What a module's rays may hit: everything on these layers but one object.
+    pub fn module_filter(&self, ignore: INT, layers: u32, triggers: bool) -> queries::Filter {
+        let ignored = self.stage.node_of(ignore);
+        queries::Filter {
+            exclude: ignored.and_then(|node| self.stage.entities.get(&node).copied()),
+            layers,
+            solid_only: !triggers,
+            ..Default::default()
+        }
     }
 
     pub fn set_rotation(&mut self, index: usize, turn: Quat) -> Outcome<()> {
@@ -1763,7 +1908,11 @@ impl Host {
 
     /// Fields shared by the queries: `#{ ignore: id, layers: mask,
     /// triggers: false }`. A script's own object is left out.
-    fn filter(&self, own: Option<u32>, options: Option<&Map>) -> Outcome<queries::Filter> {
+    pub(crate) fn filter(
+        &self,
+        own: Option<u32>,
+        options: Option<&Map>,
+    ) -> Outcome<queries::Filter> {
         let mut filter = queries::Filter {
             exclude: own.and_then(|node| self.stage.entities.get(&node).copied()),
             ..Default::default()

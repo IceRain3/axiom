@@ -379,6 +379,20 @@ impl Shapes {
         Self { meshes }
     }
 
+    /// The same, kept with the column until a mesh changes: for what is asked
+    /// many times a tick.
+    pub(crate) fn of(components: &Components) -> Arc<Self> {
+        let Some(column) = components.find::<MeshShape>(MESH_COMPONENT) else {
+            return Arc::default();
+        };
+        column.derived(|known: &mut Arc<Self>, changes, _| {
+            if changes.all || !changes.places.is_empty() {
+                *known = Arc::new(Self::from_components(components));
+            }
+            known.clone()
+        })
+    }
+
     pub fn insert(&mut self, key: u32, mesh: Arc<TriMesh>) {
         self.meshes.insert(key, mesh);
     }

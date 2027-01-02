@@ -236,11 +236,14 @@ fn compile(bytes: &Arc<Vec<u8>>) -> Result<Module> {
 }
 
 /// The imports each permission opens.
-const SCENE: [&str; 17] = [
+const SCENE: [&str; 20] = [
     "object_get",
     "object_set",
     "object_get_vector",
     "object_set_vector",
+    "objects_get_positions",
+    "objects_set_positions",
+    "scene_raycast",
     "object_set_mesh",
     "object_set_text",
     "object_find",
@@ -361,6 +364,40 @@ fn scene(caller: &Caller<'_, Guest>) -> Called<Cell> {
     match &caller.data().scene {
         Some(cell) => Ok(cell.clone()),
         None => refuse("a function in the background does not reach the scene"),
+    }
+}
+
+/// Ids of objects, eight bytes each.
+fn ids(caller: &mut Caller<'_, Guest>, at: i32, count: i32) -> Called<Vec<i64>> {
+    let bytes = memory(caller, at, count, 8)?;
+    let ids = bytes.as_chunks::<8>().0.iter();
+    Ok(ids.map(|id| i64::from_le_bytes(*id)).collect())
+}
+
+/// `count` things of `size` numbers each.
+fn triples(caller: &mut Caller<'_, Guest>, at: i32, count: i32, size: i32) -> Called<Vec<f32>> {
+    let Some(all) = count.checked_mul(size) else {
+        return refuse(format!("{count} are too many at once"));
+    };
+    Ok(numbers(memory(caller, at, all, 4)?, f32::from_le_bytes))
+}
+
+/// The names asked for most, told from the others without making a text.
+enum Place {
+    Axis(usize),
+    All,
+}
+
+fn place_key(caller: &mut Caller<'_, Guest>, at: i32, len: i32) -> Option<Place> {
+    if len != 1 && len != 8 {
+        return None;
+    }
+    match &*memory(caller, at, len, 1).ok()? {
+        b"x" => Some(Place::Axis(0)),
+        b"y" => Some(Place::Axis(1)),
+        b"z" => Some(Place::Axis(2)),
+        b"position" => Some(Place::All),
+        _ => None,
     }
 }
 
@@ -594,6 +631,12 @@ fn link(linker: &mut Linker<Guest>) -> Called<()> {
         SPACE,
         "object_get",
         |mut caller: Caller<'_, Guest>, node: i64, at: i32, len: i32| -> Called<f64> {
+            if let Some(Place::Axis(axis)) = place_key(&mut caller, at, len) {
+                let cell = scene(&caller)?;
+                let host = lock(&cell);
+                let index = host.at(node).or_else(|error| refuse(error.to_string()))?;
+                return Ok(f64::from(host.stage.world_of(index).w_axis[axis]));
+            }
             let value = property(&mut caller, node, at, len)?;
             if let Ok(flag) = value.as_bool() {
                 return Ok(f64::from(u8::from(flag)));
@@ -611,6 +654,13 @@ fn link(linker: &mut Linker<Guest>) -> Called<()> {
         SPACE,
         "object_set",
         |mut caller: Caller<'_, Guest>, node: i64, at: i32, len: i32, value: f64| {
+            if let Some(Place::Axis(axis)) = place_key(&mut caller, at, len) {
+                let cell = scene(&caller)?;
+                let mut host = lock(&cell);
+                let index = host.at(node).or_else(|error| refuse(error.to_string()))?;
+                let set = host.set_axis(index, axis, &Dynamic::from(value as FLOAT));
+                return set.or_else(|error| refuse(error.to_string()));
+            }
             let flag = property(&mut caller, node, at, len).is_ok_and(|now| now.is_bool());
             let value = if flag {
                 Dynamic::from(value != 0.0)
@@ -624,9 +674,17 @@ fn link(linker: &mut Linker<Guest>) -> Called<()> {
         SPACE,
         "object_get_vector",
         |mut caller: Caller<'_, Guest>, node: i64, at: i32, len: i32, to: i32| {
-            let value = property(&mut caller, node, at, len)?;
-            let Some(value) = crate::script_math::vector(&value) else {
-                return refuse(format!("that is no vector but {}", value.type_name()));
+            let value = if let Some(Place::All) = place_key(&mut caller, at, len) {
+                let cell = scene(&caller)?;
+                let host = lock(&cell);
+                let index = host.at(node).or_else(|error| refuse(error.to_string()))?;
+                host.stage.world_of(index).w_axis.truncate()
+            } else {
+                let value = property(&mut caller, node, at, len)?;
+                let Some(value) = crate::script_math::vector(&value) else {
+                    return refuse(format!("that is no vector but {}", value.type_name()));
+                };
+                value
             };
             let into = memory(&mut caller, to, 3, 4)?;
             for (into, part) in into.as_chunks_mut::<4>().0.iter_mut().zip(value.to_array()) {
@@ -639,8 +697,94 @@ fn link(linker: &mut Linker<Guest>) -> Called<()> {
         SPACE,
         "object_set_vector",
         |mut caller: Caller<'_, Guest>, node: i64, at: i32, len: i32, x: f32, y: f32, z: f32| {
+            if let Some(Place::All) = place_key(&mut caller, at, len) {
+                let cell = scene(&caller)?;
+                let mut host = lock(&cell);
+                let index = host.at(node).or_else(|error| refuse(error.to_string()))?;
+                let set = host.set_position(index, Vec3::new(x, y, z));
+                return set.or_else(|error| refuse(error.to_string()));
+            }
             let value = Dynamic::from(Vec3::new(x, y, z));
             set_property(&mut caller, node, (at, len), &value)
+        },
+    )?;
+    // Many at once: the ids one after another, three numbers for each.
+    linker.func_wrap(
+        SPACE,
+        "objects_get_positions",
+        |mut caller: Caller<'_, Guest>, at: i32, count: i32, to: i32| {
+            let ids = ids(&mut caller, at, count)?;
+            let mut places = vec![0.0; ids.len() * 3];
+            let cell = scene(&caller)?;
+            let found = lock(&cell).positions(ids.iter().map(|id| Ok(*id)), &mut places);
+            found.or_else(|error| refuse(error.to_string()))?;
+            // As many as there were ids.
+            let into = memory(&mut caller, to, count * 3, 4)?;
+            for (into, part) in into.as_chunks_mut::<4>().0.iter_mut().zip(places) {
+                *into = part.to_le_bytes();
+            }
+            Ok(())
+        },
+    )?;
+    linker.func_wrap(
+        SPACE,
+        "objects_set_positions",
+        |mut caller: Caller<'_, Guest>, at: i32, count: i32, from: i32| {
+            let ids = ids(&mut caller, at, count)?;
+            let places = triples(&mut caller, from, count, 3)?;
+            let cell = scene(&caller)?;
+            let set = lock(&cell).set_positions(ids.iter().map(|id| Ok(*id)), &places);
+            set.or_else(|error| refuse(error.to_string()))
+        },
+    )?;
+    // Of each ray three numbers of its start and three of its direction; of
+    // each hit the id (-1: none), the distance, the point and the normal, 40
+    // bytes with four that say nothing.
+    linker.func_wrap(
+        SPACE,
+        "scene_raycast",
+        |mut caller: Caller<'_, Guest>,
+         rays: i32,
+         count: i32,
+         distance: f32,
+         ignore: i64,
+         layers: i32,
+         triggers: i32,
+         to: i32| {
+            let rays = triples(&mut caller, rays, count, 6)?;
+            let mut parts = [Vec::new(), Vec::new()];
+            for ray in rays.as_chunks::<6>().0 {
+                parts[0].extend_from_slice(&ray[..3]);
+                parts[1].extend_from_slice(&ray[3..]);
+            }
+            if !distance.is_finite() {
+                return refuse("the length of a ray is no number");
+            }
+            let cell = scene(&caller)?;
+            let hits = {
+                let host = lock(&cell);
+                let filter = host.module_filter(ignore, layers as u32, triggers != 0);
+                host.raycast_many(&parts[0], &parts[1], distance, filter)
+            };
+            let hits = hits.or_else(|error| refuse(error.to_string()))?;
+            let into = memory(&mut caller, to, count, 40)?;
+            for (into, hit) in into.as_chunks_mut::<40>().0.iter_mut().zip(hits) {
+                let hit = hit.unwrap_or(crate::script_host::ManyHit {
+                    id: -1,
+                    distance: -1.0,
+                    point: [0.0; 3],
+                    normal: [0.0; 3],
+                });
+                into[..8].copy_from_slice(&hit.id.to_le_bytes());
+                let parts = [hit.distance]
+                    .into_iter()
+                    .chain(hit.point)
+                    .chain(hit.normal);
+                for (into, part) in into[8..].as_chunks_mut::<4>().0.iter_mut().zip(parts) {
+                    *into = part.to_le_bytes();
+                }
+            }
+            Ok(())
         },
     )?;
     linker.func_wrap(

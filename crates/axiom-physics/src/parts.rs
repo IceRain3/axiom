@@ -151,7 +151,7 @@ pub(crate) struct Owners<'a>(Option<&'a Column<ColliderPart>>);
 
 impl<'a> Owners<'a> {
     pub(crate) fn of(components: &'a Components) -> Self {
-        Self(components.column::<ColliderPart>(PART_COMPONENT).ok())
+        Self(components.find::<ColliderPart>(PART_COMPONENT))
     }
 
     pub(crate) fn owner(&self, entity: u32) -> u32 {

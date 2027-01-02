@@ -12,8 +12,9 @@ use axiom_physics::{Body3d, BODY_COMPONENT};
 use axiom_scene::Scene;
 use glam::{Quat, Vec2, Vec3};
 use rhai::{Array, CallFnOptions, Dynamic, Engine, ImmutableString, Map, Scope, AST, FLOAT, INT};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
 /// Most script components in a running scene (pooled prefabs included).
 pub const MAX_SCRIPTS: usize = 8192;
@@ -126,7 +127,7 @@ pub struct ScriptLog {
 /// Collects script output; the script being called is set before each call.
 #[derive(Clone, Default)]
 pub(crate) struct LogSink {
-    current: Arc<std::sync::Mutex<String>>,
+    current: Arc<std::sync::Mutex<Arc<str>>>,
     lines: Arc<std::sync::Mutex<LogLines>>,
 }
 
@@ -198,7 +199,7 @@ impl LogSink {
         let path = self
             .current
             .lock()
-            .map(|path| path.clone())
+            .map(|path| path.to_string())
             .unwrap_or_default();
         if let Ok(mut lines) = self.lines.lock() {
             lines.push(ScriptLog {
@@ -211,11 +212,9 @@ impl LogSink {
     }
 
     /// The script writing now; returns the previous one.
-    fn set_current(&self, path: &str) -> String {
-        self.current
-            .lock()
-            .map(|mut current| std::mem::replace(&mut *current, path.to_owned()))
-            .unwrap_or_default()
+    fn set_current(&self, path: Arc<str>) -> Arc<str> {
+        let mut current = self.current.lock().unwrap_or_else(PoisonError::into_inner);
+        std::mem::replace(&mut *current, path)
     }
 
     fn drain(&self) -> Vec<ScriptLog> {
@@ -722,6 +721,8 @@ pub(crate) struct Instance {
     pub node: u32,
     pub slot: usize,
     pub path: String,
+    /// The same, for every call.
+    shown: Arc<str>,
     ast: Arc<AST>,
     places: Places,
     pub hooks: Hooks,
@@ -865,7 +866,7 @@ pub const MAX_SCRIPT_CONTACTS: usize = 16_384;
 
 /// A call a phase makes: the function, its value and the contact's other
 /// object.
-type PhaseCall = (String, Option<Dynamic>, Option<INT>);
+type PhaseCall = (Cow<'static, str>, Option<Dynamic>, Option<INT>);
 
 impl Behaviors {
     pub(crate) fn new(scene: &Scene, sources: &[ScriptSource]) -> Result<Self> {
@@ -908,6 +909,7 @@ impl Behaviors {
                 node: source.node,
                 slot: source.slot,
                 path: source.path.clone(),
+                shown: source.path.as_str().into(),
                 handlers: handlers(ast),
                 plain: functions(ast, 1),
                 ast: ast.clone(),
@@ -1480,22 +1482,40 @@ fn run_phases(engine: &Engine, cell: &Cell, events: &[ScriptCall], running: bool
             };
             (host.running_order(), delivering)
         };
-        for &index in count.iter() {
-            let calls = phase_calls(&mut lock(cell), index, phase, events, &delivering);
-            for (function, value, other) in calls {
+        let mut next = 0;
+        loop {
+            // Under one lock to the next script that has something to do.
+            let found = {
+                let mut host = lock(cell);
+                loop {
+                    let Some(&index) = count.get(next) else {
+                        break None;
+                    };
+                    next += 1;
+                    let calls = phase_calls(&mut host, index, phase, events, &delivering);
+                    if !calls.is_empty() {
+                        break Some((index, calls));
+                    }
+                }
+            };
+            let Some((index, calls)) = found else {
+                break;
+            };
+            for (at, (function, value, other)) in calls.into_iter().enumerate() {
                 // An earlier call may have switched the object off.
-                if !lock(cell).scripts[index].active
-                    && phase != Phase::Enable
-                    && phase != Phase::Awake
-                {
-                    break;
+                if at > 0 {
+                    let own = &lock(cell).scripts[index];
+                    let begins = matches!(phase, Phase::Enable | Phase::Awake);
+                    if own.faulted || !(own.active || begins) {
+                        break;
+                    }
                 }
                 let value = value.into_iter().collect();
                 if let Err(error) = invoke(engine, cell, index, &function, value, other) {
                     fault(cell, index, error)?;
-                }
-                if lock(cell).scripts[index].faulted {
-                    break;
+                    if lock(cell).scripts[index].faulted {
+                        break;
+                    }
                 }
             }
         }
@@ -1524,7 +1544,7 @@ pub(crate) fn fault(cell: &Cell, index: usize, error: Box<rhai::EvalAltResult>) 
     instance.enabled = false;
     instance.active = false;
     let place = format!("{} (node {}): ", instance.path, instance.node);
-    let path = instance.path.clone();
+    let path = instance.shown.clone();
     host.timers.retain(|timer| timer.script != script);
     let text = error_text(&error);
     let own = text.strip_prefix(&place);
@@ -1536,9 +1556,9 @@ pub(crate) fn fault(cell: &Cell, index: usize, error: Box<rhai::EvalAltResult>) 
             .parse()
             .ok()
     });
-    let before = host.log.set_current(&path);
+    let before = host.log.set_current(path);
     host.log.push_as(LogKind::Fault, line, own.unwrap_or(&text));
-    host.log.set_current(&before);
+    host.log.set_current(before);
     Ok(())
 }
 
@@ -1559,14 +1579,26 @@ fn phase_calls(
     } = host;
     let script = &mut scripts[index];
     let mut calls: Vec<PhaseCall> = Vec::new();
-    if script.destroyed || script.faulted || stage.live(script.node).is_none() {
-        return calls;
-    }
     let hooks = script.hooks;
     let running = script.enabled && script.active;
-    let mut call = |wanted: bool, name: &str| {
+    // Most have nothing to do in most phases: no need to look for the object.
+    let idle = match phase {
+        Phase::Awake => script.awake,
+        Phase::Enable => script.enabled == script.active,
+        Phase::Start => !running || script.started,
+        Phase::Fixed => !(running && hooks.fixed_update),
+        Phase::Update => !(running && hooks.update),
+        Phase::Late => !(running && hooks.late_update),
+        Phase::Contacts => !(running && frame.contacts.contains_key(&script.node)),
+        Phase::Handlers => !running || (events.is_empty() && delivering.is_empty()),
+        Phase::Timers => true,
+    };
+    if idle || script.destroyed || script.faulted || stage.live(script.node).is_none() {
+        return calls;
+    }
+    let mut call = |wanted: bool, name: &'static str| {
         if wanted {
-            calls.push((name.to_owned(), None, None));
+            calls.push((name.into(), None, None));
         }
     };
     match phase {
@@ -1624,7 +1656,7 @@ fn phase_calls(
                     let typed = if is_trigger { trigger } else { collision };
                     for name in [plain, typed] {
                         if script.handlers.contains(name) {
-                            calls.push((name.to_owned(), Some(Dynamic::from(other)), Some(other)));
+                            calls.push((name.into(), Some(Dynamic::from(other)), Some(other)));
                         }
                     }
                 }
@@ -1633,13 +1665,14 @@ fn phase_calls(
         Phase::Handlers => {
             for message in delivering {
                 if message.to.is_none_or(|to| to == script.node) && script.has(&message.function) {
-                    calls.push((message.function.clone(), Some(message.value.clone()), None));
+                    let function = message.function.clone().into();
+                    calls.push((function, Some(message.value.clone()), None));
                 }
             }
             for event in events.iter().filter(|event| event.node == script.node) {
                 if script.handlers.contains(&event.function) {
                     calls.push((
-                        event.function.clone(),
+                        event.function.clone().into(),
                         Some(argument(stage, &event.argument)),
                         None,
                     ));
@@ -1650,7 +1683,7 @@ fn phase_calls(
     }
     // An object spawned during this tick starts before its first call.
     if !calls.is_empty() && !std::mem::replace(&mut script.started, true) && hooks.start {
-        calls.insert(0, ("start".to_owned(), None, None));
+        calls.insert(0, ("start".into(), None, None));
     }
     calls
 }
@@ -1775,7 +1808,7 @@ pub(crate) fn invoke(
     mut arguments: Vec<Dynamic>,
     other: Option<INT>,
 ) -> Outcome<Dynamic> {
-    let (ast, places, ctx, path, previous) = {
+    let (ast, ctx, previous) = {
         let mut host = lock(cell);
         if host.depth >= MAX_NESTED_CALLS {
             return fail("scripts call each other too deep");
@@ -1794,54 +1827,63 @@ pub(crate) fn invoke(
         {
             arguments.clear();
         }
-        let ctx = Ctx::new(script, instance.node, other);
-        let path = instance.path.clone();
         let ast = instance.ast.clone();
-        let previous = host.log.set_current(&path);
-        (ast, instance.places.clone(), ctx, path, previous)
+        let ctx = Ctx {
+            script,
+            node: instance.node,
+            other,
+            // Those of calls before, when nobody kept them.
+            locals: host.locals.pop().unwrap_or_default(),
+        };
+        let previous = host.log.set_current(host.scripts[script].shown.clone());
+        (ast, ctx, previous)
     };
-    let node = ctx.node;
     arguments.insert(0, Dynamic::from(ctx.clone()));
-    let result = engine
-        .call_fn_with_options::<Dynamic>(
-            CallFnOptions::new().eval_ast(false),
-            &mut Scope::new(),
-            &ast,
-            function,
-            arguments,
-        )
-        .and_then(|result| {
-            lock(cell).flush(script, &ctx.take_locals())?;
-            Ok(result)
-        });
-    let (owed, result) = {
-        let mut host = lock(cell);
-        host.depth = host.depth.saturating_sub(1);
-        let result = result.map_err(|error| {
-            let text = endless(&error, function, engine.max_operations(), &places)
-                .unwrap_or_else(|| error_text(&error));
-            // A failure inside a called script already says where it was.
-            if host.failed.is_some() && text.contains(".rhai (node ") {
-                text.into()
-            } else {
-                host.failed = Some(script);
-                format!("{path} (node {node}): {text}").into()
-            }
-        });
-        if result.is_ok() {
-            // What it caught is not a failure.
-            host.failed = None;
-        }
-        (std::mem::take(&mut host.owed), result)
-    };
-    // Objects it switched go through theirs, also when it failed after.
-    let failed = lock(cell).failed.take();
-    if result.is_ok() || lock(cell).forgiving {
-        crate::script_api::run_owed(engine, cell, owed)?;
-    }
+    let result = engine.call_fn_with_options::<Dynamic>(
+        CallFnOptions::new().eval_ast(false),
+        &mut Scope::new(),
+        &ast,
+        function,
+        arguments,
+    );
     let mut host = lock(cell);
+    let result = result.and_then(|result| {
+        let mut locals = ctx.locals.lock().unwrap_or_else(PoisonError::into_inner);
+        if !locals.is_empty() {
+            host.flush(script, &locals)?;
+            locals.clear();
+        }
+        Ok(result)
+    });
+    host.depth = host.depth.saturating_sub(1);
+    let mut locals = ctx.locals;
+    if Arc::get_mut(&mut locals).is_some_and(|own| own.get_mut().is_ok_and(|own| own.is_empty())) {
+        host.locals.push(locals);
+    }
+    let result = result.map_err(|error| {
+        let own = &host.scripts[script];
+        let (path, node) = (own.shown.clone(), own.node);
+        let text = endless(&error, function, engine.max_operations(), &own.places)
+            .unwrap_or_else(|| error_text(&error));
+        // A failure inside a called script already says where it was.
+        if host.failed.is_some() && text.contains(".rhai (node ") {
+            text.into()
+        } else {
+            host.failed = Some(script);
+            format!("{path} (node {node}): {text}").into()
+        }
+    });
+    // What it caught is not a failure.
+    let failed = host.failed.take().filter(|_| result.is_err());
+    let owed = std::mem::take(&mut host.owed);
+    // Objects it switched go through theirs, also when it failed after.
+    if !owed.is_empty() && (result.is_ok() || host.forgiving) {
+        drop(host);
+        crate::script_api::run_owed(engine, cell, owed)?;
+        host = lock(cell);
+    }
     host.failed = host.failed.or(failed);
-    host.log.set_current(&previous);
+    host.log.set_current(previous);
     result
 }
 
@@ -2047,7 +2089,7 @@ mod tests {
             "fn update(ctx) {\n print(\"hello\");\n debug(42);\n ctx }",
         )
         .unwrap();
-        sink.set_current("Scripts/a.rhai");
+        sink.set_current("Scripts/a.rhai".into());
         engine
             .call_fn_with_options::<Map>(
                 CallFnOptions::new().eval_ast(false),
@@ -2066,10 +2108,10 @@ mod tests {
         assert_eq!(lines[1].line, Some(3));
         assert!(sink.drain().is_empty());
         // One that talks all the time loses its own lines, and that is told.
-        sink.set_current("Scripts/quiet.rhai");
+        sink.set_current("Scripts/quiet.rhai".into());
         sink.push(None, "here");
         sink.push_as(LogKind::Error, None, "broken");
-        sink.set_current("Scripts/loud.rhai");
+        sink.set_current("Scripts/loud.rhai".into());
         for at in 0..MAX_LOG_LINES + 10 {
             sink.push(None, &at.to_string());
         }

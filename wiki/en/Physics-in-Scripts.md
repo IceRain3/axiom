@@ -77,12 +77,36 @@ fn update(ctx) {
 | Call | Answer |
 | --- | --- |
 | `ctx.raycast(from, direction, length)` | the first hit `#{id, point, normal, distance}` or `()` |
+| `ctx.raycast_many(from, directions, length)` | hundreds of rays at once, about five times cheaper than one by one, see below |
 | `ctx.raycast_all(…)` | every hit, nearest first, up to 64 |
 | `ctx.sphere_cast(from, radius, direction, length)` | a thick ray |
 | `ctx.overlap_sphere(center, radius)` | a list of ids of objects near |
 | `ctx.can_see(id)` | nothing stands in between |
 
 Settings may come last: `#{ layers: 2, triggers: false, ignore: id }`. A ray leaves out the script's own object by itself; `raycast`, `raycast_all` and `mouse_hit` also leave out a collider they start inside of, so a camera inside the player does not get in their way.
+
+Many rays at once are given as lists. Each `floats` holds three numbers a ray: the starts in one, the directions in the other. The answer is lists too: `ids` (`-1` for nobody), `distances` (`-1`), `points` and `normals` with three numbers each.
+
+```rust
+fn start(ctx) {
+    ctx.state.from = floats(64 * 3);
+    ctx.state.ways = floats(64 * 3);
+}
+
+fn update(ctx) {
+    let from = ctx.state.from;
+    let ways = ctx.state.ways;
+    for at in 0..64 {
+        let way = euler(0, at * 360.0 / 64, 0) * vec3(0, 0, 1);
+        from[at * 3] = ctx.x; from[at * 3 + 1] = ctx.y; from[at * 3 + 2] = ctx.z;
+        ways[at * 3] = way.x; ways[at * 3 + 2] = way.z;
+    }
+    let hits = ctx.raycast_many(from, ways, 30.0, #{ triggers: false });
+    for at in 0..64 {
+        if hits.ids[at] != -1 && hits.distances[at] < 2.0 { ctx.state.near = hits.ids[at]; }
+    }
+}
+```
 
 ## A hit
 

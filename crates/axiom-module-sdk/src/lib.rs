@@ -58,6 +58,17 @@ mod host {
         pub fn object_set(id: i64, name: *const u8, len: i32, value: f64);
         pub fn object_get_vector(id: i64, name: *const u8, len: i32, to: *mut f32);
         pub fn object_set_vector(id: i64, name: *const u8, len: i32, x: f32, y: f32, z: f32);
+        pub fn objects_get_positions(ids: *const i64, count: i32, to: *mut f32);
+        pub fn objects_set_positions(ids: *const i64, count: i32, from: *const f32);
+        pub fn scene_raycast(
+            rays: *const f32,
+            count: i32,
+            distance: f32,
+            ignore: i64,
+            layers: i32,
+            triggers: i32,
+            to: *mut u8,
+        );
         pub fn object_set_mesh(id: i64, name: *const u8, len: i32, mesh: i32);
         pub fn object_find(name: *const u8, len: i32) -> i64;
         pub fn object_set_text(id: i64, name: *const u8, len: i32, text: *const u8, size: i32);
@@ -109,6 +120,9 @@ mod host {
         object_set(i64, *const u8, i32, f64);
         object_get_vector(i64, *const u8, i32, *mut f32);
         object_set_vector(i64, *const u8, i32, f32, f32, f32);
+        objects_get_positions(*const i64, i32, *mut f32);
+        objects_set_positions(*const i64, i32, *const f32);
+        scene_raycast(*const f32, i32, f32, i64, i32, i32, *mut u8);
         object_set_mesh(i64, *const u8, i32, i32);
         object_find(*const u8, i32) -> i64;
         object_set_text(i64, *const u8, i32, *const u8, i32);
@@ -405,6 +419,132 @@ pub fn fail(text: &str) -> ! {
     // SAFETY: the host reads the text and does not come back.
     unsafe { host::fail(text.as_ptr(), text.len() as i32) }
     unreachable!()
+}
+
+/// Where many objects are. Much quicker than one after another.
+pub fn positions(of: &[Object]) -> Vec<[f32; 3]> {
+    let mut places = vec![[0.0; 3]; of.len()];
+    // SAFETY: an object is its id; the host writes three numbers for each.
+    unsafe {
+        host::objects_get_positions(
+            of.as_ptr().cast(),
+            of.len() as i32,
+            places.as_mut_ptr().cast(),
+        )
+    }
+    places
+}
+
+/// Put many objects somewhere at once; there are as many places as objects.
+pub fn set_positions(of: &[Object], places: &[[f32; 3]]) {
+    assert_eq!(of.len(), places.len(), "a place for each object");
+    // SAFETY: an object is its id; the host reads three numbers for each.
+    unsafe {
+        host::objects_set_positions(of.as_ptr().cast(), of.len() as i32, places.as_ptr().cast())
+    }
+}
+
+/// Where a ray begins and which way it goes.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ray {
+    pub from: [f32; 3],
+    pub way: [f32; 3],
+}
+
+/// What a ray met first.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hit {
+    /// None for a collider that is of no object.
+    pub object: Option<Object>,
+    pub distance: f32,
+    pub point: [f32; 3],
+    pub normal: [f32; 3],
+}
+
+/// Rays into the colliders of the scene.
+///
+/// ```rust,ignore
+/// let eyes = Rays::new(50.0).ignore(me);
+/// if let Some(hit) = eyes.cast(from, way) { … }
+/// let hits = eyes.cast_many(&rays);
+/// ```
+#[derive(Clone, Copy, Debug)]
+pub struct Rays {
+    distance: f32,
+    ignore: i64,
+    layers: u32,
+    triggers: bool,
+}
+
+impl Rays {
+    /// Rays of this length, that meet everything.
+    pub fn new(distance: f32) -> Self {
+        Self {
+            distance,
+            ignore: -1,
+            layers: u32::MAX,
+            triggers: true,
+        }
+    }
+
+    /// Go through this object: the one that looks.
+    pub fn ignore(self, object: Object) -> Self {
+        Self {
+            ignore: object.0,
+            ..self
+        }
+    }
+
+    /// Meet only colliders on one of these layers.
+    pub fn layers(self, layers: u32) -> Self {
+        Self { layers, ..self }
+    }
+
+    /// Whether triggers stop them.
+    pub fn triggers(self, triggers: bool) -> Self {
+        Self { triggers, ..self }
+    }
+
+    pub fn cast(self, from: [f32; 3], way: [f32; 3]) -> Option<Hit> {
+        self.cast_many(&[Ray { from, way }])[0]
+    }
+
+    /// What each of them meets. Many at once are much quicker than one after
+    /// another.
+    pub fn cast_many(self, rays: &[Ray]) -> Vec<Option<Hit>> {
+        let mut found = vec![[0u8; 40]; rays.len()];
+        // SAFETY: a ray is six numbers; the host writes 40 bytes for each.
+        unsafe {
+            host::scene_raycast(
+                rays.as_ptr().cast(),
+                rays.len() as i32,
+                self.distance,
+                self.ignore,
+                self.layers as i32,
+                self.triggers.into(),
+                found.as_mut_ptr().cast(),
+            )
+        }
+        found.iter().map(hit).collect()
+    }
+}
+
+fn hit(bytes: &[u8; 40]) -> Option<Hit> {
+    let mut id = [0; 8];
+    id.copy_from_slice(&bytes[..8]);
+    let id = i64::from_le_bytes(id);
+    let number = |at: usize| {
+        let at = 8 + at * 4;
+        f32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+    };
+    let distance = number(0);
+    (distance >= 0.0).then(|| Hit {
+        object: (id >= 0).then_some(Object(id)),
+        distance,
+        point: [1, 2, 3].map(number),
+        normal: [4, 5, 6].map(number),
+    })
 }
 
 /// An object of the scene by its id. The module needs `"permissions":

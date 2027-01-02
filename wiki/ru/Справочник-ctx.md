@@ -25,6 +25,8 @@
 | `distance_to(кто или точка)`, `direction_to(…)` | расстояние и направление |
 | `to_world(точка)`, `to_local(точка)`, `direction_to_world(v)`, `direction_to_local(v)` | перевод координат |
 
+Много объектов сразу: `ctx.get_positions(номера, места)` и `ctx.set_positions(номера, места)`, где `места` — `floats` по три числа на объект. На один объект выходит раз в пять дешевле, чем поле `position`.
+
 ## Любой объект: кто он
 
 | Поле | | Что это |
@@ -210,7 +212,7 @@
 | `ctx.move`, `ctx.simple_move` | М | контроллер персонажа: сдвиг за такт; скорость |
 | `ctx.add_force`, `ctx.add_torque` | М | сила на этот такт, как функции выше |
 
-Функции: `ctx.contact_with(id)`, `ctx.raycast(…)`, `ctx.raycast_all(…)`, `ctx.sphere_cast(…)`, `ctx.overlap_sphere(…)`, `ctx.can_see(id)`.
+Функции: `ctx.contact_with(id)`, `ctx.raycast(…)`, `ctx.raycast_many(…)`, `ctx.raycast_all(…)`, `ctx.sphere_cast(…)`, `ctx.overlap_sphere(…)`, `ctx.can_see(id)`.
 
 ## Ввод
 

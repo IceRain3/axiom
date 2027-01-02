@@ -2,6 +2,8 @@
 //! references, and the functions they have. Everything goes through
 //! [`Host`]; its lock is never held while a script runs.
 use crate::behaviors::{invoke, script_name, LogKind, Message, MAX_MESSAGES};
+use crate::buffers::{Buffer, Kind, Values};
+use crate::script_host::ManyHit;
 use crate::script_host::{
     lock, turned, want, Cell, Host, HostRequest, OneShot, Timer, CTX_KEYS, MAX_TIMERS, OBJECT_KEYS,
     REQUEST_KEYS,
@@ -24,19 +26,6 @@ pub(crate) struct Ctx {
 }
 
 impl Ctx {
-    pub fn new(script: usize, node: u32, other: Option<INT>) -> Self {
-        Self {
-            script,
-            node,
-            other,
-            locals: Default::default(),
-        }
-    }
-
-    pub fn take_locals(&self) -> Map {
-        std::mem::take(&mut *self.locals.lock().unwrap_or_else(PoisonError::into_inner))
-    }
-
     fn local(&self, key: &str) -> Option<Dynamic> {
         self.locals
             .lock()
@@ -146,11 +135,21 @@ fn write_ctx(cell: &Cell, ctx: &Ctx, key: &str, value: Dynamic) -> Outcome<()> {
 /// What an object method is called on: `ctx` or an object id.
 pub(crate) trait Target: Clone + Send + Sync + 'static {
     fn node(&self) -> INT;
+
+    /// A write to one that is not in the game.
+    fn gone(&self, error: Box<rhai::EvalAltResult>) -> Outcome<()> {
+        Err(error)
+    }
 }
 
 impl Target for Ctx {
     fn node(&self) -> INT {
         own_id(self.node)
+    }
+
+    /// A destroyed object's last functions may still write to it.
+    fn gone(&self, _: Box<rhai::EvalAltResult>) -> Outcome<()> {
+        Ok(())
     }
 }
 
@@ -187,6 +186,7 @@ pub(crate) fn register(engine: &mut Engine, cell: &Cell) {
     time(engine, cell);
     spawning(engine, cell);
     queries(engine, cell);
+    many(engine, cell);
     devices(engine, cell);
     hosting(engine, cell);
     random(engine, cell);
@@ -198,8 +198,140 @@ pub(crate) fn register(engine: &mut Engine, cell: &Cell) {
     crate::script_modules::register(engine, cell);
 }
 
+/// The place of an object, read and written more often than all else
+/// together: without looking for the name among those of the others.
+fn places<T: Target>(engine: &mut Engine, cell: &Cell) {
+    for (axis, key) in PLACE_KEYS[..3].iter().enumerate() {
+        let shared = cell.clone();
+        engine.register_get(*key, move |target: &mut T| -> Outcome<Dynamic> {
+            let host = lock(&shared);
+            Ok(host.axis(host.at(target.node())?, axis))
+        });
+        let shared = cell.clone();
+        engine.register_set(*key, move |target: &mut T, value: Dynamic| {
+            let mut host = lock(&shared);
+            match host.at(target.node()) {
+                Ok(index) => host.set_axis(index, axis, &value),
+                Err(error) => target.gone(error),
+            }
+        });
+    }
+    let shared = cell.clone();
+    engine.register_get(PLACE_KEYS[3], move |target: &mut T| -> Outcome<Vec3> {
+        let host = lock(&shared);
+        let index = host.at(target.node())?;
+        Ok(host.stage.world_of(index).w_axis.truncate())
+    });
+    let shared = cell.clone();
+    engine.register_set(PLACE_KEYS[3], move |target: &mut T, value: Dynamic| {
+        let mut host = lock(&shared);
+        match host.at(target.node()) {
+            Ok(index) => host.set_point(index, &value),
+            Err(error) => target.gone(error),
+        }
+    });
+}
+
+const PLACE_KEYS: [&str; 4] = ["x", "y", "z", "position"];
+
+/// Ids in a list of a script.
+fn ids(list: &Array) -> impl ExactSizeIterator<Item = Outcome<INT>> + '_ {
+    list.iter().map(|id| {
+        let id_ = id.as_int().ok();
+        want("the list", "of object ids", id, id_)
+    })
+}
+
+fn floats(name: &str, list: &Buffer) -> Outcome<()> {
+    match list.kind() {
+        Kind::Floats => Ok(()),
+        _ => fail(format!("{name} wants lists made with floats(…)")),
+    }
+}
+
+/// Many objects or rays in one call: what one of them costs is then the work
+/// itself and not the call.
+fn many(engine: &mut Engine, cell: &Cell) {
+    let shared = cell.clone();
+    engine.register_fn(
+        "set_positions",
+        move |_: &mut Ctx, objects: Array, places: Buffer| -> Outcome<()> {
+            floats("set_positions", &places)?;
+            let places = places.read();
+            let Values::Floats(places) = &*places else {
+                return Ok(());
+            };
+            lock(&shared).set_positions(ids(&objects), places)
+        },
+    );
+    let shared = cell.clone();
+    engine.register_fn(
+        "get_positions",
+        move |_: &mut Ctx, objects: Array, places: Buffer| -> Outcome<()> {
+            floats("get_positions", &places)?;
+            places.change(|places| match places {
+                Values::Floats(places) => lock(&shared).positions(ids(&objects), places),
+                _ => Ok(()),
+            })
+        },
+    );
+    fn cast(
+        cell: &Cell,
+        ctx: &Ctx,
+        [from, ways]: [Buffer; 2],
+        distance: &Dynamic,
+        options: Option<&Map>,
+    ) -> Outcome<Map> {
+        floats("raycast_many", &from)?;
+        floats("raycast_many", &ways)?;
+        let distance = want("raycast_many", "a distance", distance, number(distance))?;
+        let host = lock(cell);
+        let filter = host.filter(Some(ctx.node), options)?;
+        let hits = match (&*from.read(), &*ways.read()) {
+            (Values::Floats(from), Values::Floats(ways)) => {
+                host.raycast_many(from, ways, distance, filter)?
+            }
+            _ => Vec::new(),
+        };
+        let list = |of: &dyn Fn(&ManyHit) -> [f32; 3]| {
+            let all = hits.iter();
+            let all = all.flat_map(|hit| hit.as_ref().map_or([0.0; 3], of));
+            crate::script_host::told(Buffer::new(&host.memory, Values::Floats(all.collect())))
+                .map(Dynamic::from)
+        };
+        let distances = hits.iter().map(|hit| hit.map_or(-1.0, |hit| hit.distance));
+        let distances = Values::Floats(distances.collect());
+        let distances = crate::script_host::told(Buffer::new(&host.memory, distances))?;
+        let ids = hits.iter().map(|hit| hit.map_or(-1, |hit| hit.id));
+        let ids: Array = ids.map(Dynamic::from).collect();
+        let mut map = Map::new();
+        map.insert("ids".into(), Dynamic::from(ids));
+        map.insert("distances".into(), Dynamic::from(distances));
+        map.insert("points".into(), list(&|hit| hit.point)?);
+        map.insert("normals".into(), list(&|hit| hit.normal)?);
+        Ok(map)
+    }
+    let shared = cell.clone();
+    engine.register_fn(
+        "raycast_many",
+        move |ctx: &mut Ctx, from: Buffer, ways: Buffer, distance: Dynamic| {
+            cast(&shared, ctx, [from, ways], &distance, None)
+        },
+    );
+    let shared = cell.clone();
+    engine.register_fn(
+        "raycast_many",
+        move |ctx: &mut Ctx, from: Buffer, ways: Buffer, distance: Dynamic, options: Map| {
+            cast(&shared, ctx, [from, ways], &distance, Some(&options))
+        },
+    );
+}
+
 fn properties(engine: &mut Engine, cell: &Cell) {
-    for &key in OBJECT_KEYS.iter().chain(REQUEST_KEYS) {
+    places::<Ctx>(engine, cell);
+    places::<INT>(engine, cell);
+    let others = OBJECT_KEYS.iter().filter(|key| !PLACE_KEYS.contains(key));
+    for &key in others.chain(REQUEST_KEYS) {
         let shared = cell.clone();
         engine.register_get(key, move |target: &mut INT| -> Outcome<Dynamic> {
             let host = lock(&shared);
@@ -216,7 +348,8 @@ fn properties(engine: &mut Engine, cell: &Cell) {
             },
         );
     }
-    for &key in CTX_KEYS.iter().chain(OBJECT_KEYS).chain(REQUEST_KEYS) {
+    let all = CTX_KEYS.iter().chain(OBJECT_KEYS).chain(REQUEST_KEYS);
+    for &key in all.filter(|key| !PLACE_KEYS.contains(key)) {
         let shared = cell.clone();
         engine.register_get(key, move |ctx: &mut Ctx| read_ctx(&shared, ctx, key));
         let shared = cell.clone();
