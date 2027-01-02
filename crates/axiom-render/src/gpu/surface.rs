@@ -40,6 +40,19 @@ fn fast_present(modes: &[wgpu::PresentMode]) -> Option<wgpu::PresentMode> {
         .find(|mode| modes.contains(mode))
 }
 
+/// Keep compiled shaders in files: look for them in these folders, and put
+/// new ones into the last. Only Direct3D needs it; others keep their own.
+/// Call it before the first renderer is made.
+pub fn keep_shaders(read: Vec<std::path::PathBuf>, write: Option<std::path::PathBuf>) {
+    wgpu::hal::shader_store::keep_in(read, write);
+}
+
+/// How many shaders came from such files, and how many were compiled, since
+/// the program began.
+pub fn shader_counts() -> (usize, usize) {
+    wgpu::hal::shader_store::counts()
+}
+
 impl GpuContext {
     /// A device without any window, for offscreen rendering and tests.
     pub async fn headless() -> Result<Self> {

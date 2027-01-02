@@ -3,8 +3,8 @@ pub(crate) mod frames;
 pub(crate) mod surface;
 
 pub use self::frames::{ScreenTimes, Wake};
-pub use self::surface::GpuContext;
 use self::surface::GpuSurface;
+pub use self::surface::{keep_shaders, shader_counts, GpuContext};
 use crate::{Frame, Instance};
 use axiom_core::{Error, Result};
 use axiom_runtime::MAX_ENTITIES;

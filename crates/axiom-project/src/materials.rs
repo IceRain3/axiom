@@ -48,6 +48,14 @@ impl Project {
         Ok(())
     }
 
+    /// The shaders of the game its materials wear. One with an error is left
+    /// out: that is told when it is drawn with.
+    pub fn shaders(&self, root: &Path) -> Vec<axiom_render::shader::CustomShader> {
+        let all = self.surfaces.materials.values();
+        all.filter_map(|material| axiom_render::shader::surface_shader(root, material).ok()?)
+            .collect()
+    }
+
     /// Add a reusable named material and assign it to an object.
     pub fn stage_new_material(
         &self,

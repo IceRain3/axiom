@@ -182,6 +182,13 @@ pub(super) struct Taker {
 }
 
 impl Taker {
+    /// Whether nothing has to be waited for.
+    pub(super) fn ready(&self) -> bool {
+        [&self.take, &self.shrink, &self.reflect]
+            .into_iter()
+            .all(Building::ready)
+    }
+
     pub(super) fn new(device: &wgpu::Device) -> Self {
         let fragment = |binding, ty| wgpu::BindGroupLayoutEntry {
             binding,

@@ -3009,6 +3009,15 @@ pub struct Opening {
     pub load: Box<dyn FnOnce() -> Result<DesktopGame>>,
 }
 
+/// Compile the shaders a game draws with and keep them in a folder, for
+/// [`axiom_render::gpu::keep_shaders`]. Returns how many there are to keep.
+pub fn prepare_shaders(
+    folder: &std::path::Path,
+    shaders: &[axiom_render::shader::CustomShader],
+) -> Result<usize> {
+    pollster::block_on(axiom_render::gpu3d::prepare_shaders(folder, shaders))
+}
+
 /// Open a window, load the game while it shows a colour, and play.
 pub fn open(opening: Opening) -> Result<()> {
     // Worked out while the graphics card is waited for.

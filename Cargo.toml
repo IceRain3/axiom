@@ -21,7 +21,7 @@ members = [
     "crates/axiom-plugin-sdk",
     "crates/axiom-module-sdk",
 ]
-exclude = ["plugins"]
+exclude = ["plugins", "third_party"]
 resolver = "2"
 
 [workspace.package]
@@ -50,3 +50,7 @@ axiom-wasm = { path = "crates/axiom-wasm" }
 axiom-plugin-sdk = { path = "crates/axiom-plugin-sdk" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+# Keeps compiled shaders on the disk: see third_party/wgpu-hal/AXIOM.md.
+[patch.crates-io]
+wgpu-hal = { path = "third_party/wgpu-hal" }

@@ -120,6 +120,12 @@ impl PostProcess {
         }
     }
 
+    /// Wait until all of it is there.
+    pub(super) fn wait(&self) {
+        let all = [&self.extract, &self.blur_x, &self.blur_y, &self.composite];
+        all.into_iter().for_each(|pipeline| _ = pipeline.wait());
+    }
+
     pub(super) fn pending(&self) -> bool {
         [&self.extract, &self.blur_x, &self.blur_y, &self.composite]
             .iter()

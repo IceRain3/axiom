@@ -156,6 +156,10 @@ fn run() -> Result<()> {
     if let Some(folder) = axiom_project::cache_folder() {
         axiom_game::modules::keep_compiled_in(folder);
     }
+    // Those the build compiled, and what had to be compiled since.
+    let shaders = directory.join("shaders");
+    let kept = axiom_project::cache_folder().map(|folder| folder.join("shaders"));
+    axiom_render::gpu::keep_shaders(vec![shaders.clone()], kept);
     let package = Package {
         directory: directory.to_owned(),
         root,
@@ -206,6 +210,28 @@ fn run() -> Result<()> {
             );
             Ok(())
         }
-        _ => Err(Error("usage: axiom-player [--verify]".into())),
+        // At the end of a build: compile what the game draws with, so that
+        // no player waits for it.
+        [flag] if flag == "--prepare-shaders" => {
+            let project = first_scene(directory)?;
+            let scenes = project.linked_scenes(&package.root)?;
+            let mut all = std::collections::BTreeMap::new();
+            for project in std::iter::once(&project).chain(scenes.values()) {
+                for shader in project
+                    .for_play(&package.root)?
+                    .project
+                    .shaders(&package.root)
+                {
+                    all.insert(shader.source().to_owned(), shader);
+                }
+            }
+            let all: Vec<_> = all.into_values().collect();
+            let count = axiom_game::desktop::prepare_shaders(&shaders, &all)?;
+            println!("AXIOM shaders prepared: {count}");
+            Ok(())
+        }
+        _ => Err(Error(
+            "usage: axiom-player [--verify | --prepare-shaders]".into(),
+        )),
     }
 }

@@ -201,8 +201,8 @@ fn storage_type(read_only: bool) -> wgpu::BindingType {
 
 impl Pipelines {
     /// All but the sky, which most scenes show at once.
-    fn begin_rest(&self) {
-        for later in [
+    fn rest(&self) -> [&Building; 12] {
+        [
             &self.alpha,
             &self.sprite_alpha,
             &self.particles,
@@ -215,9 +215,11 @@ impl Pipelines {
             &self.vfx_alpha,
             &self.vfx_additive,
             &self.grid,
-        ] {
-            later.begin();
-        }
+        ]
+    }
+
+    fn begin_rest(&self) {
+        self.rest().into_iter().for_each(Building::begin_later);
     }
 }
 
@@ -505,6 +507,14 @@ impl EffectRenderer {
     pub(super) fn begin_rest(&mut self) {
         self.eager = true;
         self.pipelines.iter().for_each(Pipelines::begin_rest);
+    }
+
+    /// Build all there is for a format now.
+    pub(super) fn prepare(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat) {
+        let set = self.pipelines(device, format, 1);
+        let all = set.rest().into_iter().chain([&set.sky]);
+        all.clone().for_each(Building::begin);
+        all.for_each(|pipeline| _ = pipeline.wait());
     }
 
     /// Whether the sky of a set that was asked for is not there yet.

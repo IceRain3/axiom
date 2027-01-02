@@ -208,6 +208,7 @@ fn licences(root: &Path, files: &BTreeSet<PathBuf>) -> Result<Vec<PathBuf>> {
 
 /// Copy the validated asset dependencies and the folders the project names;
 /// no other directory. Tells where scripts put paths together.
+#[cfg(test)]
 pub(crate) fn stage(project: &Project, root: &Path, directory: &Path) -> Result<Vec<GluedPath>> {
     stage_with(project, root, directory, None)
 }
@@ -459,6 +460,12 @@ fn build(
                 .arg("--verify"),
             "package verification failed",
         )?;
+        // Without a graphics card, or where the graphics API keeps its own,
+        // the game compiles its shaders itself.
+        let _ = Command::new(&executable)
+            .current_dir(&directory)
+            .arg("--prepare-shaders")
+            .output();
         Ok(executable)
     })();
     if result.is_err() {

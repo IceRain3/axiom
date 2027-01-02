@@ -538,6 +538,22 @@ pub struct Uploader {
 /// ([`Uploader::take_effects`]).
 pub struct HeldEffects(BTreeMap<u32, effects::EffectTexture>);
 
+/// Compile the engine's shaders and these of a game, and keep them in a
+/// folder ([`crate::gpu::keep_shaders`]). Returns how many were compiled: none
+/// where the graphics API keeps its own.
+pub async fn prepare_shaders(folder: &std::path::Path, shaders: &[CustomShader]) -> Result<usize> {
+    let context = GpuContext::headless().await?;
+    if context.backend() != wgpu::Backends::DX12 {
+        return Ok(0);
+    }
+    crate::gpu::keep_shaders(Vec::new(), Some(folder.to_owned()));
+    let before = crate::gpu::shader_counts().1;
+    let format = wgpu::TextureFormat::Bgra8UnormSrgb;
+    let mut renderer = Renderer3d::offscreen(&context, format).await?;
+    renderer.prepare(shaders);
+    Ok(crate::gpu::shader_counts().1 - before)
+}
+
 /// Takes pictures for effects and the interface: the renderer, or a thread
 /// for a scene that is on its way.
 pub trait TextureTaker {
@@ -2174,11 +2190,6 @@ impl Renderer3d {
         let hdr = self.post_settings.enabled;
         self.pipelines.of(Kind::Plain, hdr).hurry();
         self.shadow_map.pipeline.hurry();
-        if self.looks_around() {
-            self.taker.take.hurry();
-            self.taker.shrink.hurry();
-            self.taker.reflect.hurry();
-        }
         let cutout = |mesh: &GpuMesh| mesh.settings.blend == Blend::Cutout;
         if self.meshes.entries.values().any(cutout) {
             self.shadow_map.cutout.hurry();
@@ -2198,15 +2209,22 @@ impl Renderer3d {
             let begun = pipelines.all().filter(|pipeline| pipeline.pending());
             begun.for_each(Building::hurry);
         }
+        // What surfaces reflect comes when it is there: the first picture does
+        // not wait for it.
+        if self.looks_around() {
+            self.taker.take.begin();
+            self.taker.shrink.begin();
+            self.taker.reflect.begin();
+        }
     }
 
     /// The first picture has been drawn: compile what others may need.
     pub fn compile_rest(&mut self) {
-        self.pipelines.now().for_each(Building::begin);
-        self.shadow_map.cutout.begin();
-        self.taker.take.begin();
-        self.taker.shrink.begin();
-        self.taker.reflect.begin();
+        self.pipelines.now().for_each(Building::begin_later);
+        self.shadow_map.cutout.begin_later();
+        self.taker.take.begin_later();
+        self.taker.shrink.begin_later();
+        self.taker.reflect.begin_later();
         self.effect_gpu.begin_rest();
         if self.can_skin() {
             self.skinner.pipeline().begin(&self.gpu.device);
@@ -2216,14 +2234,43 @@ impl Renderer3d {
             .pipeline(&self.gpu.device, self.gpu.config.format, textures);
     }
 
+    /// Compile all there may ever be a need for, and wait for it: so that the
+    /// compiled shaders are kept ([`crate::gpu::keep_shaders`]).
+    pub fn prepare(&mut self, shaders: &[CustomShader]) {
+        let device = self.gpu.device.clone();
+        for surface in [true, false] {
+            self.samples.set_surface(surface);
+            let own = shaders.iter().map(|shader| self.shared_shader(shader));
+            let own: Vec<Arc<MeshPipelines>> = own.collect();
+            let own = own.iter().map(|own| &**own);
+            let all = own.chain([&self.pipelines]).flat_map(MeshPipelines::now);
+            let all: Vec<Building> = all.cloned().collect();
+            all.iter().for_each(Building::begin);
+            // Whose shader has an error is told when it is worn.
+            all.iter().for_each(|pipeline| _ = pipeline.wait());
+        }
+        let taker = [&self.taker.take, &self.taker.shrink, &self.taker.reflect];
+        let shadows = [&self.shadow_map.pipeline, &self.shadow_map.cutout];
+        let others = taker.into_iter().chain(shadows);
+        others.clone().for_each(Building::begin);
+        others.for_each(|pipeline| _ = pipeline.wait());
+        let format = self.gpu.config.format;
+        PostProcess::new(&device, format).wait();
+        for format in [HDR_FORMAT, format] {
+            self.effect_gpu.prepare(&device, format);
+        }
+        if self.can_skin() {
+            self.skinner.pipeline().wait(&device);
+        }
+        let textures = self.effect_gpu.texture_layout();
+        _ = self.screen.pipeline(&device, format, textures).wait();
+    }
+
     /// Whether something the first picture needs is still being compiled.
     pub fn compiling(&self) -> bool {
         let hdr = self.post_settings.enabled;
         self.pipelines.of(Kind::Plain, hdr).pending()
             || self.shadow_map.pipeline.pending()
-            || self.taker.take.pending()
-            || self.taker.shrink.pending()
-            || self.taker.reflect.pending()
             || self.effect_gpu.compiling_sky()
             || self.post.as_ref().is_some_and(PostProcess::pending)
             || self
@@ -3322,6 +3369,7 @@ impl Renderer3d {
                     if samples > 1 {
                         targets.finish(&mut encoder, color_view);
                     }
+                    let looks = looks && (self.patient || self.taker.ready());
                     if let Some(history) = history.as_mut().filter(|_| looks) {
                         let source = Source {
                             view: color_view,

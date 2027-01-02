@@ -3986,6 +3986,7 @@ pub fn run_project(
     wasm: &Path,
 ) -> Result<()> {
     if let Some(folder) = axiom_project::cache_folder() {
+        axiom_render::gpu::keep_shaders(Vec::new(), Some(folder.join("shaders")));
         axiom_game::modules::keep_compiled_in(folder);
     }
     let mut app =

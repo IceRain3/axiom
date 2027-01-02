@@ -326,6 +326,11 @@ impl SkinPipeline {
         })
     }
 
+    /// Compile it now.
+    pub fn wait(&self, device: &wgpu::Device) {
+        self.get(device);
+    }
+
     /// Have a thread compile it, that no frame waits for it.
     pub fn begin(&self, device: &wgpu::Device) {
         if self.0.get().is_some() {

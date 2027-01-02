@@ -193,6 +193,17 @@ impl Building {
         }
     }
 
+    /// [`Self::begin`] when nothing else is to be done, by one thread that
+    /// rests as long as it works: nobody waits for it yet, and the game needs
+    /// the processor.
+    pub fn begin_later(&self) {
+        if !self.0.begun.swap(true, Ordering::Relaxed) {
+            let kiln = kiln();
+            hold(&kiln.later).push_back(Arc::downgrade(&self.0));
+            kiln.leisure.notify_one();
+        }
+    }
+
     /// [`Self::begin`] before all others: something waits for it.
     pub fn hurry(&self) {
         if self.done().is_none() {
@@ -212,6 +223,11 @@ impl Building {
     /// The same when it is known.
     pub fn done(&self) -> Option<&std::result::Result<wgpu::RenderPipeline, String>> {
         self.0.made.get()
+    }
+
+    /// Whether it may be used without waiting.
+    pub fn ready(&self) -> bool {
+        self.0.made.get().is_some()
     }
 
     /// Whether a thread is at it or will be.
@@ -240,7 +256,34 @@ impl Deref for Building {
 struct Kiln {
     waiting: Mutex<VecDeque<Weak<Slot>>>,
     more: Condvar,
+    /// See [`Building::begin_later`].
+    later: Mutex<VecDeque<Weak<Slot>>>,
+    leisure: Condvar,
 }
+
+/// The next in a line, once there is one.
+fn next(line: &Mutex<VecDeque<Weak<Slot>>>, more: &Condvar) -> Weak<Slot> {
+    let mut waiting = hold(line);
+    loop {
+        if let Some(next) = waiting.pop_front() {
+            return next;
+        }
+        waiting = more.wait(waiting).unwrap_or_else(PoisonError::into_inner);
+    }
+}
+
+/// Build one, unless nobody needs it any more.
+fn work(next: &Weak<Slot>) {
+    if let Some(slot) = next.upgrade() {
+        let work = std::panic::AssertUnwindSafe(|| {
+            slot.wait();
+        });
+        let _ = std::panic::catch_unwind(work);
+    }
+}
+
+/// Longest rest after one that took long.
+const MOST_REST: std::time::Duration = std::time::Duration::from_secs(2);
 
 fn hold(waiting: &Mutex<VecDeque<Weak<Slot>>>) -> std::sync::MutexGuard<'_, VecDeque<Weak<Slot>>> {
     waiting.lock().unwrap_or_else(PoisonError::into_inner)
@@ -253,6 +296,8 @@ fn kiln() -> &'static Kiln {
     let kiln = KILN.get_or_init(|| Kiln {
         waiting: Mutex::default(),
         more: Condvar::new(),
+        later: Mutex::default(),
+        leisure: Condvar::new(),
     });
     STARTED.call_once(|| {
         let processors = std::thread::available_parallelism().map_or(2, usize::from);
@@ -260,30 +305,81 @@ fn kiln() -> &'static Kiln {
             let started = std::thread::Builder::new()
                 .name("axiom-shaders".into())
                 .spawn(move || loop {
-                    let mut waiting = hold(&kiln.waiting);
-                    let next = loop {
-                        if let Some(next) = waiting.pop_front() {
-                            break next;
-                        }
-                        waiting = kiln
-                            .more
-                            .wait(waiting)
-                            .unwrap_or_else(PoisonError::into_inner);
-                    };
-                    drop(waiting);
-                    // Nobody may need it any more.
-                    if let Some(slot) = next.upgrade() {
-                        let work = std::panic::AssertUnwindSafe(|| {
-                            slot.wait();
-                        });
-                        let _ = std::panic::catch_unwind(work);
-                    }
+                    work(&next(&kiln.waiting, &kiln.more));
                 });
             // Whoever needs a pipeline builds it then.
             if let Err(error) = started {
                 eprintln!("a thread for shaders did not start: {error}");
             }
         }
+        let started = std::thread::Builder::new()
+            .name("axiom-shaders-later".into())
+            .spawn(move || {
+                // Without it the rests are all there is.
+                let _ = thread_priority::set_current_thread_priority(
+                    thread_priority::ThreadPriority::Min,
+                );
+                loop {
+                    let next = next(&kiln.later, &kiln.leisure);
+                    let start = std::time::Instant::now();
+                    work(&next);
+                    std::thread::sleep(start.elapsed().min(MOST_REST));
+                }
+            });
+        if let Err(error) = started {
+            eprintln!("a thread for shaders did not start: {error}");
+        }
     });
     kiln
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What is only wanted some day is built one by one, with rests.
+    #[test]
+    fn what_can_wait_does_not_take_all_processors() {
+        let Ok(context) = pollster::block_on(super::super::GpuContext::headless()) else {
+            eprintln!("no GPU adapter; skipped");
+            return;
+        };
+        let device = &context.device;
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: None,
+            bind_group_layouts: &[],
+            push_constant_ranges: &[],
+        });
+        let source = "@vertex fn vs() -> @builtin(position) vec4<f32> { return vec4<f32>(); }";
+        let recipe = Recipe {
+            label: "test",
+            module: Module::new(device, "test", source),
+            layout,
+            vertex: "vs",
+            buffers: Vec::new(),
+            cull: None,
+            depth: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: true,
+                depth_compare: wgpu::CompareFunction::Less,
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            fragment: None,
+            samples: 1,
+            targets: 0,
+            beside: None,
+        };
+        let all: Vec<Building> = (0..4).map(|_| Building::new(recipe.clone())).collect();
+        assert!(all.iter().all(|one| !one.pending() && !one.ready()));
+        all.iter().for_each(Building::begin_later);
+        // Whoever needs one before its turn has it.
+        all[3].hurry();
+        assert!(all[3].wait().is_ok());
+        let start = std::time::Instant::now();
+        while !all.iter().all(Building::ready) {
+            assert!(start.elapsed().as_secs() < 60, "none was forgotten");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
 }

@@ -20,6 +20,7 @@ Send the whole folder. The other computer needs no editor, plugins or Rust.
 3. It copies them and checks the game again, now from the new folder. Beside the pictures of materials it puts packed copies for the graphics card (`wall.png.colors.axpic`), when a side has at least 128 pixels and is a multiple of 4. With them a picture takes a quarter of the video memory and the game opens sooner, as there is nothing to unpack. A picture of 4096 × 4096 adds 22 MB to the game. The first build packs, the next ones take what is there. A graphics card without these formats takes the picture itself.
 4. It compiles `axiom-player`, a small program that can only play.
 5. It runs the finished game with the `--verify` key. Only then does the build count as done.
+6. On Windows it runs the game once more with the `--prepare-shaders` key: the engine's shaders and yours are compiled and put into the folder `shaders` beside the game. The game works without it too, but compiles them itself at its first start and opens later. Without a graphics card on the computer this step is left out.
 
 ## Checking without a build
 
