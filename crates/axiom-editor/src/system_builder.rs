@@ -209,6 +209,17 @@ fn licences(root: &Path, files: &BTreeSet<PathBuf>) -> Result<Vec<PathBuf>> {
 /// Copy the validated asset dependencies and the folders the project names;
 /// no other directory. Tells where scripts put paths together.
 pub(crate) fn stage(project: &Project, root: &Path, directory: &Path) -> Result<Vec<GluedPath>> {
+    stage_with(project, root, directory, None)
+}
+
+/// The same; packed pictures are taken from a folder and kept there for the
+/// next build.
+fn stage_with(
+    project: &Project,
+    root: &Path,
+    directory: &Path,
+    packed: Option<&Path>,
+) -> Result<Vec<GluedPath>> {
     let settings = axiom_project::ProjectSettings::load(root)?;
     let input = settings.compile_input()?;
     let root = root.canonicalize().map_err(io)?;
@@ -247,7 +258,7 @@ pub(crate) fn stage(project: &Project, root: &Path, directory: &Path) -> Result<
     paths.extend(licences(&root, &paths)?);
     let dest = directory.join("assets");
     std::fs::create_dir(&dest).map_err(io)?;
-    for path in paths {
+    for path in &paths {
         if path.as_os_str().is_empty()
             || path
                 .components()
@@ -255,11 +266,11 @@ pub(crate) fn stage(project: &Project, root: &Path, directory: &Path) -> Result<
         {
             return Err(Error("invalid package resource path".into()));
         }
-        let source = root.join(&path).canonicalize().map_err(io)?;
+        let source = root.join(path).canonicalize().map_err(io)?;
         if !source.starts_with(&root) || !source.is_file() {
             return Err(Error("package resource escapes asset root".into()));
         }
-        let output = dest.join(&path);
+        let output = dest.join(path);
         if let Some(parent) = output.parent() {
             std::fs::create_dir_all(parent).map_err(io)?;
         }
@@ -284,7 +295,22 @@ pub(crate) fn stage(project: &Project, root: &Path, directory: &Path) -> Result<
         packaged.shutdown()?;
     }
     let validated = project.validate_assets(&dest)?;
-    project.save_new(&directory.join("project.ascene"), &validated)?;
+    let own = directory.join("project.ascene");
+    project.save_new(&own, &validated)?;
+    // Last, so that all before looked at the pictures themselves.
+    let mut pictures = BTreeSet::new();
+    let named = paths.iter().map(|path| dest.join(path));
+    for file in named.chain([own]) {
+        let extension = file.extension().and_then(|own| own.to_str());
+        if matches!(extension, Some("ascene" | "aprefab" | "amat" | "json")) {
+            // Some other .json may be anything.
+            let value = std::fs::read(&file).map_err(io)?;
+            if let Ok(value) = serde_json::from_slice(&value) {
+                axiom_assets::packed::meanings(&value, &mut pictures);
+            }
+        }
+    }
+    axiom_assets::packed::write_beside(&dest, &pictures, packed)?;
     Ok(glued)
 }
 
@@ -366,10 +392,10 @@ fn build(
     let product = axiom_project::ProjectSettings::load(root)?.product_name;
     let directory = new_folder(&builds, &product, &axiom_game::app::time_for_name())?;
     let result = (|| {
-        let glued = stage(project, root, &directory)?;
+        let target = workspace.join("target");
+        let glued = stage_with(project, root, &directory, Some(&target.join("pictures")))?;
         // Whoever started it may not listen any more.
         let _ = warn.send(glued);
-        let target = workspace.join("target");
         let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
         // Gamepads come in when an action is bound to one or the player may
         // choose keys (on Linux they need the libudev development package).
@@ -605,6 +631,54 @@ mod tests {
         assert!(directory.join("assets/textures/checker.ppm").is_file());
         std::fs::remove_dir_all(directory).unwrap();
         result.unwrap();
+    }
+
+    /// Graphics cards take pictures in blocks: a build makes them.
+    #[test]
+    fn package_has_packed_pictures_beside_the_large_ones() {
+        use axiom_assets::packed::{beside, Meaning, Packed};
+        use axiom_assets::surfaces::{SurfaceMaterial, SurfaceShader};
+        let base = std::env::temp_dir().join(format!("axiom-blocks-{}", std::process::id()));
+        let root = base.join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        for (name, side) in [("wall.png", 256), ("lean.png", 128), ("dot.png", 16)] {
+            let image = image::RgbaImage::from_pixel(side, side, image::Rgba([90, 120, 255, 255]));
+            image.save(root.join(name)).unwrap();
+        }
+        let mut session = ProjectSession::new(&root).unwrap();
+        session.request_add_object(None);
+        let request = session.take_add_request().unwrap();
+        let cube = crate::object_catalog::ObjectType::Mesh(Primitive::Cube);
+        session.add_object(request, cube).unwrap();
+        let node = session.selected().unwrap();
+        let material = SurfaceMaterial {
+            shader: SurfaceShader::Standard,
+            albedo: Some("wall.png".into()),
+            normal: Some("lean.png".into()),
+            emissive_map: Some("dot.png".into()),
+            ..Default::default()
+        };
+        let project = session.project();
+        let project = project
+            .stage_new_material(node, "Wall".into(), material)
+            .unwrap();
+        let directory = base.join("game");
+        std::fs::create_dir(&directory).unwrap();
+        let kept = base.join("kept");
+        stage_with(&project, &root, &directory, Some(&kept)).unwrap();
+        let assets = directory.join("assets");
+        let wall = beside(&assets.join("wall.png"), Meaning::Colors);
+        assert_eq!(Packed::size_of(&wall).unwrap(), [256, 256]);
+        assert!(beside(&assets.join("lean.png"), Meaning::Normals).is_file());
+        assert!(!beside(&assets.join("dot.png"), Meaning::Colors).exists());
+        assert!(
+            assets.join("wall.png").is_file(),
+            "for cards without blocks"
+        );
+        // The project itself has none.
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 3);
+        assert_eq!(std::fs::read_dir(&kept).unwrap().count(), 2);
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     /// A script that puts a path together is told of, until the folder goes

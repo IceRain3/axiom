@@ -43,6 +43,7 @@ use crate::scene3d::{in_front, Camera3d, Frame3d, Instance3d};
 use crate::shader::{CustomShader, BUILTIN};
 use crate::shadows::{ShadowSettings, SHADOW_CASCADES};
 use crate::visibility::{Bounds, Frustum};
+use axiom_assets::packed::{Meaning, Packed};
 use axiom_assets::{Asset, Blend, MaterialSettings, Picture, Sides, Texture};
 use axiom_core::fog::Fog;
 use axiom_core::{Error, Result};
@@ -323,14 +324,14 @@ struct GpuPicture {
 /// Keeps a picture on the card for meshes that come later
 /// ([`Renderer3d::hold_picture`]).
 pub struct HeldPicture {
-    key: (u64, bool),
+    key: (u64, Meaning),
     _picture: Arc<GpuPicture>,
 }
 
 /// The pictures meshes have, by picture and by whether they are colours.
 #[derive(Default)]
 struct GpuPictures {
-    known: HashMap<(u64, bool), Weak<GpuPicture>>,
+    known: HashMap<(u64, Meaning), Weak<GpuPicture>>,
     way: PictureWay,
     /// How materials look at them.
     sampler: Option<wgpu::Sampler>,
@@ -357,8 +358,22 @@ impl PictureWay {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         picture: &Arc<Picture>,
-        colors: bool,
+        meaning: Meaning,
     ) -> Result<Arc<GpuPicture>> {
+        if context.takes_packed() {
+            // A broken one is as good as none: the picture itself is there.
+            if let Some(Ok(packed)) = picture.packed(meaning) {
+                let texture = self.packed(context, device, queue, &packed);
+                picture.release();
+                return Ok(Arc::new(GpuPicture {
+                    texture,
+                    size: [packed.width, packed.height],
+                    file: Some(picture.clone()),
+                    shared: false.into(),
+                }));
+            }
+        }
+        let colors = meaning == Meaning::Colors;
         let pixels = picture.pixels()?;
         pixels.validate()?;
         let fitted = &*context.fit(&pixels);
@@ -405,13 +420,8 @@ impl PictureWay {
             size,
         );
         // Each picture waits in a copy of its own until the next work.
-        self.waiting += fitted.rgba.len();
         let smaller = (levels > 1).then(|| self.halver.fill(device, &texture));
-        if smaller.is_some() || self.waiting > Self::MOST_WAITING {
-            self.waiting = 0;
-            queue.submit(smaller);
-            device.poll(wgpu::Maintain::Poll);
-        }
+        self.wait(device, queue, fitted.rgba.len(), smaller);
         picture.release();
         let known = Arc::new(GpuPicture {
             texture,
@@ -421,6 +431,96 @@ impl PictureWay {
         });
         Ok(known)
     }
+
+    /// So many bytes wait in a copy for the card. When they are too many it
+    /// takes them now: else the copies of all pictures would be there at once,
+    /// and the driver keeps the room they had.
+    fn wait(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        bytes: usize,
+        work: Option<wgpu::CommandBuffer>,
+    ) {
+        self.waiting += bytes;
+        if self.waiting > Self::MOST_WAITING {
+            self.waiting = 0;
+            let given = queue.submit(work);
+            device.poll(wgpu::Maintain::WaitForSubmissionIndex(given));
+        } else if work.is_some() {
+            queue.submit(work);
+            device.poll(wgpu::Maintain::Poll);
+        }
+    }
+
+    /// Give the card a picture in blocks with its smaller copies.
+    fn packed(
+        &mut self,
+        context: &GpuContext,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        packed: &Packed,
+    ) -> wgpu::Texture {
+        use axiom_assets::packed::{blocks, halved, levels};
+        let all = levels(packed.width, packed.height);
+        // The card may take no picture as large as this. Those made of whole
+        // blocks are, until a side is below four.
+        let fits = |level: &u32| {
+            let side = halved(packed.width.max(packed.height), *level);
+            side <= context.side()
+        };
+        let first = (0..all).find(fits).unwrap_or(0);
+        let size = |level: u32| {
+            let side = |side| halved(side, first + level);
+            [side(packed.width), side(packed.height)]
+        };
+        let [width, height] = size(0).map(|side| side.next_multiple_of(4));
+        if first > 0 {
+            context.note_smaller([packed.width, packed.height], [width, height]);
+        }
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("Axiom packed picture"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: (all - first).min(mips::levels(width, height)),
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: match packed.meaning {
+                Meaning::Colors => wgpu::TextureFormat::Bc7RgbaUnormSrgb,
+                Meaning::Numbers => wgpu::TextureFormat::Bc7RgbaUnorm,
+                Meaning::Normals => wgpu::TextureFormat::Bc5RgUnorm,
+            },
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        for level in 0..texture.mip_level_count() {
+            let [across, down] = size(level).map(blocks);
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &texture,
+                    mip_level: level,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                packed.level(first + level),
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(across * 16),
+                    rows_per_image: Some(down),
+                },
+                wgpu::Extent3d {
+                    width: across * 4,
+                    height: down * 4,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+        self.wait(device, queue, packed.blocks.len(), None);
+        texture
+    }
 }
 
 /// Gives pictures and meshes to the card from another thread, for a renderer
@@ -428,7 +528,7 @@ impl PictureWay {
 pub struct Uploader {
     context: GpuContext,
     way: PictureWay,
-    made: HashMap<(u64, bool), Arc<GpuPicture>>,
+    made: HashMap<(u64, Meaning), Arc<GpuPicture>>,
     skins: skin::SkinPipeline,
     effects: effects::EffectUploader,
     held: BTreeMap<u32, effects::EffectTexture>,
@@ -533,8 +633,14 @@ impl Uploader {
         HeldEffects(std::mem::take(&mut self.held))
     }
 
-    pub fn picture(&mut self, picture: &Arc<Picture>, colors: bool) -> Result<HeldPicture> {
-        let key = (picture.id(), colors);
+    /// See [`Renderer3d::hold_picture`].
+    pub fn picture(
+        &mut self,
+        picture: &Arc<Picture>,
+        meaning: impl Into<Meaning>,
+    ) -> Result<HeldPicture> {
+        let meaning = meaning.into();
+        let key = (picture.id(), meaning);
         let made = match self.made.get(&key) {
             Some(made) => {
                 made.shared.store(true, Relaxed);
@@ -543,7 +649,7 @@ impl Uploader {
             None => {
                 let context = &self.context;
                 let (device, queue) = (&context.device, &context.queue);
-                let made = self.way.picture(context, device, queue, picture, colors)?;
+                let made = self.way.picture(context, device, queue, picture, meaning)?;
                 self.made.insert(key, made.clone());
                 made
             }
@@ -586,16 +692,16 @@ impl GpuPictures {
         &mut self,
         gpu: &GpuSurface,
         picture: &Arc<Picture>,
-        colors: bool,
+        meaning: Meaning,
     ) -> Result<Arc<GpuPicture>> {
-        let key = (picture.id(), colors);
+        let key = (picture.id(), meaning);
         if let Some(known) = self.known.get(&key).and_then(Weak::upgrade) {
             known.shared.store(true, Relaxed);
             return Ok(known);
         }
         let known = self
             .way
-            .picture(&gpu.context, &gpu.device, &gpu.queue, picture, colors)?;
+            .picture(&gpu.context, &gpu.device, &gpu.queue, picture, meaning)?;
         self.known.retain(|_, known| known.strong_count() > 0);
         self.known.insert(key, Arc::downgrade(&known));
         Ok(known)
@@ -795,14 +901,30 @@ impl GpuMesh {
         let white = Picture::white();
         let normal = asset.and_then(|asset| asset.normal_texture.as_ref());
         let texture = asset.map_or(&white, |asset| &asset.texture);
-        let base = pictures.get(gpu, texture, true)?;
+        let base = pictures.get(gpu, texture, Meaning::Colors)?;
         let own = asset.map(|asset| asset.maps.clone()).unwrap_or_default();
         let maps = [
-            pictures.get(gpu, normal.unwrap_or(&NEUTRAL), false)?,
-            pictures.get(gpu, own.metallic.as_ref().unwrap_or(&white), false)?,
-            pictures.get(gpu, own.roughness.as_ref().unwrap_or(&white), false)?,
-            pictures.get(gpu, own.emissive.as_ref().unwrap_or(&white), true)?,
-            pictures.get(gpu, own.occlusion.as_ref().unwrap_or(&white), false)?,
+            pictures.get(gpu, normal.unwrap_or(&NEUTRAL), Meaning::Normals)?,
+            pictures.get(
+                gpu,
+                own.metallic.as_ref().unwrap_or(&white),
+                Meaning::Numbers,
+            )?,
+            pictures.get(
+                gpu,
+                own.roughness.as_ref().unwrap_or(&white),
+                Meaning::Numbers,
+            )?,
+            pictures.get(
+                gpu,
+                own.emissive.as_ref().unwrap_or(&white),
+                Meaning::Colors,
+            )?,
+            pictures.get(
+                gpu,
+                own.occlusion.as_ref().unwrap_or(&white),
+                Meaning::Numbers,
+            )?,
         ];
         if let Some(normal) = asset.and_then(|asset| asset.material.normal_map.as_ref()) {
             normal.validate()?;
@@ -1917,10 +2039,15 @@ impl Renderer3d {
 
     /// Give the card a picture before the meshes that show it: they find it
     /// there, also after [`Self::start_over`], as long as it is held.
-    /// `colors` is false for normals and other numbers.
-    pub fn hold_picture(&mut self, picture: &Arc<Picture>, colors: bool) -> Result<HeldPicture> {
-        let key = (picture.id(), colors);
-        let picture = self.pictures.get(&self.gpu, picture, colors)?;
+    /// Whether they are colours tells as much as is needed of all but normals.
+    pub fn hold_picture(
+        &mut self,
+        picture: &Arc<Picture>,
+        meaning: impl Into<Meaning>,
+    ) -> Result<HeldPicture> {
+        let meaning = meaning.into();
+        let key = (picture.id(), meaning);
+        let picture = self.pictures.get(&self.gpu, picture, meaning)?;
         Ok(HeldPicture {
             key,
             _picture: picture,
@@ -6452,6 +6579,110 @@ mod tests {
         assert_eq!(base.texture.mip_level_count(), 1);
     }
 
+    /// A built game has pictures in blocks: they look as the pictures do, and
+    /// take a quarter of the card.
+    #[test]
+    fn packed_pictures_look_like_the_pictures_themselves() {
+        use axiom_assets::packed::{write_beside, Meaning};
+        let Ok(context) = pollster::block_on(GpuContext::headless()) else {
+            eprintln!("no GPU adapter; skipped");
+            return;
+        };
+        if !context.takes_packed() {
+            eprintln!("this adapter takes no packed pictures; skipped");
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("axiom-blocks-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let write = |name: &str, color: &dyn Fn(f32, f32) -> [f32; 3]| {
+            let mut bytes = b"P6 256 256 255 ".to_vec();
+            for at in 0..256 * 256 {
+                let color = color((at % 256) as f32, (at / 256) as f32);
+                bytes.extend(color.map(|part| (part * 255.0 + 0.5) as u8));
+            }
+            std::fs::write(root.join(name), bytes).unwrap();
+        };
+        write("wall.ppm", &|x, y| {
+            let on = ((x / 32.0).floor() + (y / 32.0).floor()) % 2.0;
+            [0.2 + 0.6 * on, 0.3 + 0.3 * (x * 0.05).sin().abs(), 0.4]
+        });
+        write("wall_n.ppm", &|x, y| {
+            let (a, b) = ((x * 0.1).sin() * 0.4, (y * 0.1).cos() * 0.4);
+            let z = (1.0f32 - a * a - b * b).sqrt();
+            [a, b, z].map(|part| part * 0.5 + 0.5)
+        });
+        write("rough.ppm", &|x, _| [x / 255.0; 3]);
+        let mut look = || {
+            let format = wgpu::TextureFormat::Rgba8Unorm;
+            let mut renderer = pollster::block_on(Renderer3d::offscreen(&context, format)).unwrap();
+            let mut asset = axiom_assets::builtin::Primitive::Quad.asset().unwrap();
+            asset.texture = Picture::read(&root.join("wall.ppm")).unwrap();
+            asset.normal_texture = Some(Picture::read(&root.join("wall_n.ppm")).unwrap());
+            asset.maps.roughness = Some(Picture::read(&root.join("rough.ppm")).unwrap());
+            asset.material.pbr = Some(axiom_assets::PbrMaterial {
+                metallic: 0.0,
+                roughness: 1.0,
+                emissive: [0.0; 3],
+            });
+            asset.material.normal_map = Some(axiom_assets::NormalMap {
+                texture: "wall_n.ppm".into(),
+                strength: 1.0,
+                flip_y: false,
+            });
+            let mesh = renderer.upload_asset(&asset).unwrap();
+            let held = asset.pictures().filter(|picture| picture.is_held()).count();
+            assert_eq!(held, 0, "nothing stays in memory");
+            let own = renderer.meshes.get(mesh).unwrap();
+            let formats = [&own.base, &own.maps[0], &own.maps[2]].map(|own| own.texture.format());
+            let sizes = [1.0, 6.0].map(|far| {
+                let quad = Instance3d {
+                    model: Mat4::from_rotation_y(0.3).to_cols_array_2d(),
+                    color: [1.0; 4],
+                    values: [0.0; 4],
+                    glow: [0.0; 4],
+                };
+                let camera = Camera3d {
+                    eye: [0.0, 0.0, far],
+                    target: [0.0; 3],
+                    ..Default::default()
+                };
+                let mut target = None;
+                renderer
+                    .render_to(&mut target, [128, 128], &[(mesh, &[quad])], &camera)
+                    .unwrap();
+                read_pixels(&context, target.as_ref().unwrap())
+            });
+            (formats, sizes)
+        };
+        let (plain, before) = look();
+        let all = [
+            ("wall.ppm", Meaning::Colors),
+            ("wall_n.ppm", Meaning::Normals),
+            ("rough.ppm", Meaning::Numbers),
+        ];
+        let all = all.map(|(name, meaning)| (name.to_owned(), meaning));
+        assert_eq!(write_beside(&root, &all.into(), None).unwrap(), 3);
+        let (packed, after) = look();
+        use wgpu::TextureFormat::{Bc5RgUnorm, Bc7RgbaUnorm, Bc7RgbaUnormSrgb, Rgba8UnormSrgb};
+        assert_eq!(plain[0], Rgba8UnormSrgb);
+        assert_eq!(packed, [Bc7RgbaUnormSrgb, Bc5RgUnorm, Bc7RgbaUnorm]);
+        for (before, after) in before.iter().zip(&after) {
+            let apart = |a: &[u8; 4], b: &[u8; 4]| {
+                let all = a.iter().zip(b);
+                all.map(|(a, b)| u32::from(a.abs_diff(*b)))
+                    .max()
+                    .unwrap_or(0)
+            };
+            let all: Vec<u32> = before.iter().zip(after).map(|(a, b)| apart(a, b)).collect();
+            let mean = all.iter().sum::<u32>() as f32 / all.len() as f32;
+            let most = all.iter().max().unwrap();
+            assert!(mean < 1.5 && *most < 40, "{mean} {most}");
+            let seen: u32 = before.iter().map(|pixel| u32::from(pixel[0])).sum();
+            assert!(seen > 1000, "something is seen");
+        }
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     /// Materials of one file have one picture on the card, and none in
     /// memory; a film on one of them leaves the others alone.
     #[test]
@@ -6494,7 +6725,7 @@ mod tests {
         for handle in handles {
             renderer.unload_asset(handle).unwrap();
         }
-        let known = renderer.pictures.known.get(&(id, true));
+        let known = renderer.pictures.known.get(&(id, Meaning::Colors));
         assert_eq!(known.unwrap().strong_count(), 0, "nothing is kept");
     }
 

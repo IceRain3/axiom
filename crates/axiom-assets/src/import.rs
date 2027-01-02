@@ -53,16 +53,26 @@ mod resolve_tests {
 }
 
 pub(crate) fn read(path: &Path, limit: u64) -> Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    std::fs::File::open(path)
-        .map_err(io_error)?
-        .take(limit + 1)
+    let file = std::fs::File::open(path).map_err(io_error)?;
+    let size = file.metadata().map_or(0, |meta| meta.len());
+    let mut bytes = Vec::with_capacity(size.min(limit) as usize);
+    file.take(limit + 1)
         .read_to_end(&mut bytes)
         .map_err(io_error)?;
     if bytes.len() as u64 > limit {
-        return Err(Error("asset file exceeds byte limit".into()));
+        return Err(too_large(size.max(limit + 1), limit));
     }
     Ok(bytes)
+}
+
+/// What to say of a file that is larger than it may be.
+pub(crate) fn too_large(size: u64, limit: u64) -> Error {
+    let mib = |bytes: u64| bytes as f64 / f64::from(1 << 20);
+    Error(format!(
+        "the file has {:.1} MiB, {} MiB is the most one is read with: save it smaller, or in parts",
+        mib(size).max(mib(limit) + 0.1),
+        mib(limit).ceil()
+    ))
 }
 
 /// The largest number a model may have in it.
@@ -287,8 +297,11 @@ pub fn picture_size(file: &std::path::Path) -> Result<[u32; 2]> {
 }
 
 pub fn decode_texture(bytes: &[u8]) -> Result<Texture> {
-    if bytes.len() > 16 * 1024 * 1024 {
-        return Err(Error("texture exceeds byte limit".into()));
+    if bytes.len() as u64 > crate::picture::MAX_FILE_BYTES {
+        return Err(too_large(
+            bytes.len() as u64,
+            crate::picture::MAX_FILE_BYTES,
+        ));
     }
     let mut reader = image::ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
@@ -335,6 +348,16 @@ mod tests {
         small.validate().unwrap();
         assert_eq!((small.rgba[0], small.rgba[299 * 4]), (200, 40));
         assert_eq!(texture.fitted(1).rgba.len(), 4);
+    }
+
+    #[test]
+    fn a_file_that_is_too_large_says_how_large_it_may_be() {
+        let path = std::env::temp_dir().join(format!("axiom-large-{}", std::process::id()));
+        std::fs::write(&path, vec![0; (3 << 20) + 200_000]).unwrap();
+        assert_eq!(read(&path, 4 << 20).unwrap().len(), (3 << 20) + 200_000);
+        let error = read(&path, 2 << 20).unwrap_err().0;
+        assert!(error.contains("has 3.2 MiB, 2 MiB is the most"), "{error}");
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]

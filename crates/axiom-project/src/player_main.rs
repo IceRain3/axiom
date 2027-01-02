@@ -17,12 +17,16 @@ struct Package {
     checks: bool,
 }
 
-type Playable = (Project, GameRuntime);
+/// A started scene, and its pictures until the game has them.
+type Playable = (Project, GameRuntime, Vec<Arc<axiom_assets::Picture>>);
 
 impl Package {
     /// The scene with the prefabs its scripts create, started.
     fn start(&self, project: &Project) -> Result<Playable> {
+        let mut pictures = project.read_pictures(&self.root);
         let playable = project.for_play(&self.root)?;
+        // Those of prefabs come later.
+        pictures.extend(playable.project.read_pictures(&self.root));
         for warning in &playable.warnings {
             eprintln!("AXIOM: {warning}");
         }
@@ -30,11 +34,11 @@ impl Package {
             .project
             .start_project_game(&self.root, &self.input)?;
         self.settings.apply(&mut runtime, self.checks);
-        Ok((playable.project, runtime))
+        Ok((playable.project, runtime, pictures))
     }
 
     /// A started scene with its pictures and meshes, on any thread.
-    fn load(&self, (project, mut runtime): Playable) -> Result<(Project, LoadedGame)> {
+    fn load(&self, (project, mut runtime, _pictures): Playable) -> Result<(Project, LoadedGame)> {
         let desktop = match project.project_desktop_settings(&self.settings, &self.input) {
             Ok(desktop) => desktop,
             Err(error) => {
@@ -189,7 +193,7 @@ fn run() -> Result<()> {
             let project = first_scene(directory)?;
             let scenes = project.linked_scenes(&package.root)?;
             for project in std::iter::once(&project).chain(scenes.values()) {
-                let (playable, mut runtime) = package.start(project)?;
+                let (playable, mut runtime, _) = package.start(project)?;
                 playable.validate_images()?;
                 runtime.advance(axiom_game::FIXED_DT)?;
                 runtime.shutdown()?;

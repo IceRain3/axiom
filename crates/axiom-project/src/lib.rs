@@ -542,6 +542,12 @@ impl Project {
             .validate_images(axiom_game::particles::images(particles))
     }
 
+    /// Read the pictures of the materials, several at once, and keep them for
+    /// whoever needs them next: see [`axiom_assets::surfaces::MaterialLibrary::read_pictures`].
+    pub fn read_pictures(&self, root: &Path) -> Vec<Arc<axiom_assets::Picture>> {
+        self.surfaces.read_pictures(root)
+    }
+
     /// Resolve and decode every referenced manifest under a host-selected root.
     /// The returned map describes actual normal-texture availability.
     /// This performs synchronous file I/O and is not a frame-loop operation.

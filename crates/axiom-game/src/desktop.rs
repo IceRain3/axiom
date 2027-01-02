@@ -8,6 +8,7 @@ use axiom_animation::{
     skin::{SkinDefinition, SkinPlayer},
     Clip,
 };
+use axiom_assets::packed::Meaning;
 use axiom_assets::{surfaces::MaterialLibrary, Asset, AssetStore, MaterialSettings, Picture};
 use axiom_core::{ApplicationState, Error, Result};
 use axiom_render::shader::{surface_shader, CustomShader};
@@ -75,13 +76,16 @@ impl Batch {
         }
     }
 
-    /// Its pictures, and whether they are colours.
-    fn pictures(&self) -> Vec<(Arc<Picture>, bool)> {
+    /// Its pictures, and what they are.
+    fn pictures(&self) -> Vec<(Arc<Picture>, Meaning)> {
         let own = self.asset.iter().flat_map(|asset| {
             let normal = asset.normal_texture.iter().cloned();
-            let maps = asset.maps.iter().map(|(it, colors)| (it.clone(), colors));
-            std::iter::once((asset.texture.clone(), true))
-                .chain(normal.map(|it| (it, false)))
+            let maps = asset
+                .maps
+                .iter()
+                .map(|(it, colors)| (it.clone(), colors.into()));
+            std::iter::once((asset.texture.clone(), Meaning::Colors))
+                .chain(normal.map(|it| (it, Meaning::Normals)))
                 .chain(maps)
         });
         own.collect()
@@ -1917,7 +1921,7 @@ impl DesktopGame {
                 let mut give = || -> Result<Given> {
                     let pictures = pictures.iter();
                     let pictures =
-                        pictures.map(|(picture, colors)| uploader.picture(picture, *colors));
+                        pictures.map(|(picture, meaning)| uploader.picture(picture, *meaning));
                     let pictures = pictures.collect::<Result<_>>()?;
                     let meshes = meshes.iter().map(|mesh| uploader.mesh(mesh));
                     let meshes = meshes.collect::<Result<_>>()?;

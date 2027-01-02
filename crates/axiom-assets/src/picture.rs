@@ -1,5 +1,6 @@
 //! Pictures of models and materials: one for each file, whoever asks for
 //! it, and its pixels in memory only until the graphics card has them.
+use crate::packed::{beside, Meaning, Packed};
 use crate::{decode_texture, import, Texture};
 use axiom_core::{Error, Result};
 use std::collections::HashMap;
@@ -8,8 +9,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::SystemTime;
 
-/// Largest picture file that is read.
-const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
+/// Largest picture file that is read: one of 8192 by 8192 pixels that could
+/// not be made smaller at all. Against files that are no pictures.
+pub(crate) const MAX_FILE_BYTES: u64 = 256 << 20;
 
 /// When a file was written and its size.
 type Stamp = (Option<SystemTime>, u64);
@@ -32,14 +34,21 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The size of a picture that is packed beside its file.
+fn packed_size(file: &Path) -> Option<[u32; 2]> {
+    let ways = [Meaning::Colors, Meaning::Normals, Meaning::Numbers];
+    ways.iter()
+        .find_map(|meaning| Packed::size_of(&beside(file, *meaning)).ok())
+}
+
 impl Picture {
-    fn new(texture: Texture, file: Option<PathBuf>) -> Self {
+    fn new(size: [u32; 2], texture: Option<Texture>, file: Option<PathBuf>) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Self {
             id: NEXT.fetch_add(1, Ordering::Relaxed),
-            size: [texture.width, texture.height],
+            size,
             file,
-            pixels: Mutex::new(Some(Arc::new(texture))),
+            pixels: Mutex::new(texture.map(Arc::new)),
         }
     }
 
@@ -56,12 +65,19 @@ impl Picture {
         if let Some(picture) = known() {
             return Ok(picture);
         }
-        let texture = decode_texture(&import::read(file, MAX_FILE_BYTES)?)?;
+        // One that is packed beside needs no pixels, unless somebody asks.
+        let (size, texture) = match packed_size(file) {
+            Some(size) => (size, None),
+            None => {
+                let texture = decode_texture(&import::read(file, MAX_FILE_BYTES)?)?;
+                ([texture.width, texture.height], Some(texture))
+            }
+        };
         // Another thread may have read it in the meantime.
         if let Some(picture) = known() {
             return Ok(picture);
         }
-        let picture = Arc::new(Self::new(texture, Some(file.to_owned())));
+        let picture = Arc::new(Self::new(size, texture, Some(file.to_owned())));
         let mut known = lock(&KNOWN);
         known.retain(|_, (_, picture)| picture.strong_count() > 0);
         known.insert(file.to_owned(), (stamp, Arc::downgrade(&picture)));
@@ -84,6 +100,20 @@ impl Picture {
     /// Whether the pixels can be read again, and so be let go of.
     pub fn is_file(&self) -> bool {
         self.file.is_some()
+    }
+
+    /// The picture as graphics cards take it, when the game was built with it;
+    /// it is read each time.
+    pub fn packed(&self, meaning: Meaning) -> Option<Result<Packed>> {
+        let file = self.file.as_ref()?;
+        // Normals that a shader of the game looks at are kept as numbers.
+        let ways: &[Meaning] = match meaning {
+            Meaning::Normals => &[Meaning::Normals, Meaning::Numbers],
+            _ => &[meaning],
+        };
+        let mut ways = ways.iter();
+        let meaning = ways.find(|meaning| beside(file, **meaning).is_file())?;
+        Some(Packed::read(file, *meaning))
     }
 
     /// The pixels; read from the file again once they were let go of.
@@ -132,7 +162,7 @@ impl Picture {
 
 impl From<Texture> for Picture {
     fn from(texture: Texture) -> Self {
-        Self::new(texture, None)
+        Self::new([texture.width, texture.height], Some(texture), None)
     }
 }
 

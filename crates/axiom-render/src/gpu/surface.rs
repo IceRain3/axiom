@@ -131,8 +131,10 @@ impl GpuContext {
             Some(_) => adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
             None => wgpu::Features::empty(),
         };
-        // Other numbers of samples than the four every card has.
-        let formats = wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
+        // Other numbers of samples than the four every card has, and packed
+        // pictures.
+        let formats = wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES
+            | wgpu::Features::TEXTURE_COMPRESSION_BC;
         let required_features = required_features | adapter.features() & formats;
         // Pictures as large as this card takes them, not as every one does.
         let side = adapter.limits().max_texture_dimension_2d;
@@ -180,6 +182,26 @@ impl GpuContext {
         able.contains(wgpu::DownlevelFlags::ANISOTROPIC_FILTERING)
     }
 
+    /// Pixels on a side of the largest picture it takes.
+    pub(crate) fn side(&self) -> u32 {
+        self.side
+    }
+
+    /// Whether it takes pictures in blocks (BC).
+    pub(crate) fn takes_packed(&self) -> bool {
+        let features = self.device.features();
+        features.contains(wgpu::Features::TEXTURE_COMPRESSION_BC)
+    }
+
+    /// A picture was made smaller than it is.
+    pub(crate) fn note_smaller(&self, from: [u32; 2], to: [u32; 2]) {
+        let mut notes = self.notes.lock().unwrap_or_else(|held| held.into_inner());
+        notes.push(format!(
+            "a picture of {} × {} pixels is drawn at {} × {}: this graphics card takes at most {} on a side",
+            from[0], from[1], to[0], to[1], self.side
+        ));
+    }
+
     /// Whether compute shaders may write what others draw.
     pub(crate) fn can_compute(&self) -> bool {
         let able = self.adapter.get_downlevel_capabilities().flags;
@@ -194,11 +216,8 @@ impl GpuContext {
     ) -> std::borrow::Cow<'a, axiom_assets::Texture> {
         let fitted = texture.fitted(self.side);
         if let std::borrow::Cow::Owned(small) = &fitted {
-            let mut notes = self.notes.lock().unwrap_or_else(|held| held.into_inner());
-            notes.push(format!(
-                "a picture of {} × {} pixels is drawn at {} × {}: this graphics card takes at most {} on a side",
-                texture.width, texture.height, small.width, small.height, self.side
-            ));
+            let [from, to] = [texture, small].map(|own| [own.width, own.height]);
+            self.note_smaller(from, to);
         }
         fitted
     }

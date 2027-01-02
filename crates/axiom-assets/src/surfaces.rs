@@ -338,6 +338,23 @@ pub struct MaterialLibrary {
 }
 
 impl MaterialLibrary {
+    /// Read all pictures of the materials at once, on the threads there are.
+    /// Whoever asks for one of them gets it, as long as these are kept. What
+    /// cannot be read is left out: that is told when it is asked for.
+    pub fn read_pictures(&self, root: &Path) -> Vec<Arc<Picture>> {
+        use rayon::prelude::*;
+        let all = self.materials.values().flat_map(|material| {
+            let shader = material.custom_shader.as_deref();
+            let all = material.dependencies();
+            all.filter(move |path| Some(*path) != shader)
+        });
+        let all: std::collections::BTreeSet<&str> = all.collect();
+        let all: Vec<&str> = all.into_iter().collect();
+        all.into_par_iter()
+            .filter_map(|path| read_texture(root, path).ok())
+            .collect()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.materials.is_empty() && self.assignments.is_empty()
     }

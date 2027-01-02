@@ -5,6 +5,7 @@ pub mod builtin;
 pub mod cache;
 pub mod catalog;
 mod import;
+pub mod packed;
 mod picture;
 pub mod shapes;
 pub mod surfaces;
