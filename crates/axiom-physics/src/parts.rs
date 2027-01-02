@@ -471,6 +471,11 @@ impl Sum {
 }
 
 impl Compiled {
+    /// Its dense index.
+    pub(crate) fn place(&self) -> usize {
+        self.index
+    }
+
     fn posed(&self, own: &Body3d, owner: &Body3d) -> Body3d {
         let turn = owner.orientation();
         let mut body = *own;

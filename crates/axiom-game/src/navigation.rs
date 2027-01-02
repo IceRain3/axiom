@@ -1740,6 +1740,11 @@ impl NavRuntime {
     }
 
     /// The agent's object placement (after the agent started).
+    /// The objects that may be placed by [`Self::agent_matrix`].
+    pub fn agent_nodes(&self) -> impl Iterator<Item = u32> + '_ {
+        self.agents.iter().map(|agent| agent.node)
+    }
+
     pub fn agent_matrix(&self, node: u32) -> Option<Mat4> {
         // Every object is asked about, few are agents. They are in the order
         // of their ids, like the components they were made from.

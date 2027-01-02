@@ -277,6 +277,7 @@ impl World {
             .clone();
         self.parked = snapshot.parked;
         self.entities = snapshot.entities;
+        self.still = false;
         self.indices = snapshot.indices;
         self.census = crate::another();
         self.tick = snapshot.tick;
@@ -325,6 +326,7 @@ impl World {
         snapshot.components.learn(&other.components)?;
         snapshot.components.absorb(other.components.clone(), &id);
         self.components.absorb(other.components, &id);
+        self.still = false;
         for mut entity in other.entities {
             entity.id = id(entity.id);
             self.census = crate::another();

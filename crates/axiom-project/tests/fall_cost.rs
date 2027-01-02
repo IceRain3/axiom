@@ -81,6 +81,7 @@ fn falling_in_a_game() {
         ("boxes", 2000, tray),
         ("still", 10_000, still),
         ("still", 50_000, still),
+        ("walk", 50_000, still),
     ] {
         let name = format!("{name}{count}");
         if only
@@ -91,8 +92,13 @@ fn falling_in_a_game() {
         }
         let root = std::env::temp_dir();
         let mut project = make(count);
-        // Some script that does nothing with them, as every game has.
-        std::fs::write(root.join("FallIdle.rhai"), "fn update(ctx) { }").unwrap();
+        // Some script that does nothing with them, as every game has; or one
+        // that moves one of them.
+        let code = match name.starts_with("walk") {
+            true => "fn update(ctx) { ctx.x += 0.05; }",
+            false => "fn update(ctx) { }",
+        };
+        std::fs::write(root.join("FallIdle.rhai"), code).unwrap();
         project.scripts.insert(
             1,
             vec![axiom_project::ScriptComponent::new("FallIdle.rhai")],

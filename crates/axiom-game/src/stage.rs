@@ -3,6 +3,7 @@
 //! components. [`crate::Game`] owns it; while scripts run it is lent to
 //! them, so what one script changes the next one sees.
 use crate::animators::ClipChange;
+use crate::places::Tracked;
 use crate::{
     animators, constraints, events::PointerInput, media, navigation, physics_runtime, players, ui,
     ui_widgets,
@@ -467,7 +468,7 @@ pub(crate) struct Stage {
     pub shifted: Vec3,
     pub shifted_total: Vec3,
     pub world: World,
-    pub objects: Vec<Object>,
+    pub objects: Tracked<Object>,
     /// Object indices by node and by entity.
     pub index: axiom_runtime::IdMap<usize>,
     pub by_entity: axiom_runtime::IdMap<usize>,
@@ -477,9 +478,9 @@ pub(crate) struct Stage {
     pub animation: Option<RuntimePose>,
     pub animators: animators::SceneAnimators,
     /// Animated local matrix of each object (index-aligned with objects).
-    pub animated: Vec<Option<Mat4>>,
+    pub animated: Tracked<Option<Mat4>>,
     /// Local matrices set by physics (wheel suspension, steering, spin).
-    pub posed: Vec<Option<Mat4>>,
+    pub posed: Tracked<Option<Mat4>>,
     /// Input devices, Player Inputs and the Player Input Manager.
     pub players: players::PlayerRuntime,
     /// Canvases and layout components, and their layout for the screen.
@@ -492,11 +493,12 @@ pub(crate) struct Stage {
     pub screen: [f32; 2],
     /// NavMesh Agents, Obstacles and Off Mesh Links over the baked floors.
     pub navigation: Option<navigation::NavRuntime>,
+    /// The version of the matrices [`Stage::carry_static_children`] saw.
+    pub carried_at: Option<u64>,
     /// World matrices while nothing moves (see [`Stage::hold`]).
     pub(crate) held: Option<OnceLock<Matrices>>,
-    /// The matrices before those, and [`Stock::version`] then: their room is
-    /// used again once nobody reads them.
-    pub(crate) spare: std::sync::Mutex<Vec<(u64, Matrices)>>,
+    /// The matrices before those.
+    pub(crate) kept: std::sync::Mutex<crate::places::Kept>,
     /// Constraints applied to world matrices.
     pub constraints: Option<constraints::ConstraintComponents>,
     /// Joints, controllers, wheels, forces and cloth.
@@ -1205,8 +1207,9 @@ impl Stage {
             _ => index.get(&node).copied(),
         };
         self.animators.take_changed(find, |at, local| {
-            if let Some(slot) = animated.get_mut(at) {
-                *slot = local;
+            // Writing it is noted.
+            if animated.get(at).is_some_and(|old| *old != local) {
+                animated[at] = local;
             }
         });
     }
@@ -1499,35 +1502,6 @@ impl Stage {
         self.held = None;
     }
 
-    fn new_matrices(&self) -> Matrices {
-        let new = Arc::new(self.world_matrices());
-        let mut spare = self.spares();
-        if spare.len() >= 4 {
-            spare.remove(0);
-        }
-        spare.push((self.stock.version, new.clone()));
-        new
-    }
-
-    fn spares(&self) -> std::sync::MutexGuard<'_, Vec<(u64, Matrices)>> {
-        let spare = self.spare.lock();
-        spare.unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    /// Matrices to write new ones over: where those that wait rest is right.
-    fn old_matrices(&self) -> Vec<Mat4> {
-        let mut spare = self.spares();
-        let fits = |(version, _): &(u64, Matrices)| *version == self.stock.version;
-        spare.retain(fits);
-        let free = |(_, old): &mut (u64, Matrices)| {
-            old.len() == self.objects.len() && Arc::get_mut(old).is_some()
-        };
-        let at = spare.iter_mut().position(free);
-        let old = at.map(|at| spare.swap_remove(at).1);
-        let old = old.and_then(|old| Arc::try_unwrap(old).ok());
-        old.unwrap_or_else(|| self.resting_places())
-    }
-
     /// Current world matrices of all objects.
     pub fn matrices(&self) -> Matrices {
         match &self.held {
@@ -1604,6 +1578,12 @@ impl Stage {
     /// simulated pose; the others keep their offset from the parent, so
     /// children move with a moving parent.
     pub fn world_matrices(&self) -> Vec<Mat4> {
+        self.all_matrices(self.resting_places())
+    }
+
+    /// The same, written over matrices of another moment: where those that
+    /// wait rest is right.
+    pub fn all_matrices(&self, mut worlds: Vec<Mat4>) -> Vec<Mat4> {
         let bodies = self
             .world
             .components()
@@ -1616,8 +1596,6 @@ impl Stage {
             let any = others || body.is_some();
             any.then(|| self.driven_matrix(index, body)).flatten()
         };
-        // One without a place yet keeps the one it had.
-        let mut worlds = self.old_matrices();
         let mut known = vec![false; self.objects.len()];
         let mut chain = Vec::new();
         for &start in self.awake().iter() {
@@ -1799,22 +1777,59 @@ impl Stage {
     /// Returns the world matrices, which this does not change, when it needed
     /// them.
     pub fn carry_static_children(&mut self) -> Result<Option<Matrices>> {
-        let bodies = self.world.components().column::<Body3d>(BODY_COMPONENT)?;
-        let carried = |object: &Object| {
-            object.parent.is_some()
-                && bodies
-                    .get(object.entity)
-                    .is_some_and(|body| body.inverse_mass == 0.0)
-        };
-        let awake = self.awake();
-        let tied = parts::any(self.world.components());
-        if !tied && !awake.iter().any(|&at| carried(&self.objects[at])) {
-            return Ok(None);
-        }
         let worlds = self.matrices();
+        let version = self.version_of(&worlds);
+        let changed = self.changed_between(self.carried_at, version);
+        self.carried_at = version;
+        let (links, targets) = match &changed {
+            Some(changed) if changed.is_empty() => Default::default(),
+            Some(changed) => self.what_to_carry(changed, &worlds)?,
+            None => self.what_to_carry(&self.awake(), &worlds)?,
+        };
+        #[cfg(debug_assertions)]
+        if changed.is_some() {
+            let all = self.what_to_carry(&self.awake(), &worlds)?;
+            assert_eq!(
+                (&links, &targets),
+                (&all.0, &all.1),
+                "bodies carried unseen"
+            );
+        }
+        if links.is_empty() && targets.is_empty() {
+            return Ok(Some(worlds));
+        }
+        for (entity, link) in links {
+            match link {
+                Some(link) => parts::place(&mut self.world, entity, link)?,
+                None => parts::detach(&mut self.world, entity)?,
+            }
+        }
+        let bodies = self
+            .world
+            .components_mut()
+            .column_mut::<Body3d>(BODY_COMPONENT)?;
+        for (entity, position, turn) in targets {
+            if let Some(body) = bodies.get_mut(entity) {
+                body.position = position.to_array();
+                orient(body, turn);
+            }
+        }
+        Ok(Some(worlds))
+    }
+
+    /// The parts of bodies that are others now, and where bodies without a
+    /// mass are to be that are somewhere else, among `some`.
+    #[allow(clippy::type_complexity)]
+    fn what_to_carry(
+        &self,
+        some: &[usize],
+        worlds: &[Mat4],
+    ) -> Result<(Vec<(u32, Option<ColliderPart>)>, Vec<(u32, Vec3, Quat)>)> {
+        let bodies = self.world.components().column::<Body3d>(BODY_COMPONENT)?;
+        let tied = parts::any(self.world.components());
         let mut targets: Vec<(u32, Vec3, Quat)> = Vec::new();
         let mut links: Vec<(u32, Option<ColliderPart>)> = Vec::new();
-        for &index in awake.iter() {
+        for &index in some.iter().filter(|at| !self.stock.waits(**at)) {
             let object = &self.objects[index];
             let known = tied
                 .then(|| parts::part_of(self.world.components(), object.entity))
@@ -1873,25 +1888,15 @@ impl Stage {
             } else if known.is_some() {
                 links.push((object.entity, None));
             }
-            targets.push((object.entity, position, q));
-        }
-        for (entity, link) in links {
-            match link {
-                Some(link) => parts::place(&mut self.world, entity, link)?,
-                None => parts::detach(&mut self.world, entity)?,
+            // To write where it is already would be news of it.
+            let mut there = *body;
+            there.position = position.to_array();
+            orient(&mut there, q);
+            if there != *body {
+                targets.push((object.entity, position, q));
             }
         }
-        let bodies = self
-            .world
-            .components_mut()
-            .column_mut::<Body3d>(BODY_COMPONENT)?;
-        for (entity, position, turn) in targets {
-            if let Some(body) = bodies.get_mut(entity) {
-                body.position = position.to_array();
-                orient(body, turn);
-            }
-        }
-        Ok(Some(worlds))
+        Ok((links, targets))
     }
 
     /// Whether one of the objects of two entities is under the other.

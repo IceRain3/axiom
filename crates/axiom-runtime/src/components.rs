@@ -22,6 +22,8 @@ pub struct Column<T> {
     validate: fn(&T) -> Result<()>,
     derived: Mutex<Derived>,
     memory: Option<Box<dyn Memory>>,
+    /// The entities whose values may have changed, for a second reader.
+    watched: Mutex<Watched>,
 }
 
 /// What a system remembers from step to step beside the values of a column.
@@ -73,6 +75,39 @@ impl Changes {
     }
 }
 
+/// Entities since somebody asked; while nobody does it says all.
+struct Watched {
+    all: bool,
+    ids: Vec<u32>,
+}
+
+impl Default for Watched {
+    fn default() -> Self {
+        Self {
+            all: true,
+            ids: Vec::new(),
+        }
+    }
+}
+
+impl Watched {
+    fn note_all(&mut self) {
+        self.all = true;
+        self.ids.clear();
+    }
+
+    fn note(&mut self, id: u32, most: usize) {
+        if self.all || self.ids.last() == Some(&id) {
+            return;
+        }
+        if self.ids.len() >= most {
+            self.note_all();
+        } else {
+            self.ids.push(id);
+        }
+    }
+}
+
 /// What a system keeps about a column (an index of it), and what it has to
 /// look at again. A copy of the column begins without.
 #[derive(Default)]
@@ -101,6 +136,7 @@ impl<T: Clone> Clone for Column<T> {
             indices: self.indices.clone(),
             validate: self.validate,
             derived: Mutex::default(),
+            watched: Mutex::default(),
             memory: self.memory.as_deref().map(Memory::copy),
         }
     }
@@ -114,6 +150,7 @@ impl<T> Column<T> {
             indices: IdMap::default(),
             validate,
             derived: Mutex::default(),
+            watched: Mutex::default(),
             memory: None,
         }
     }
@@ -121,6 +158,31 @@ impl<T> Column<T> {
     fn changes(&mut self) -> &mut Changes {
         let derived = self.derived.get_mut();
         &mut derived.unwrap_or_else(PoisonError::into_inner).changes
+    }
+
+    fn watched(&mut self) -> &mut Watched {
+        let watched = self.watched.get_mut();
+        watched.unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn note(&mut self, index: usize, id: u32) {
+        self.changes().note(index);
+        let most = self.values.len() + 64;
+        self.watched().note(id, most);
+    }
+
+    fn note_all(&mut self) {
+        self.changes().note_all();
+        self.watched().note_all();
+    }
+
+    /// The entities whose values were added, removed or may have been changed
+    /// since this was asked last, some of them more than once; false: any.
+    /// There is one such reader, besides the one of [`Self::derived`].
+    pub fn take_watched(&self) -> (bool, Vec<u32>) {
+        let mut watched = self.watched.lock().unwrap_or_else(PoisonError::into_inner);
+        let all = std::mem::replace(&mut watched.all, false);
+        (!all, std::mem::take(&mut watched.ids))
     }
 
     /// Data one system derives from this column, kept with it. `update`
@@ -143,6 +205,7 @@ impl<T> Column<T> {
         &mut self,
         update: impl FnOnce(&mut D, &Changes, &mut [T]) -> R,
     ) -> R {
+        self.watched().note_all();
         let derived = self.derived.get_mut();
         let derived = derived.unwrap_or_else(PoisonError::into_inner);
         let (mut data, changes) = derived.take::<D>();
@@ -160,13 +223,30 @@ impl<T> Column<T> {
     where
         M: Default + Clone + Send + Sync + 'static,
     {
+        self.watched().note_all();
+        let all =
+            |data: &mut D, memory: &mut M, changes: &Changes, ids: &[u32], values: &mut [T]| {
+                (update(data, memory, changes, ids, values), Vec::new())
+            };
+        self.step_some(all)
+    }
+
+    /// [`Self::step_mut`] of a system that tells, by dense index, which values
+    /// it changed.
+    pub fn step_some<D: Default + Send + 'static, M, R>(
+        &mut self,
+        update: impl FnOnce(&mut D, &mut M, &Changes, &[u32], &mut [T]) -> (R, Vec<usize>),
+    ) -> R
+    where
+        M: Default + Clone + Send + Sync + 'static,
+    {
         let memory = self.memory.take().map(Memory::into_any);
         let memory = memory.and_then(|memory| memory.downcast::<M>().ok());
         let mut memory = memory.unwrap_or_default();
         let derived = self.derived.get_mut();
         let derived = derived.unwrap_or_else(PoisonError::into_inner);
         let (mut data, changes) = derived.take::<D>();
-        let result = update(
+        let (result, places) = update(
             &mut data,
             &mut memory,
             &changes,
@@ -175,6 +255,11 @@ impl<T> Column<T> {
         );
         derived.data = Some(data);
         self.memory = Some(memory);
+        let most = self.values.len() + 64;
+        for at in places {
+            let id = self.ids[at];
+            self.watched().note(id, most);
+        }
         result
     }
 
@@ -182,7 +267,7 @@ impl<T> Column<T> {
         (self.validate)(&value)?;
         if let Some(&index) = self.indices.get(&id) {
             self.values[index] = value;
-            self.changes().note(index);
+            self.note(index, id);
         } else {
             self.push(id, value);
         }
@@ -194,7 +279,7 @@ impl<T> Column<T> {
         self.indices.insert(id, index);
         self.ids.push(id);
         self.values.push(value);
-        self.changes().note(index);
+        self.note(index, id);
     }
 
     fn remove(&mut self, id: u32) -> bool {
@@ -206,7 +291,7 @@ impl<T> Column<T> {
         if let Some(&moved) = self.ids.get(index) {
             self.indices.insert(moved, index);
         }
-        self.changes().note(index);
+        self.note(index, id);
         true
     }
 
@@ -223,7 +308,7 @@ impl<T> Column<T> {
     /// The caller is trusted native code and must preserve component invariants.
     pub fn get_mut(&mut self, id: u32) -> Option<&mut T> {
         let index = *self.indices.get(&id)?;
-        self.changes().note(index);
+        self.note(index, id);
         self.values.get_mut(index)
     }
 
@@ -240,7 +325,7 @@ impl<T> Column<T> {
     /// Dense native values, in the same order as iter().
     /// Trusted systems must preserve the registered component invariants.
     pub fn values_mut(&mut self) -> &mut [T] {
-        self.changes().note_all();
+        self.note_all();
         &mut self.values
     }
 
@@ -320,7 +405,7 @@ impl<T> Column<T> {
 
     /// The caller is trusted native code and must preserve component invariants.
     pub fn iter_mut(&mut self) -> impl Iterator<Item = (u32, &mut T)> {
-        self.changes().note_all();
+        self.note_all();
         self.ids.iter().copied().zip(&mut self.values)
     }
 }
@@ -787,6 +872,31 @@ mod tests {
         assert_eq!((step(&mut column), step(&mut copy)), (3, 3));
         // Another system's memory begins anew.
         column.step_mut(|_: &mut u8, other: &mut Vec<u8>, _, _, _| assert!(other.is_empty()));
+    }
+
+    #[test]
+    fn a_second_reader_hears_who_was_changed() {
+        let mut column = Column::<i64>::new(|_| Ok(()));
+        for id in 1..=5 {
+            column.insert(id, 0).unwrap();
+        }
+        assert!(!column.take_watched().0, "nobody asked before");
+        assert_eq!(column.take_watched(), (true, vec![]));
+        *column.get_mut(2).unwrap() = 1;
+        column.remove(1);
+        column.insert(9, 3).unwrap();
+        assert_eq!(column.take_watched(), (true, vec![2, 1, 9]));
+        column.step_some(|_: &mut (), _: &mut (), _, ids, values| {
+            values[0] += 1;
+            assert_eq!(ids[0], 5);
+            ((), vec![0])
+        });
+        assert_eq!(column.take_watched(), (true, vec![5]));
+        column.step_mut(|_: &mut (), _: &mut (), _, _, _| ());
+        assert!(!column.take_watched().0);
+        column.values_mut()[0] = 4;
+        assert!(!column.take_watched().0);
+        assert!(!column.clone().take_watched().0, "a copy knows nothing");
     }
 
     #[test]

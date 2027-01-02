@@ -723,15 +723,28 @@ fn step_indexed(
     parts: Vec<parts::Compiled>,
     shapes: &shapes::Shapes,
 ) {
-    column.step_mut(
+    column.step_some(
         |index: &mut index::BodyIndex, memory: &mut memory::Memory, changes, ids, bodies| {
             index.sync(bodies, changes);
+            let rests = |body: &Body3d| body.rest > ASLEEP && !body.kinematic;
+            // The parts of bodies go with them.
+            let mut moved: Vec<usize> = parts.iter().map(|part| part.place()).collect();
+            let awake = index.movers.iter().filter(|at| !rests(&bodies[**at]));
+            moved.extend(awake);
+            let slept: Vec<usize> = index
+                .movers
+                .iter()
+                .copied()
+                .filter(|at| rests(&bodies[*at]))
+                .collect();
             let ties = solver::Ties {
                 distance,
                 joints,
                 parts,
             };
             solver::step_full((ids, bodies), dt, ties, shapes, index, memory);
+            moved.extend(slept.into_iter().filter(|at| !rests(&bodies[*at])));
+            ((), moved)
         },
     );
 }

@@ -113,6 +113,7 @@ impl World {
         let components = self.components.import_state(state.columns, &indices)?;
         Ok(Self {
             entities: state.entities,
+            still: false,
             indices,
             census: crate::another(),
             components,

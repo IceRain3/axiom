@@ -72,6 +72,18 @@ pub struct Application {
     real_time: bool,
 }
 
+/// Whether a frame has time for one more tick after `ticks` of them took
+/// `spent` seconds. Two are fine when one is quicker than what it simulates:
+/// a slow picture is made up for. More only when all of them together take no
+/// longer than one should: else the frame would be so long that the next one
+/// has as many to catch up with, for ever.
+fn worth_another(ticks: u32, spent: f64) -> bool {
+    match ticks {
+        1 => spent <= FIXED_STEP_SECONDS,
+        _ => spent + spent / f64::from(ticks) <= FIXED_STEP_SECONDS,
+    }
+}
+
 impl Application {
     pub fn new(mut engine: Engine) -> Self {
         engine.sealed = true;
@@ -87,7 +99,8 @@ impl Application {
     }
 
     /// For hosts that show the simulation while it runs: ticks that take
-    /// longer than the time they simulate are not caught up with. Without
+    /// long are not caught up with: a frame has at most two of them when they
+    /// take most of the time they simulate, and one when they take more. Without
     /// it a slow frame would make the next one run more ticks and be slower
     /// still; with it a heavy scene runs slower instead. Off by default, so
     /// that checks and tests do not depend on the speed of the computer.
@@ -225,8 +238,7 @@ impl Application {
                 self.tick = tick;
                 self.accumulator = (self.accumulator - FIXED_STEP_SECONDS).max(0.0);
                 fixed_steps += 1;
-                let simulated = f64::from(fixed_steps) * FIXED_STEP_SECONDS;
-                if self.real_time && started.elapsed().as_secs_f64() > simulated {
+                if self.real_time && !worth_another(fixed_steps, started.elapsed().as_secs_f64()) {
                     break;
                 }
             }
@@ -420,6 +432,19 @@ mod tests {
         assert!(report.discarded_seconds > 0.08 - 1e-6, "{report:?}");
         // The debt is gone: the next frame does not begin with it.
         assert_eq!(app.advance(0.0).unwrap().fixed_steps, 0);
+    }
+
+    #[test]
+    fn a_frame_catches_up_only_with_quick_ticks() {
+        let ticks = |each: f64| {
+            let mut ticks = 1;
+            while ticks < MAX_FIXED_STEPS && worth_another(ticks, each * f64::from(ticks)) {
+                ticks += 1;
+            }
+            ticks
+        };
+        let counts = [0.001, 0.0027, 0.004, 0.0084, 0.010, 0.0158, 0.017, 0.1].map(ticks);
+        assert_eq!(counts, [6, 6, 4, 2, 2, 2, 1, 1]);
     }
 
     #[test]

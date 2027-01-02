@@ -1078,6 +1078,11 @@ impl PhysicsRuntime {
         Some(by)
     }
 
+    /// The objects whose places [`Self::before_step`] asks for.
+    pub fn wheel_nodes(&self) -> impl Iterator<Item = u32> + '_ {
+        self.wheels.iter().map(|wheel| wheel.node)
+    }
+
     pub fn has_wheels(&self) -> bool {
         !self.wheels.is_empty()
     }

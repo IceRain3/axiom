@@ -35,6 +35,8 @@ pub struct Entity {
 #[derive(Default)]
 pub struct World {
     entities: Vec<Entity>,
+    /// None of them has a speed of its own, as far as is known.
+    still: bool,
     indices: IdMap<usize>,
     next_id: u32,
     tick: u64,
@@ -68,6 +70,7 @@ impl World {
         self.next_id = id;
         self.census = another();
         self.indices.insert(id, self.entities.len());
+        self.still = false;
         self.entities.push(Entity {
             id,
             name,
@@ -143,6 +146,7 @@ impl World {
             .ok_or_else(|| Error(format!("entity {id} is not parked")))?;
         self.census = another();
         self.indices.insert(id, self.entities.len());
+        self.still = false;
         self.entities.push(parked.entity);
         self.components.unpark(parked.components);
         Ok(())
@@ -175,6 +179,7 @@ impl World {
         validate_vector(value)?;
         let index = self.index(id)?;
         self.entities[index].velocity = value;
+        self.still = false;
         Ok(())
     }
 
@@ -199,9 +204,13 @@ impl World {
             .tick
             .checked_add(1)
             .ok_or_else(|| Error("tick overflow".into()))?;
-        for entity in &mut self.entities {
-            entity.position[0] += entity.velocity[0] * dt;
-            entity.position[1] += entity.velocity[1] * dt;
+        if !self.still {
+            self.still = true;
+            for entity in &mut self.entities {
+                entity.position[0] += entity.velocity[0] * dt;
+                entity.position[1] += entity.velocity[1] * dt;
+                self.still &= entity.velocity == [0.0; 2];
+            }
         }
         for system in &self.systems {
             (system.run)(&self.entities, &mut self.components, dt);
@@ -257,6 +266,23 @@ mod tests {
     use super::*;
     use axiom_core::Engine;
     use serde_json::json;
+
+    #[test]
+    fn entities_go_on_however_they_got_their_speed() {
+        let mut world = World::default();
+        let still = world.spawn("still".into(), [1.0; 2], [0.0; 2]).unwrap();
+        world.step(2).unwrap();
+        let place = |world: &World, id| world.get(id).unwrap().position[0];
+        let quick = world.spawn("quick".into(), [0.0; 2], [60.0, 0.0]).unwrap();
+        world.step(1).unwrap();
+        assert!((place(&world, quick) - 1.0).abs() < 1e-9);
+        world.set_velocity(quick, [0.0; 2]).unwrap();
+        world.step(2).unwrap();
+        world.set_velocity(still, [60.0, 0.0]).unwrap();
+        world.step(1).unwrap();
+        assert!((place(&world, still) - 2.0).abs() < 1e-9);
+        assert!((place(&world, quick) - 1.0).abs() < 1e-9);
+    }
 
     #[test]
     fn fixed_steps_match_repeated_steps() {

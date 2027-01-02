@@ -33,6 +33,7 @@ pub mod navigation;
 pub mod particles;
 pub mod physics;
 pub mod physics_runtime;
+mod places;
 pub mod players;
 pub mod probe;
 pub mod runtime;
@@ -1428,12 +1429,12 @@ impl Game {
         let count = objects.len();
         let mut stage = Stage {
             world,
-            objects,
+            objects: objects.into(),
             entities,
             animation,
             animators,
-            animated: vec![None; count],
-            posed: vec![None; count],
+            animated: vec![None; count].into(),
+            posed: vec![None; count].into(),
             players: player_runtime,
             widgets: ui_components
                 .as_ref()
@@ -2334,7 +2335,8 @@ impl Game {
         } else if !self.native_mode {
             let player = Vec3::from_array(self.player_position());
             let pickups = self.pickup_count > 0;
-            for (index, object) in self.stage.objects.iter().enumerate().filter(|_| pickups) {
+            let objects = self.stage.objects.iter().enumerate();
+            for (index, object) in objects.take_while(|_| pickups) {
                 let matrix = self
                     .stage
                     .animation
@@ -2554,27 +2556,29 @@ impl Game {
             return Ok(());
         };
         // Wheels ray-cast from their unposed (suspension top) matrices.
-        let awake = self.stage.awake();
-        let posed = physics.has_wheels() && awake.iter().any(|&at| self.stage.posed[at].is_some());
+        let posed = physics.has_wheels() && {
+            let awake = self.stage.awake();
+            let any = awake.iter().any(|&at| self.stage.posed[at].is_some());
+            any
+        };
         let worlds = match worlds.filter(|_| !posed) {
             Some(worlds) => worlds,
             None => {
-                let unposed = vec![None; self.stage.objects.len()];
-                let saved = std::mem::replace(&mut self.stage.posed, unposed);
+                let mut other = vec![None; self.stage.objects.len()];
+                // Through the list inside: that is noted, both times.
+                std::mem::swap(&mut *self.stage.posed, &mut other);
                 let worlds = self.stage.matrices();
-                self.stage.posed = saved;
+                std::mem::swap(&mut *self.stage.posed, &mut other);
                 worlds
             }
         };
         let index = &self.stage.index;
-        let mut alive = vec![false; worlds.len()];
-        for &slot in awake.iter() {
-            alive[slot] = self.stage.alive(slot);
-        }
-        let world_of = |node: u32| {
+        let wheels = physics.wheel_nodes().filter_map(|node| {
             let slot = *index.get(&node)?;
-            alive[slot].then(|| worlds[slot])
-        };
+            self.stage.alive(slot).then(|| (node, worlds[slot]))
+        });
+        let wheels: BTreeMap<u32, glam::Mat4> = wheels.collect();
+        let world_of = |node: u32| wheels.get(&node).copied();
         let objects = &self.stage.objects;
         let entity_of = |node: u32| index.get(&node).map(|&slot| objects[slot].entity);
         let by_entity = &self.stage.by_entity;
@@ -2657,8 +2661,10 @@ impl Game {
                 .is_some_and(|&slot| self.stage.world.contains(self.stage.objects[slot].entity))
         };
         navigation.step(self.stage.dt, &world_of, &alive);
-        for &slot in self.stage.awake().iter() {
-            if let Some(matrix) = navigation.agent_matrix(self.stage.objects[slot].node) {
+        for node in navigation.agent_nodes() {
+            let slot = self.stage.index.get(&node).copied();
+            let slot = slot.filter(|slot| !self.stage.stock.waits(*slot));
+            if let Some((slot, matrix)) = slot.zip(navigation.agent_matrix(node)) {
                 self.stage.drive_body(slot, matrix);
             }
         }
