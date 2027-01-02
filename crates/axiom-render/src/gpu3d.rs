@@ -6612,7 +6612,7 @@ mod tests {
             [a, b, z].map(|part| part * 0.5 + 0.5)
         });
         write("rough.ppm", &|x, _| [x / 255.0; 3]);
-        let mut look = || {
+        let look = || {
             let format = wgpu::TextureFormat::Rgba8Unorm;
             let mut renderer = pollster::block_on(Renderer3d::offscreen(&context, format)).unwrap();
             let mut asset = axiom_assets::builtin::Primitive::Quad.asset().unwrap();
