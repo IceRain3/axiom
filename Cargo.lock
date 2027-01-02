@@ -600,6 +600,7 @@ dependencies = [
  "axiom-scene",
  "bytemuck",
  "glam",
+ "log",
  "naga",
  "pollster",
  "rayon",

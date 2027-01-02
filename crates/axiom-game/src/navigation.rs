@@ -14,6 +14,7 @@ pub use rebuild::{NavGeometry, NavTriangles, Triangles};
 
 use axiom_core::{Error, Result};
 use glam::{Mat4, Quat, Vec2, Vec3};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::cmp::Ordering;
@@ -27,6 +28,8 @@ pub const MAX_LAYERS: usize = 4;
 pub const MAX_GRID: usize = 400;
 /// Nodes A* may expand for one path.
 const MAX_EXPANSIONS: usize = 200_000;
+/// Paths that are searched side by side.
+const AT_ONCE: usize = 8;
 /// Nodes after which the searches of one step stop; the other agents get
 /// their paths in the next steps.
 const STEP_EXPANSIONS: usize = 10_000;
@@ -1076,6 +1079,20 @@ struct Reached {
 
 const NONE: u32 = u32::MAX;
 
+fn number(node: Option<usize>) -> u32 {
+    node.map_or(NONE, |node| node as u32)
+}
+
+/// The floors beside each in the order of [`DIRECTIONS`], [`NONE`] where there
+/// is none: what a search asks for most.
+#[derive(Debug)]
+struct Ways(Vec<[u32; 8]>);
+
+thread_local! {
+    /// Room for the searches of this thread.
+    static SEARCH: std::cell::RefCell<Search> = std::cell::RefCell::default();
+}
+
 impl Search {
     fn begin(&mut self, count: usize) {
         self.heap.clear();
@@ -1125,7 +1142,7 @@ impl NavMesh {
         start: usize,
         goal: usize,
         links: &[LinkEdge],
-        blocked: &[bool],
+        (blocked, known): (&[bool], Option<&Ways>),
     ) -> Option<Vec<(usize, Option<usize>)>> {
         let open_node =
             |node: usize| self.walkable[node] && !blocked.get(node).copied().unwrap_or(false);
@@ -1133,11 +1150,23 @@ impl NavMesh {
             return None;
         }
         let target = self.position(goal);
-        let heuristic = |node: usize| self.position(node).distance(target);
+        // How far a place is, and the least that is left to go from there:
+        // over cells one goes straight or aslant. The nearer the guess the
+        // fewer cells are looked at.
+        let left = |place: Vec3| {
+            let off = place - target;
+            let (x, z) = (off.x.abs(), off.z.abs());
+            let steps = x.max(z) + (std::f32::consts::SQRT_2 - 1.0) * x.min(z);
+            let away = off.length();
+            // A hair more than that: of many ways as long as each other over
+            // cells one is followed to its end, not all of them abreast.
+            (away, steps.max(away) * 1.002)
+        };
         search.begin(self.heights.len());
         search.reach(start, 0.0, None);
-        search.heap.push(Open(heuristic(start), start));
-        let mut best = (heuristic(start), start);
+        let (away, guess) = left(self.position(start));
+        search.heap.push(Open(guess, start));
+        let mut best = (away, start);
         let mut expanded = 0;
         while let Some(Open(estimate, node)) = search.heap.pop() {
             if node == goal {
@@ -1145,34 +1174,47 @@ impl NavMesh {
                 break;
             }
             let here = search.cost(node);
+            let position = self.position(node);
             // A shorter way here was found and searched on already.
-            if estimate > here + heuristic(node) {
+            // What is left was worked out from beside it: by a hair other.
+            if estimate > here + left(position).1 + 1e-3 {
                 continue;
             }
             expanded += 1;
             if expanded > MAX_EXPANSIONS {
                 break;
             }
-            let mut push = |next: usize, step: f32, link: Option<usize>| {
+            let mut push = |next: usize, place: Vec3, step: f32, link: Option<usize>| {
                 let candidate = here + step;
                 if candidate < search.cost(next) {
                     search.reach(next, candidate, Some((node, link)));
-                    let h = heuristic(next);
-                    if h < best.0 {
-                        best = (h, next);
+                    let (away, guess) = left(place);
+                    if away < best.0 {
+                        best = (away, next);
                     }
-                    search.heap.push(Open(candidate + h, next));
+                    search.heap.push(Open(candidate + guess, next));
                 }
             };
-            let position = self.position(node);
-            for next in self.neighbours(node, &open_node).into_iter().flatten() {
-                push(next, position.distance(self.position(next)), None);
+            let beside = match known {
+                Some(known) => known.0[node],
+                None => self.neighbours(node, &open_node).map(number),
+            };
+            for (next, (dx, dz)) in beside.into_iter().zip(DIRECTIONS) {
+                if next != NONE {
+                    let next = next as usize;
+                    let place = Vec3::new(
+                        position.x + dx as f32 * self.cell,
+                        self.heights[next],
+                        position.z + dz as f32 * self.cell,
+                    );
+                    push(next, place, position.distance(place), None);
+                }
             }
             for (index, link) in links.iter().enumerate() {
                 if link.from == node && open_node(link.to) {
-                    push(link.to, link.cost, Some(index));
+                    push(link.to, self.position(link.to), link.cost, Some(index));
                 } else if link.bidirectional && link.to == node && open_node(link.from) {
-                    push(link.from, link.cost, Some(index));
+                    push(link.from, self.position(link.from), link.cost, Some(index));
                 }
             }
         }
@@ -1201,11 +1243,11 @@ impl NavMesh {
         from: Vec3,
         to: Vec3,
         links: &[LinkEdge],
-        blocked: &[bool],
+        (blocked, known): (&[bool], Option<&Ways>),
     ) -> Option<Vec<PathPoint>> {
         let start = self.nearest(from, 1.0 + self.cell, blocked)?;
         let goal = self.nearest(to, 3.0, blocked)?;
-        let nodes = self.find_path(search, start, goal, links, blocked)?;
+        let nodes = self.find_path(search, start, goal, links, (blocked, known))?;
         let mut points: Vec<PathPoint> = Vec::with_capacity(nodes.len() + 1);
         points.push(PathPoint {
             position: Vec3::new(from.x, self.heights[start], from.z),
@@ -1263,13 +1305,24 @@ impl NavMesh {
         while anchor < points.len() - 1 {
             let mut next = anchor + 1;
             if points[next].link.is_none() {
-                let mut candidate = next + 1;
-                while candidate < points.len()
-                    && points[candidate].link.is_none()
-                    && self.line_clear(points[anchor].position, points[candidate].position, blocked)
-                {
-                    next = candidate;
-                    candidate += 1;
+                // Not past a link; and in strides that grow while the way is
+                // clear and shrink where it is not: a long way would be
+                // walked in thought for each of its points otherwise.
+                let rest = points[next..].iter();
+                let last = anchor + rest.take_while(|point| point.link.is_none()).count();
+                let clear = |at: usize| {
+                    self.line_clear(points[anchor].position, points[at].position, blocked)
+                };
+                let (mut stride, mut grows) = (1, true);
+                while stride > 0 && next < last {
+                    let candidate = (next + stride).min(last);
+                    if clear(candidate) {
+                        next = candidate;
+                        stride *= if grows { 2 } else { 1 };
+                    } else {
+                        grows = false;
+                        stride /= 2;
+                    }
                 }
             }
             out.push(points[next]);
@@ -1409,7 +1462,8 @@ pub struct NavRuntime {
     obstacles: Vec<Obstacle>,
     links: Vec<Link>,
     blocked: Vec<bool>,
-    search: Search,
+    /// Where one gets from each floor, once somebody looks for a way.
+    ways: std::sync::OnceLock<Ways>,
     /// The agent whose path is searched first in the next step.
     next_planned: usize,
 }
@@ -1441,9 +1495,9 @@ impl NavRuntime {
         let mesh = NavMesh::bake(solids, settings);
         Self {
             blocked: vec![false; mesh.heights.len()],
+            ways: Default::default(),
             mesh,
             first: None,
-            search: Search::default(),
             next_planned: 0,
             radius: settings.radius,
             agents: components
@@ -1532,6 +1586,7 @@ impl NavRuntime {
             self.radius = settings.radius;
         }
         self.blocked = vec![false; self.mesh.heights.len()];
+        self.ways.take();
         for obstacle in &mut self.obstacles {
             obstacle.carved_at = None;
             obstacle.others = None;
@@ -1844,25 +1899,48 @@ impl NavRuntime {
             }
         }
         self.plan(alive);
-        // Move.
-        let snapshot: Vec<(Vec3, Vec3, f32, u32, bool)> = self
-            .agents
+        // Move: each by where all were before, so that it is the same on any
+        // number of threads.
+        let agents = self.agents.iter().map(|agent| Walker {
+            position: agent.position,
+            velocity: agent.velocity,
+            radius: agent.settings.radius,
+            priority: agent.settings.avoidance_priority,
+            active: agent.on_navmesh && alive(agent.node),
+        });
+        let others = Crowd::new(agents.collect());
+        let obstacles: Vec<(Vec3, f32, u32)> = self
+            .obstacles
             .iter()
-            .map(|agent| {
-                (
-                    agent.position,
-                    agent.velocity,
-                    agent.settings.radius,
-                    agent.settings.avoidance_priority,
-                    agent.on_navmesh && alive(agent.node),
-                )
+            .filter(|obstacle| obstacle.started && obstacle.carved_at.is_none())
+            .map(|obstacle| {
+                let reach = match obstacle.capsule {
+                    Some(radius) => radius,
+                    None => {
+                        Vec2::new(
+                            obstacle.axes[0].x.abs() + obstacle.axes[1].x.abs(),
+                            obstacle.axes[0].z.abs() + obstacle.axes[1].z.abs(),
+                        )
+                        .length()
+                            * 0.75
+                    }
+                };
+                (obstacle.center, reach, obstacle.owner)
             })
             .collect();
-        for index in 0..self.agents.len() {
-            if !snapshot[index].4 {
-                continue;
+        let (mesh, all) = (&self.mesh, &self.obstacles);
+        let blocked = &self.blocked;
+        let go = |(index, agent): (usize, &mut Agent)| {
+            if others.all[index].active {
+                let blocked = blocked_for(all, blocked, agent.node);
+                agent.go(index, dt, (mesh, blocked), &others, &obstacles);
             }
-            self.move_agent(index, dt, &snapshot);
+        };
+        if self.agents.len() > 128 {
+            let agents = self.agents.par_iter_mut().enumerate();
+            agents.with_min_len(64).for_each(go);
+        } else {
+            self.agents.iter_mut().enumerate().for_each(go);
         }
     }
 
@@ -1871,28 +1949,57 @@ impl NavRuntime {
     fn plan(&mut self, alive: &dyn Fn(u32) -> bool) {
         let count = self.agents.len();
         let first = self.next_planned;
-        self.search.expanded = 0;
-        for turn in 0..count {
-            let index = (first + turn) % count;
-            let agent = &self.agents[index];
-            if !agent.on_navmesh || !agent.repath || agent.crossing.is_some() || !alive(agent.node)
-            {
-                continue;
-            }
-            let links = self.link_edges(agent.settings.auto_traverse_off_mesh_link);
-            let path = agent.destination.and_then(|to| {
-                let from = agent.position;
-                let blocked = blocked_for(&self.obstacles, &self.blocked, agent.node);
-                self.mesh.path(&mut self.search, from, to, &links, blocked)
-            });
-            let agent = &mut self.agents[index];
-            agent.repath = false;
-            agent.since_repath = 0.0;
-            agent.corner = 1.min(path.as_ref().map_or(0, Vec::len));
-            agent.path = path.unwrap_or_default();
-            self.next_planned = (index + 1) % count;
-            if self.search.expanded >= STEP_EXPANSIONS {
+        let mut turns = (0..count)
+            .map(|turn| (first + turn) % count)
+            .filter(|index| {
+                let agent = &self.agents[*index];
+                let waits = agent.on_navmesh && agent.repath && agent.crossing.is_none();
+                waits && alive(agent.node)
+            })
+            .collect::<Vec<_>>()
+            .into_iter();
+        let links = [false, true].map(|with| self.link_edges(with));
+        let mut expanded = 0;
+        // Before any search: that is worked out by all threads, and one that
+        // waited for it in a search might wait for itself.
+        if turns.len() > 0 {
+            self.ways();
+        }
+        // So many at once, whoever is free: how many are found in a step does
+        // not depend on that.
+        while expanded < STEP_EXPANSIONS {
+            let batch: Vec<usize> = turns.by_ref().take(AT_ONCE).collect();
+            let Some(last) = batch.last() else {
                 break;
+            };
+            self.next_planned = (last + 1) % count;
+            let find = |index: &usize| {
+                let agent = &self.agents[*index];
+                let links = &links[usize::from(agent.settings.auto_traverse_off_mesh_link)];
+                let blocked = blocked_for(&self.obstacles, &self.blocked, agent.node);
+                let usual = std::ptr::eq(blocked, self.blocked.as_slice());
+                let known = self.ways.get().filter(|_| usual);
+                SEARCH.with(|search| {
+                    let search = &mut *search.borrow_mut();
+                    search.expanded = 0;
+                    let path = agent.destination.and_then(|to| {
+                        self.mesh
+                            .path(search, agent.position, to, links, (blocked, known))
+                    });
+                    (path, search.expanded)
+                })
+            };
+            let found: Vec<_> = match batch.len() {
+                1 => batch.iter().map(find).collect(),
+                _ => batch.par_iter().map(find).collect(),
+            };
+            for (index, (path, searched)) in batch.into_iter().zip(found) {
+                expanded += searched;
+                let agent = &mut self.agents[index];
+                agent.repath = false;
+                agent.since_repath = 0.0;
+                agent.corner = 1.min(path.as_ref().map_or(0, Vec::len));
+                agent.path = path.unwrap_or_default();
             }
         }
     }
@@ -2007,7 +2114,22 @@ impl NavRuntime {
         changed
     }
 
+    fn ways(&self) -> &Ways {
+        self.ways.get_or_init(|| {
+            let (mesh, blocked) = (&self.mesh, &self.blocked);
+            let open =
+                |node: usize| mesh.walkable[node] && !blocked.get(node).copied().unwrap_or(false);
+            let all = (0..mesh.heights.len()).into_par_iter().with_min_len(4096);
+            let beside = all.map(|node| match open(node) {
+                true => mesh.neighbours(node, &open).map(number),
+                false => [NONE; 8],
+            });
+            Ways(beside.collect())
+        })
+    }
+
     fn carve(&mut self) {
+        self.ways.take();
         let own =
             |obstacle: &Obstacle| obstacle.carved_at.is_some() && self.is_agent(obstacle.owner);
         let owners: Vec<Option<u32>> = self
@@ -2041,31 +2163,142 @@ impl NavRuntime {
         }
         blocked
     }
+}
 
-    fn move_agent(&mut self, index: usize, dt: f32, others: &[(Vec3, Vec3, f32, u32, bool)]) {
-        let obstacles: Vec<(Vec3, f32)> = self
-            .obstacles
+/// What the others see of an agent.
+#[derive(Clone, Copy)]
+struct Walker {
+    position: Vec3,
+    velocity: Vec3,
+    radius: f32,
+    priority: u32,
+    active: bool,
+}
+
+/// So far (s) ahead agents look for whom they would run into.
+const LOOK_AHEAD: f32 = 1.5;
+
+/// All agents by place, so that each looks only at those it may meet.
+struct Crowd {
+    all: Vec<Walker>,
+    /// The quickest of them and the widest.
+    speed: f32,
+    radius: f32,
+    /// The smallest corner, cells across and down, and how large one is.
+    from: Vec2,
+    size: [usize; 2],
+    cell: f32,
+    /// The first of each cell among `order`, which has them by cells.
+    starts: Vec<u32>,
+    order: Vec<u32>,
+}
+
+impl Crowd {
+    fn new(all: Vec<Walker>) -> Self {
+        let mut crowd = Self {
+            speed: 0.0,
+            radius: 0.0,
+            from: Vec2::INFINITY,
+            size: [1, 1],
+            cell: 4.0,
+            starts: Vec::new(),
+            order: Vec::new(),
+            all,
+        };
+        let mut to = Vec2::NEG_INFINITY;
+        let flat = |place: Vec3| Vec2::new(place.x, place.z);
+        for own in crowd.all.iter().filter(|own| own.active) {
+            crowd.speed = crowd.speed.max(own.velocity.length());
+            crowd.radius = crowd.radius.max(own.radius);
+            crowd.from = crowd.from.min(flat(own.position));
+            to = to.max(flat(own.position));
+        }
+        let wide = to - crowd.from;
+        if !wide.is_finite() {
+            crowd.from = Vec2::ZERO;
+            crowd.starts = vec![0; 2];
+            return crowd;
+        }
+        // No more cells than some for each agent, however far they are apart.
+        let most = (crowd.all.len() * 4).max(64) as f32;
+        crowd.cell = crowd.cell.max((wide.x * wide.y / most).sqrt());
+        crowd.cell = crowd.cell.max(wide.max_element() / most);
+        crowd.size = (wide / crowd.cell)
+            .to_array()
+            .map(|cells| cells as usize + 1);
+        let cells = crowd.size[0] * crowd.size[1];
+        let places: Vec<Option<usize>> = crowd
+            .all
             .iter()
-            .filter(|obstacle| obstacle.started && obstacle.carved_at.is_none())
-            .filter(|obstacle| obstacle.owner != self.agents[index].node)
-            .map(|obstacle| {
-                let reach = match obstacle.capsule {
-                    Some(radius) => radius,
-                    None => {
-                        Vec2::new(
-                            obstacle.axes[0].x.abs() + obstacle.axes[1].x.abs(),
-                            obstacle.axes[0].z.abs() + obstacle.axes[1].z.abs(),
-                        )
-                        .length()
-                            * 0.75
-                    }
-                };
-                (obstacle.center, reach)
-            })
+            .map(|own| own.active.then(|| crowd.cell_of(flat(own.position))))
             .collect();
-        let mesh = &self.mesh;
-        let blocked = blocked_for(&self.obstacles, &self.blocked, self.agents[index].node);
-        let agent = &mut self.agents[index];
+        let mut starts = vec![0u32; cells + 1];
+        places
+            .iter()
+            .flatten()
+            .for_each(|cell| starts[cell + 1] += 1);
+        for cell in 0..cells {
+            starts[cell + 1] += starts[cell];
+        }
+        let mut next = starts.clone();
+        let mut order = vec![0; starts[cells] as usize];
+        for (index, cell) in places.iter().enumerate() {
+            if let Some(cell) = cell {
+                order[next[*cell] as usize] = index as u32;
+                next[*cell] += 1;
+            }
+        }
+        (crowd.starts, crowd.order) = (starts, order);
+        crowd
+    }
+
+    fn cell_of(&self, place: Vec2) -> usize {
+        let at = (place - self.from) / self.cell;
+        let [x, y] = [at.x as usize, at.y as usize];
+        y.min(self.size[1] - 1) * self.size[0] + x.min(self.size[0] - 1)
+    }
+
+    /// Those within `range` of a place, in their order: the sum of what they
+    /// do has to be the same each time.
+    fn near(&self, place: Vec2, range: f32, found: &mut Vec<u32>) {
+        found.clear();
+        let low = (place - range - self.from) / self.cell;
+        let high = (place + range - self.from) / self.cell;
+        if high.x < 0.0 || high.y < 0.0 {
+            return;
+        }
+        let [x0, y0] = [low.x.max(0.0) as usize, low.y.max(0.0) as usize];
+        let x1 = (high.x as usize).min(self.size[0] - 1);
+        let y1 = (high.y as usize).min(self.size[1] - 1);
+        if x0 > x1 {
+            return;
+        }
+        for y in y0..=y1 {
+            let row = y * self.size[0];
+            let from = self.starts[row + x0] as usize;
+            let to = self.starts[row + x1 + 1] as usize;
+            let own = self.order[from..to].iter();
+            found.extend(own.filter(|at| {
+                let at = self.all[**at as usize].position;
+                Vec2::new(at.x, at.z).distance_squared(place) <= range * range
+            }));
+        }
+        found.sort_unstable();
+    }
+}
+
+impl Agent {
+    /// One step on its way, past the others and the obstacles (their centres,
+    /// how far they reach, and whose they are).
+    fn go(
+        &mut self,
+        index: usize,
+        dt: f32,
+        (mesh, blocked): (&NavMesh, &[bool]),
+        others: &Crowd,
+        obstacles: &[(Vec3, f32, u32)],
+    ) {
+        let agent = self;
         agent.since_repath += dt;
         let settings = agent.settings;
         // Crossing a link: straight from end to end at the agent's speed.
@@ -2154,7 +2387,7 @@ impl NavRuntime {
                     return;
                 }
                 let time = offset.dot(relative) / speed_squared;
-                if !(0.0..1.5).contains(&time) {
+                if !(0.0..LOOK_AHEAD).contains(&time) {
                     return;
                 }
                 let closest = offset - relative * time;
@@ -2168,8 +2401,21 @@ impl NavRuntime {
                     steer += side * (reach - miss) / time.max(0.1) * weight;
                 }
             };
-            for (other, &(at, velocity, radius, priority, active)) in others.iter().enumerate() {
-                if other == index || !active || (at.y - agent.position.y).abs() > settings.height {
+            // Whoever is farther cannot be met in the time looked ahead.
+            let quick = desired.length() + others.speed;
+            let touching = others.radius + settings.radius + 0.05;
+            let range = quick * LOOK_AHEAD + touching + 0.01;
+            let mut near = Vec::new();
+            others.near(position, range, &mut near);
+            for other in near {
+                let Walker {
+                    position: at,
+                    velocity,
+                    radius,
+                    priority,
+                    ..
+                } = others.all[other as usize];
+                if other as usize == index || (at.y - agent.position.y).abs() > settings.height {
                     continue;
                 }
                 let pressing = if agent.crowded < 0.0 { 0.1 } else { 1.0 };
@@ -2186,8 +2432,8 @@ impl NavRuntime {
                     weight,
                 );
             }
-            for &(center, reach) in &obstacles {
-                if center.y > agent.position.y + settings.height + 1.0 {
+            for &(center, reach, owner) in obstacles {
+                if owner == agent.node || center.y > agent.position.y + settings.height + 1.0 {
                     continue;
                 }
                 avoid(
@@ -2403,7 +2649,7 @@ mod tests {
                 Vec3::new(-3.0, 0.0, -3.0),
                 Vec3::new(3.0, 0.0, -3.0),
                 &[],
-                &[],
+                (&[], None),
             )
             .unwrap();
         let last = path.last().unwrap().position;
@@ -2423,7 +2669,7 @@ mod tests {
                 Vec3::new(-3.0, 0.0, 0.0),
                 to,
                 &[],
-                &[],
+                (&[], None),
             )
             .unwrap();
         assert!(no_link.last().unwrap().position.y < 1.0, "partial path");
@@ -2443,7 +2689,7 @@ mod tests {
                 Vec3::new(-3.0, 0.0, 0.0),
                 to,
                 &links,
-                &[],
+                (&[], None),
             )
             .unwrap();
         assert!(
@@ -2457,7 +2703,7 @@ mod tests {
                 to,
                 Vec3::new(-3.0, 0.0, 0.0),
                 &links,
-                &[],
+                (&[], None),
             )
             .unwrap();
         assert!(back.last().unwrap().position.y > 2.0, "one-way link");
@@ -2794,6 +3040,22 @@ mod tests {
         runtime.step(1.0 / 60.0, &world, &|_| true);
         let path = &runtime.agents[0].path;
         assert!(path.iter().any(|point| point.position.z > 3.0), "{path:?}");
+        // What is known of the floors is what a look at them tells.
+        let same = |runtime: &NavRuntime| {
+            let (mesh, blocked) = (&runtime.mesh, &runtime.blocked);
+            let open = |node: usize| mesh.walkable[node] && !blocked[node];
+            let all = (0..mesh.heights.len()).filter(|node| open(*node));
+            all.fold(0, |count, node| {
+                let beside = mesh.neighbours(node, &open).map(number);
+                assert_eq!(runtime.ways().0[node], beside);
+                count + 1
+            })
+        };
+        let carved = same(&runtime);
+        // Without the obstacle the floors are whole again.
+        let world = world_of(BTreeMap::from([(1, Vec3::new(-3.0, 0.0, 0.0))]));
+        runtime.step(1.0 / 60.0, &world, &|_| true);
+        assert!(same(&runtime) > carved);
     }
 
     #[test]
@@ -2838,6 +3100,60 @@ mod tests {
         runtime.set_destination(1, None);
         step(&mut runtime);
         assert!(!runtime.status(1).unwrap().has_path);
+    }
+
+    /// Agents that go from place to place among pillars, and where they are
+    /// after some steps, to the bit.
+    fn crowd(count: u32, steps: u32) -> (Vec<[u32; 3]>, f64) {
+        let mut solids = vec![floor(Vec3::new(0.0, -0.5, 0.0), Vec3::new(50.0, 0.5, 50.0))];
+        solids.extend((0..100).map(|at| {
+            let place = Vec3::new(
+                (at % 10) as f32 * 10.0 - 45.0,
+                1.0,
+                (at / 10) as f32 * 10.0 - 45.0,
+            );
+            floor(place, Vec3::new(0.5, 1.0, 0.5))
+        }));
+        let mut components = NavComponents::default();
+        let mut places = BTreeMap::new();
+        for id in 1..=count {
+            components
+                .agents
+                .insert(id, NavMeshAgentSettings::default());
+            let (x, z) = ((id * 37 % 97) as f32 - 48.0, (id * 61 % 89) as f32 - 44.0);
+            places.insert(id, Vec3::new(x + 0.3, 1.0, z + 0.2));
+        }
+        let mut runtime = NavRuntime::new(&components, &solids);
+        let world = world_of(places);
+        let mut time = 0.0;
+        for step in 0..steps {
+            for id in (1..=count).filter(|id| (id + step) % 300 == 0 || step == 0) {
+                let (x, z) = ((id * 53 + step) % 93, (id * 29 + step * 3) % 91);
+                let to = Vec3::new(x as f32 - 46.0, 0.0, z as f32 - 45.0);
+                runtime.set_destination(id, Some(to));
+            }
+            let start = std::time::Instant::now();
+            runtime.step(1.0 / 60.0, &world, &|_| true);
+            time += start.elapsed().as_secs_f64() * 1000.0;
+        }
+        let places = runtime
+            .agents
+            .iter()
+            .map(|agent| agent.position.to_array().map(f32::to_bits));
+        (places.collect(), time / f64::from(steps))
+    }
+
+    /// `cargo test --release -p axiom-game agents_cost -- --ignored --nocapture`
+    #[test]
+    #[ignore = "a measurement"]
+    fn agents_cost() {
+        for count in [100, 500, 1000] {
+            let (places, time) = crowd(count, 300);
+            let sum = places.iter().flatten().fold(0u64, |sum, part| {
+                sum.wrapping_mul(31).wrapping_add(u64::from(*part))
+            });
+            println!("{count} agents: {time:.2} ms a step ({sum:x})");
+        }
     }
 
     #[test]

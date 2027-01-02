@@ -53,9 +53,44 @@ pub fn shader_counts() -> (usize, usize) {
     wgpu::hal::shader_store::counts()
 }
 
+/// What the graphics API complains of. Direct3D may end the program right
+/// after it, and with that what the test had to say.
+#[cfg(test)]
+mod errors {
+    use std::io::Write;
+
+    struct Tell;
+
+    impl log::Log for Tell {
+        fn enabled(&self, metadata: &log::Metadata) -> bool {
+            metadata.level() <= log::Level::Error
+        }
+
+        fn log(&self, record: &log::Record) {
+            if self.enabled(record.metadata()) {
+                let thread = std::thread::current();
+                let name = thread.name().unwrap_or("?");
+                // Not `eprintln`, which a test keeps to itself.
+                let line = format!("[{name}] {}: {}\n", record.target(), record.args());
+                let _ = std::io::stderr().write_all(line.as_bytes());
+            }
+        }
+
+        fn flush(&self) {}
+    }
+
+    pub fn tell() {
+        if log::set_logger(&Tell).is_ok() {
+            log::set_max_level(log::LevelFilter::Error);
+        }
+    }
+}
+
 impl GpuContext {
     /// A device without any window, for offscreen rendering and tests.
     pub async fn headless() -> Result<Self> {
+        #[cfg(test)]
+        errors::tell();
         Ok(Self::open(None, wgpu::Backends::empty()).await?.0)
     }
 

@@ -9,9 +9,11 @@ mod building;
 mod dynamic;
 mod effects;
 mod environment;
+mod hidden;
 mod history;
 mod lamps;
 mod mips;
+mod order;
 mod post;
 mod samples;
 mod screen;
@@ -20,6 +22,7 @@ mod skin;
 mod timing;
 
 use self::environment::EnvironmentMaps;
+use self::hidden::{Depths, Farthest};
 use self::history::{Eye, History, Source, Taker};
 pub use self::mips::TEXTURE_QUALITY;
 use self::post::{PostProcess, HDR_FORMAT};
@@ -767,6 +770,12 @@ impl GpuTriangles {
         }
         let bounds = Bounds::from_positions(vertices.iter().map(|vertex| vertex.position))
             .ok_or_else(|| Error("invalid mesh bounds".into()))?;
+        // What one sees through is seen in the order of its triangles.
+        let solid = asset.is_some_and(|asset| {
+            MaterialSettings::from_manifest(&asset.material).blend != Blend::Alpha
+        });
+        let better = solid.then(|| order::better(&indices, vertices.len()));
+        let indices = better.flatten().unwrap_or(indices);
         Ok(Self {
             index_count: indices.len() as u32,
             vertex_count: vertices.len(),
@@ -1284,6 +1293,9 @@ fn compiled(pipeline: &Building, shader: &CustomShader) -> Result<()> {
     }
 }
 
+/// Objects in a picture from which on those behind others are looked for.
+const WORTH_HIDING: usize = 128;
+
 /// Whether an instance is drawn over what is behind it.
 fn is_blended(instance: &Instance3d, material: &MaterialSettings) -> bool {
     let alpha = instance.color[3];
@@ -1496,8 +1508,10 @@ pub struct Renderer3d {
     taker: Taker,
     /// Of the window.
     history: Option<History>,
+    depths: Depths,
     /// The one `camera_group` has; 0: none.
     seen_history: u64,
+    farthest: Farthest,
     lamp_shadows: LampShadows,
     lamp_maps: LampMaps,
     environment_maps: EnvironmentMaps,
@@ -1522,6 +1536,7 @@ pub struct RenderTarget {
     depth: wgpu::TextureView,
     post: Option<PostProcess>,
     history: Option<History>,
+    depths: Depths,
 }
 
 impl RenderTarget {
@@ -1546,6 +1561,7 @@ struct FrameTarget<'a> {
     /// What `view` is of.
     texture: &'a wgpu::Texture,
     history: &'a mut Option<History>,
+    depths: &'a mut Depths,
     post: Option<&'a mut PostProcess>,
     size: [u32; 2],
     viewport: [u32; 4],
@@ -1840,6 +1856,7 @@ impl Renderer3d {
         let mesh = GpuMesh::new(&gpu, &mut pictures, &material_layout, asset)?;
         let depth = depth(&gpu);
         let timer = GpuTimer::new(&gpu.device, &gpu.queue);
+        let farthest = Farthest::new(&gpu.device);
         let mut effect_gpu = effects::EffectRenderer::new(&gpu.device, &gpu.queue);
         let screen = screen::ScreenRenderer::new(&gpu.device);
         // A game says what its first picture needs (`warm`), and the rest
@@ -1894,6 +1911,8 @@ impl Renderer3d {
             shadow_map,
             taker,
             history: None,
+            depths: Depths::default(),
+            farthest,
             seen_history: 0,
             lamp_shadows,
             lamp_maps: Default::default(),
@@ -2170,6 +2189,7 @@ impl Renderer3d {
                 &self.taker.empty,
             );
             self.seen_history = 0;
+            self.depths = Depths::default();
         }
     }
 
@@ -2209,8 +2229,9 @@ impl Renderer3d {
             let begun = pipelines.all().filter(|pipeline| pipeline.pending());
             begun.for_each(Building::hurry);
         }
-        // What surfaces reflect comes when it is there: the first picture does
-        // not wait for it.
+        // What is hidden and what surfaces reflect comes when it is there: the
+        // first picture does not wait for it.
+        self.farthest.pipeline().begin();
         if self.looks_around() {
             self.taker.take.begin();
             self.taker.shrink.begin();
@@ -2222,6 +2243,7 @@ impl Renderer3d {
     pub fn compile_rest(&mut self) {
         self.pipelines.now().for_each(Building::begin_later);
         self.shadow_map.cutout.begin_later();
+        self.farthest.pipeline().begin_later();
         self.taker.take.begin_later();
         self.taker.shrink.begin_later();
         self.taker.reflect.begin_later();
@@ -2252,6 +2274,7 @@ impl Renderer3d {
         let taker = [&self.taker.take, &self.taker.shrink, &self.taker.reflect];
         let shadows = [&self.shadow_map.pipeline, &self.shadow_map.cutout];
         let others = taker.into_iter().chain(shadows);
+        let others = others.chain([self.farthest.pipeline()]);
         others.clone().for_each(Building::begin);
         others.for_each(|pipeline| _ = pipeline.wait());
         let format = self.gpu.config.format;
@@ -2785,6 +2808,7 @@ impl Renderer3d {
         let view = output.texture.create_view(&Default::default());
         let depth = self.depth.clone();
         let mut history = self.history.take();
+        let mut depths = std::mem::take(&mut self.depths);
         let mut post = self.post.take();
         if self.post_settings.enabled && post.is_none() {
             post = Some(PostProcess::new(&self.gpu.device, self.gpu.config.format));
@@ -2795,6 +2819,7 @@ impl Renderer3d {
                 depth: &depth,
                 texture: &output.texture,
                 history: &mut history,
+                depths: &mut depths,
                 post: post.as_mut(),
                 size,
                 viewport,
@@ -2806,6 +2831,7 @@ impl Renderer3d {
         );
         self.post = post;
         self.history = history;
+        self.depths = depths;
         if let Err(error) = result {
             drop(view);
             self.gpu.give_back(output);
@@ -2850,6 +2876,7 @@ impl Renderer3d {
                 depth: depth_texture(&self.gpu.device, size),
                 post: target.take().and_then(|target| target.post),
                 history: None,
+                depths: Depths::default(),
             });
         }
         let target = target.as_mut().expect("render target");
@@ -2862,6 +2889,7 @@ impl Renderer3d {
                 depth: &target.depth,
                 texture: &target.texture,
                 history: &mut target.history,
+                depths: &mut target.depths,
                 post: target.post.as_mut(),
                 size,
                 viewport: [0, 0, size[0], size[1]],
@@ -2912,6 +2940,7 @@ impl Renderer3d {
             depth,
             texture,
             history,
+            depths,
             post: mut post_target,
             size,
             viewport,
@@ -2944,11 +2973,24 @@ impl Renderer3d {
             }
             None => (view_projection, deep),
         };
+        // A single picture is complete: it has none before it to go by. And
+        // few objects are drawn sooner than found to be hidden.
+        let hiding =
+            self.culling && !self.patient && camera.orthographic.is_none() && total >= WORTH_HIDING;
+        if hiding {
+            self.gpu.device.poll(wgpu::Maintain::Poll);
+            depths.look();
+        } else {
+            *depths = Depths::default();
+        }
+        let behind = depths.behind(camera.eye.into()).filter(|_| hiding);
         let frustums = [view_projection, front_projection].map(Frustum::new);
         let seen = |instance: &Instance3d, bounds| {
             let (_, front) = in_front(instance.color[3]);
             let model = Mat4::from_cols_array_2d(&instance.model);
             frustums[usize::from(front)].visible(model, bounds)
+                && !(behind.as_ref().filter(|_| !front))
+                    .is_some_and(|own| own.hides(&model, bounds))
         };
         self.visible.clear();
         self.draws.clear();
@@ -3051,6 +3093,11 @@ impl Renderer3d {
         let looks = self.looks_around();
         if !looks {
             *history = None;
+        }
+        // Nothing is shiny where nothing is drawn.
+        let looks = looks && visible_count > 0;
+        if let Some(history) = history.as_mut().filter(|_| !looks) {
+            history.camera = None;
         }
         let last = looks.then(|| {
             let sizes = [[width, height], size];
@@ -3207,7 +3254,8 @@ impl Renderer3d {
         let mut extension_passes = 0;
         let mut screen_uploaded_bytes = 0;
         let mut effect_draw_calls = 0;
-        let keep_depth = self.effect_gpu.active(&self.effect_frame) || !glass.is_empty() || looks;
+        let keep_depth =
+            self.effect_gpu.active(&self.effect_frame) || !glass.is_empty() || looks || hiding;
         let mut overlay = overlay;
         if !self.lamp_maps.views.is_empty() {
             let maps = &self.lamp_maps;
@@ -3369,6 +3417,15 @@ impl Renderer3d {
                     if samples > 1 {
                         targets.finish(&mut encoder, color_view);
                     }
+                    if hiding {
+                        self.farthest.take(
+                            (&self.gpu.device, &self.gpu.queue),
+                            &mut encoder,
+                            depths,
+                            (depth, viewport),
+                            (deep, camera.eye.into()),
+                        );
+                    }
                     let looks = looks && (self.patient || self.taker.ready());
                     if let Some(history) = history.as_mut().filter(|_| looks) {
                         let source = Source {
@@ -3444,6 +3501,7 @@ impl Renderer3d {
         self.gpu
             .queue
             .submit(skins.into_iter().chain([encoder.finish()]));
+        depths.ask();
         if let Some(timer) = self.timer.as_mut().filter(|_| measure) {
             timer.map();
         }
@@ -6775,6 +6833,220 @@ mod tests {
         }
         let known = renderer.pictures.known.get(&(id, Meaning::Colors));
         assert_eq!(known.unwrap().strong_count(), 0, "nothing is kept");
+    }
+
+    /// Passes nothing is in are left out, not what they showed before.
+    #[test]
+    fn a_picture_of_nothing_keeps_no_shadow_of_what_was_there() {
+        let Ok(context) = pollster::block_on(GpuContext::headless()) else {
+            eprintln!("no GPU adapter; skipped");
+            return;
+        };
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let new = || pollster::block_on(Renderer3d::offscreen(&context, format)).unwrap();
+        let cube = axiom_assets::builtin::Primitive::Cube.asset().unwrap();
+        let object = |at: [f32; 3], size: [f32; 3], flag: f32| Instance3d {
+            model: Mat4::from_scale_rotation_translation(
+                size.into(),
+                glam::Quat::IDENTITY,
+                at.into(),
+            )
+            .to_cols_array_2d(),
+            color: [0.8, 0.8, 0.8, flag],
+            values: [0.0; 4],
+            glow: [0.0; 4],
+        };
+        let floor = object(
+            [0.0, -0.5, 0.0],
+            [20.0, 1.0, 20.0],
+            crate::scene3d::NO_SHADOW_CAST,
+        );
+        let thing = object([0.0, 1.0, 0.0], [1.0; 3], 1.0);
+        let camera = Camera3d {
+            eye: [3.0, 6.0, 6.0],
+            target: [0.0, 0.0, 0.0],
+            ..Default::default()
+        };
+        let show = |scenes: &[&[Instance3d]]| {
+            let (mut renderer, mut target) = (new(), None);
+            let mesh = renderer.upload_asset(&cube).unwrap();
+            for scene in scenes {
+                let batches = [(mesh, *scene)];
+                renderer
+                    .render_to(&mut target, [160, 90], &batches, &camera)
+                    .unwrap();
+            }
+            read_pixels(&context, target.as_ref().unwrap())
+        };
+        let (bare, full) = ([floor], [floor, thing]);
+        let alone = show(&[&bare]);
+        assert!(show(&[&full]) != alone);
+        assert!(show(&[&full, &bare]) == alone, "a shadow of what is gone");
+        assert!(show(&[&full, &bare, &bare, &[], &bare]) == alone);
+        assert!(show(&[&bare, &bare, &full]) == show(&[&full]));
+    }
+
+    /// Times of the processor for a picture, in ms.
+    #[test]
+    #[ignore = "a measurement"]
+    fn picture_cost() {
+        let context = pollster::block_on(GpuContext::headless()).unwrap();
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let mut renderer = pollster::block_on(Renderer3d::offscreen(&context, format)).unwrap();
+        renderer.compile_apart();
+        let cube = axiom_assets::builtin::Primitive::Cube.asset().unwrap();
+        let mesh = renderer.upload_asset(&cube).unwrap();
+        let object = |at: [f32; 3], size: [f32; 3]| Instance3d {
+            model: Mat4::from_scale_rotation_translation(
+                size.into(),
+                glam::Quat::from_rotation_y(if size[2] < 1.0 { 0.3 } else { 0.0 }),
+                at.into(),
+            )
+            .to_cols_array_2d(),
+            color: [1.0; 4],
+            values: [0.0; 4],
+            glow: [0.0; 4],
+        };
+        // Yards behind the walls on both sides of a street.
+        let mut street: Vec<_> = [-4.0, 4.0]
+            .map(|x| object([x, 3.0, -50.0], [0.4, 6.0, 120.0]))
+            .into();
+        street.extend((0..20_000).map(|at| {
+            let (side, row) = (at % 2, at / 2);
+            let x = 5.0 + (row % 100) as f32 * 0.5;
+            let x = if side == 0 { x } else { -x };
+            object([x, 0.4, -(row / 100) as f32], [0.4; 3])
+        }));
+        let camera = Camera3d {
+            eye: [0.0, 1.7, 2.0],
+            target: [0.0, 1.7, -10.0],
+            ..Default::default()
+        };
+        for (name, scene) in [("nothing", &[][..]), ("a street", &street[..])] {
+            let mut target = None;
+            let (mut cull, mut rest, mut whole) = (0.0, 0.0, 0.0);
+            let mut left = 90;
+            while left > 0 {
+                let begun = Instant::now();
+                let batches = [(mesh, scene)];
+                renderer
+                    .render_to(&mut target, [1920, 1080], &batches, &camera)
+                    .unwrap();
+                let took = begun.elapsed().as_secs_f64() * 1000.0;
+                context.device.poll(wgpu::Maintain::Wait);
+                if renderer.farthest.pipeline().ready() || scene.is_empty() {
+                    let stats = renderer.stats();
+                    left -= 1;
+                    if left < 60 {
+                        cull += stats.cull_ms / 60.0;
+                        rest += stats.encode_submit_ms / 60.0;
+                        whole += took / 60.0;
+                    }
+                }
+            }
+            let shown = renderer.stats().visible;
+            eprintln!(
+                "{name}: {shown} shown, whole {whole:.3}, chosen in {cull:.3}, sent in {rest:.3}"
+            );
+        }
+    }
+
+    /// What a wall hides is left out, and is there when one looks past it.
+    #[test]
+    fn what_is_behind_a_wall_is_not_drawn_and_never_missed() {
+        let Ok(context) = pollster::block_on(GpuContext::headless()) else {
+            eprintln!("no GPU adapter; skipped");
+            return;
+        };
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let new = || pollster::block_on(Renderer3d::offscreen(&context, format)).unwrap();
+        let (mut whole, mut live) = (new(), new());
+        live.compile_apart();
+        let cube = axiom_assets::builtin::Primitive::Cube.asset().unwrap();
+        let object = |at: [f32; 3], size: [f32; 3], color: [f32; 3]| Instance3d {
+            model: Mat4::from_scale_rotation_translation(
+                size.into(),
+                glam::Quat::IDENTITY,
+                at.into(),
+            )
+            .to_cols_array_2d(),
+            color: [color[0], color[1], color[2], crate::scene3d::UNLIT],
+            values: [0.0; 4],
+            glow: [0.0; 4],
+        };
+        // A wall with an end, and a yard full of things behind it.
+        let mut all = vec![object([-6.0, 1.5, 0.0], [12.0, 3.0, 0.3], [0.2, 0.3, 0.4])];
+        all.extend((0..200).map(|at| {
+            let place = [(at % 20) as f32 * 0.5 - 11.0, 0.3, -2.0 - (at / 20) as f32];
+            object(place, [0.3; 3], [0.9, at as f32 / 60.0, 0.1])
+        }));
+        let meshes = [&mut whole, &mut live].map(|own| own.upload_asset(&cube).unwrap());
+        let (mut targets, mut fewest) = ([None, None], usize::MAX);
+        let mut seen = Vec::new();
+        // The shader for it comes when it is ready; pictures are whole before.
+        let begun = Instant::now();
+        while !live.farthest.pipeline().ready() {
+            assert!(begun.elapsed().as_secs() < 60);
+            let camera = Camera3d {
+                eye: [-5.0, 1.6, 4.0],
+                target: [-5.0, 1.4, -4.0],
+                ..Default::default()
+            };
+            let batches = [(meshes[1], &all[..])];
+            live.render_to(&mut targets[1], [320, 180], &batches, &camera)
+                .unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        for step in 0..180 {
+            // Along the wall and past its end, turning a little: a run.
+            // The second time close to the wall.
+            let (near, step) = (step >= 90, step % 90);
+            let along = (step as f32 - 20.0).max(0.0) * 0.12;
+            let camera = Camera3d {
+                eye: [-5.0 + along, 1.6, if near { 0.6 } else { 4.0 }],
+                target: [-5.0 + along * 0.9, 1.4, -4.0],
+                ..Default::default()
+            };
+            let pictures = [&mut whole, &mut live]
+                .into_iter()
+                .zip(meshes)
+                .zip(&mut targets);
+            let pictures: Vec<_> = pictures
+                .map(|((renderer, mesh), target)| {
+                    let batches = [(mesh, &all[..])];
+                    renderer
+                        .render_to(target, [320, 180], &batches, &camera)
+                        .unwrap();
+                    read_pixels(&context, target.as_ref().unwrap())
+                })
+                .collect();
+            context.device.poll(wgpu::Maintain::Wait);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            let drawn = live.stats().visible;
+            fewest = fewest.min(drawn);
+            seen.push(drawn);
+            let apart = pictures[0].iter().zip(&pictures[1]).filter(|(a, b)| a != b);
+            assert_eq!(apart.count(), 0, "picture {step}: {drawn} drawn");
+        }
+        assert!(fewest < 40, "most were left out: {seen:?}");
+        let all_there = whole.stats().visible;
+        assert!(
+            seen[89] * 10 > all_there * 7,
+            "and are there when they are seen: {all_there} {seen:?}"
+        );
+        // Another scene does not go by the depth of this one.
+        live.start_over().unwrap();
+        let mesh = live.upload_asset(&cube).unwrap();
+        let camera = Camera3d {
+            eye: [-5.0, 1.6, 4.0],
+            target: [-5.0, 1.4, -4.0],
+            ..Default::default()
+        };
+        let mut target = None;
+        let yard = [(mesh, &all[1..])];
+        live.render_to(&mut target, [320, 180], &yard, &camera)
+            .unwrap();
+        assert!(live.stats().visible > 50);
     }
 
     /// The same text is compiled once, and only what is drawn.

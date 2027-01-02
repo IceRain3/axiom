@@ -8,6 +8,7 @@ use crate::shadows::{Cascade, SHADOW_CASCADES, SHADOW_RESOLUTION};
 use crate::visibility::Frustum;
 use axiom_assets::Blend;
 use glam::Mat4;
+use std::cell::Cell;
 
 struct Slice {
     view: wgpu::TextureView,
@@ -15,6 +16,8 @@ struct Slice {
     group: wgpu::BindGroup,
     /// (mesh, first instance, end)
     draws: Vec<(u32, u32, u32)>,
+    /// Nothing is in it: it need not be emptied again.
+    empty: Cell<bool>,
 }
 
 pub(super) struct ShadowMap {
@@ -128,6 +131,7 @@ fn slice(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, view: wgpu::Text
         camera,
         group,
         draws: Vec::new(),
+        empty: Cell::new(false),
     }
 }
 
@@ -292,6 +296,10 @@ impl ShadowMap {
     ) -> usize {
         let mut draws = 0;
         for slice in slices {
+            let empty = slice.draws.is_empty();
+            if slice.empty.replace(empty) && empty {
+                continue;
+            }
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Axiom sun shadow pass"),
                 color_attachments: &[],

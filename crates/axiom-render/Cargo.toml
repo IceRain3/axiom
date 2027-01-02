@@ -29,6 +29,7 @@ naga = { version = "24", features = ["wgsl-in"] }
 
 [dev-dependencies]
 axiom-scene.workspace = true
+log = "0.4"
 pollster = "0.4"
 
 

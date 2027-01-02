@@ -114,7 +114,7 @@ A grid of in-between probes around a large object, so that baked light changes a
 
 ## Occlusion Area
 
-A box of an area for hiding what is not seen (occlusion culling); shown in the Scene window. “For the camera”: the camera may be inside. For now the engine only skips what is outside the camera's view: the data is kept for baking occlusion later.
+A box of an area for hiding what is not seen (occlusion culling); shown in the Scene window. “For the camera”: the camera may be inside. Nothing has to be set up: what is outside the camera's view or behind a wall the engine leaves out by itself. The box does not change that, its data is only kept.
 
 | Field | What it is | At first |
 | --- | --- | --- |
@@ -124,7 +124,7 @@ A box of an area for hiding what is not seen (occlusion culling); shown in the S
 
 ## Occlusion Portal
 
-An opening (a door) for baked occlusion: a closed portal would hide what is behind it. Kept for baking occlusion later; it does not change the picture now.
+An opening (a door) for baked occlusion: a closed portal would hide what is behind it. The engine leaves out what is behind walls and closed doors without it too; the portal is only kept and does not change the picture.
 
 | Field | What it is | At first |
 | --- | --- | --- |

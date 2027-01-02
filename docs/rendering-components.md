@@ -16,7 +16,7 @@ components (on empty objects only); the others are effect components
 | Light Anchor | `light_anchor` | Moves its object onto an orbit around a target (or the origin) — yaw, pitch, roll, distance — facing it, in the same undo step as the edit. |
 | Light Probe Group | `light_probe_group` | Probe positions, edited one by one or laid out as a grid, drawn in the Scene view. **Stored only**: the engine does not bake lighting. |
 | Light Probe Proxy Volume | `light_probe_proxy_volume` | Bounds, grid resolution, refresh and quality; a custom box is drawn. **Stored only.** |
-| Occlusion Area | `occlusion_area` | A box (drawn) for occlusion culling. **Stored only**: the renderer culls by the camera's frustum, without baked occlusion. |
+| Occlusion Area | `occlusion_area` | A box (drawn) for occlusion culling. **Stored only**: the renderer leaves out what is behind something by the depth of its last pictures, without baking (`gpu3d/hidden.rs`). |
 | Occlusion Portal | `occlusion_portal` | Open / closed. **Stored only.** |
 | Reflection Probe | `reflection_probe` | Type, importance, intensity, box projection, blend distance, box (drawn), resolution, HDR, clipping planes, custom image. **Stored only**: shiny surfaces reflect the one global environment (Lighting window: the sky of the scene or the studio); probes are not baked. |
 | Skybox | `skybox` | On a camera with **Фон: Небо**: a gradient (zenith, horizon, ground) or an equirectangular panorama image, with tint, exposure and rotation. The sky is drawn where nothing else was (renderer `SkyDraw`), before transparent effects. The Scene and Game views show the main camera's sky. |

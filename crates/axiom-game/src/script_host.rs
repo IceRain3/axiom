@@ -718,6 +718,7 @@ impl Host {
     }
 
     /// What a module's rays may hit: everything on these layers but one object.
+    #[cfg(feature = "modules")]
     pub fn module_filter(&self, ignore: INT, layers: u32, triggers: bool) -> queries::Filter {
         let ignored = self.stage.node_of(ignore);
         queries::Filter {

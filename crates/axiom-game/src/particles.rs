@@ -8,6 +8,7 @@
 use crate::effects::Blend;
 use axiom_core::Result;
 use glam::{Mat4, Quat, Vec3};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -285,23 +286,33 @@ impl ParticleSystem {
         }
     }
 
+    /// Size and colour of a particle; None for one that is not seen.
+    fn look(&self, particle: &Particle) -> Option<(f32, [f32; 4])> {
+        let settings = &self.settings;
+        let t = (particle.age / settings.lifetime).clamp(0.0, 1.0);
+        let size = settings.size[0] + (settings.size[1] - settings.size[0]) * t;
+        if size <= 0.0005 {
+            return None;
+        }
+        let (start, end) = (settings.color_start, settings.color_end);
+        let color = std::array::from_fn(|channel| {
+            let value = start[channel] + (end[channel] - start[channel]) * t;
+            if channel < 3 {
+                value * settings.brightness
+            } else {
+                value
+            }
+        });
+        Some((size, color))
+    }
+
     /// Model matrix and colour of every particle; billboards face `eye`.
     pub fn instances(&self, eye: Vec3, mut out: impl FnMut(Mat4, [f32; 4])) {
         let settings = &self.settings;
         for particle in &self.particles {
-            let t = (particle.age / settings.lifetime).clamp(0.0, 1.0);
-            let size = settings.size[0] + (settings.size[1] - settings.size[0]) * t;
-            if size <= 0.0005 {
+            let Some((size, color)) = self.look(particle) else {
                 continue;
-            }
-            let mut color = [0.0; 4];
-            for (channel, value) in color.iter_mut().enumerate() {
-                *value = settings.color_start[channel]
-                    + (settings.color_end[channel] - settings.color_start[channel]) * t;
-                if channel < 3 {
-                    *value *= settings.brightness;
-                }
-            }
+            };
             let rotation = match settings.shape {
                 ParticleShape::Billboard => facing(eye - particle.position),
                 _ => Quat::IDENTITY,
@@ -505,18 +516,29 @@ impl SceneParticles {
         filter: impl Fn(u32) -> bool,
     ) {
         let forces = &self.forces;
+        let mut all: Vec<(&mut ParticleSystem, Mat4)> = Vec::with_capacity(self.systems.len());
         for (&id, system) in &mut self.systems {
             if !filter(id) {
                 continue;
             }
             match (emitter(id), system.emitter) {
-                (Some(matrix), _) => system.update_with(dt, matrix, forces),
+                (Some(matrix), _) => all.push((system, matrix)),
                 (None, Some(last)) => {
                     system.emitting = false;
-                    system.update_with(dt, last, forces);
+                    all.push((system, last));
                 }
                 (None, None) => {}
             }
+        }
+        // Each has numbers of its own: it is the same on any thread.
+        let count: usize = all.iter().map(|(system, _)| system.len()).sum();
+        let advance = |(system, matrix): &mut (&mut ParticleSystem, Mat4)| {
+            system.update_with(dt, *matrix, forces);
+        };
+        if count > ALONE {
+            all.par_iter_mut().for_each(advance);
+        } else {
+            all.iter_mut().for_each(advance);
         }
     }
 
@@ -544,82 +566,183 @@ impl SceneParticles {
         eye: Vec3,
         texture: impl Fn(&str) -> Option<u32>,
     ) {
-        use axiom_render::effects::{
-            EffectBlend, ParticleCover as Cover, ParticleQuad, MAX_PARTICLE_QUADS,
+        use axiom_render::effects::MAX_PARTICLE_QUADS;
+        let all: Vec<(&ParticleSystem, Option<u32>)> = self
+            .systems
+            .iter()
+            .filter(|(id, system)| !self.hidden.contains(id) && !system.is_empty())
+            .map(|(_, system)| {
+                let settings = system.settings();
+                let billboard = settings.shape == ParticleShape::Billboard;
+                let image = (billboard && !settings.texture.is_empty())
+                    .then(|| texture(&settings.texture))
+                    .flatten();
+                (system, image)
+            })
+            .collect();
+        let count: usize = all.iter().map(|(system, _)| system.len()).sum();
+        let quads = |(system, image): &(&ParticleSystem, Option<u32>)| system.quads(eye, *image);
+        let parts: Vec<Quads> = match count > ALONE {
+            true => all.par_iter().map(quads).collect(),
+            false => all.iter().map(quads).collect(),
         };
-        // (how far, image, quad)
-        let mut quads: Vec<(f32, Option<u32>, ParticleQuad)> = Vec::new();
-        for (id, system) in &self.systems {
-            if self.hidden.contains(id) {
-                continue;
+        let count: usize = parts.iter().map(|part| part.far.len()).sum();
+        // Light that is added is the same in any order.
+        let sorted = all
+            .iter()
+            .any(|(system, _)| system.settings().blend == Blend::Alpha);
+        if !sorted && count <= MAX_PARTICLE_QUADS {
+            for ((_, image), part) in all.iter().zip(&parts) {
+                frame.particles.extend_from_slice(&part.quads);
+                add_run(frame, *image, part.quads.len());
             }
-            let settings = system.settings();
-            let billboard = settings.shape == ParticleShape::Billboard;
-            let image = (billboard && !settings.texture.is_empty())
-                .then(|| texture(&settings.texture))
-                .flatten();
-            let blend = match settings.blend {
-                Blend::Alpha => EffectBlend::Alpha,
-                Blend::Additive => EffectBlend::Additive,
-            };
-            let cover = match (settings.shape, settings.blend) {
-                (ParticleShape::Sphere, _) => Cover::Disc,
-                (ParticleShape::Cube, _) => Cover::Square,
-                _ if image.is_some() || !settings.soft_edges => Cover::Square,
-                (_, Blend::Alpha) => Cover::Soft,
-                (_, Blend::Additive) => Cover::Glow,
-            };
-            system.instances(eye, |matrix, color| {
-                if color[3] <= 0.002 {
-                    return;
-                }
-                let center = matrix.w_axis.truncate();
-                let half =
-                    [matrix.x_axis, matrix.y_axis, matrix.z_axis].map(|axis| axis.truncate() * 0.5);
-                let far = center.distance_squared(eye);
-                let mut push = |at: Vec3, axes: [Vec3; 2]| {
-                    quads.push((far, image, ParticleQuad::new(at, axes, color, cover, blend)));
-                };
-                if settings.shape != ParticleShape::Cube {
-                    push(center, [half[0], half[1]]);
-                    return;
-                }
-                // Only the sides toward the eye: the others would shine
-                // through them.
-                for side in 0..3 {
-                    let toward = (eye - center).dot(half[side]);
-                    if toward.abs() > half[side].length_squared() {
-                        push(
-                            center + half[side] * toward.signum(),
-                            [half[(side + 1) % 3], half[(side + 2) % 3]],
-                        );
-                    }
-                }
-            });
+            return;
         }
-        quads.sort_by(|a, b| b.0.total_cmp(&a.0));
+        // The far ones first: how far each is, turned around, above its
+        // number, so that whole numbers are sorted.
+        let mut order: Vec<u64> = Vec::with_capacity(count);
+        let mut starts = Vec::with_capacity(parts.len());
+        for part in &parts {
+            let first = order.len();
+            starts.push(first);
+            let far = part.far.iter().enumerate();
+            order
+                .extend(far.map(|(at, far)| u64::from(!far.to_bits()) << 32 | (first + at) as u64));
+        }
+        if count > ALONE {
+            order.par_sort_unstable();
+        } else {
+            order.sort_unstable();
+        }
         // With too many the far ones go.
-        let skipped = quads.len().saturating_sub(MAX_PARTICLE_QUADS);
-        for (_, image, quad) in quads.into_iter().skip(skipped) {
-            frame.particles.push(quad);
-            match frame.particle_runs.last_mut() {
-                Some((last, count)) if *last == image => *count += 1,
-                _ => frame.particle_runs.push((image, 1)),
-            }
+        let order = &order[count.saturating_sub(MAX_PARTICLE_QUADS)..];
+        let part_of = |number: u64| {
+            let number = number as u32 as usize;
+            let part = starts.partition_point(|start| *start <= number) - 1;
+            (part, number - starts[part])
+        };
+        let quad = |number: &u64| {
+            let (part, at) = part_of(*number);
+            parts[part].quads[at]
+        };
+        if count > ALONE {
+            frame.particles.par_extend(order.par_iter().map(quad));
+        } else {
+            frame.particles.extend(order.iter().map(quad));
+        }
+        let first = all.first().map(|(_, image)| *image);
+        if all.iter().all(|(_, image)| Some(*image) == first) {
+            add_run(frame, first.flatten(), order.len());
+            return;
+        }
+        for number in order {
+            add_run(frame, all[part_of(*number).0].1, 1);
         }
     }
 }
 
+/// So many more with a picture, or without one.
+#[cfg(feature = "render")]
+fn add_run(frame: &mut axiom_render::effects::EffectFrame, image: Option<u32>, more: usize) {
+    if more == 0 {
+        return;
+    }
+    match frame.particle_runs.last_mut() {
+        Some((last, count)) if *last == image => *count += more as u32,
+        _ => frame.particle_runs.push((image, more as u32)),
+    }
+}
+
+/// What is drawn of a system, and how far each part is, squared.
+#[cfg(feature = "render")]
+struct Quads {
+    far: Vec<f32>,
+    quads: Vec<axiom_render::effects::ParticleQuad>,
+}
+
+#[cfg(feature = "render")]
+impl ParticleSystem {
+    fn quads(&self, eye: Vec3, image: Option<u32>) -> Quads {
+        use axiom_render::effects::{EffectBlend, ParticleCover as Cover, ParticleQuad};
+        let settings = self.settings();
+        let blend = match settings.blend {
+            Blend::Alpha => EffectBlend::Alpha,
+            Blend::Additive => EffectBlend::Additive,
+        };
+        let cover = match (settings.shape, settings.blend) {
+            (ParticleShape::Sphere, _) => Cover::Disc,
+            (ParticleShape::Cube, _) => Cover::Square,
+            _ if image.is_some() || !settings.soft_edges => Cover::Square,
+            (_, Blend::Alpha) => Cover::Soft,
+            (_, Blend::Additive) => Cover::Glow,
+        };
+        let room = self.len()
+            * if settings.shape == ParticleShape::Cube {
+                3
+            } else {
+                1
+            };
+        let mut all = Quads {
+            far: Vec::with_capacity(room),
+            quads: Vec::with_capacity(room),
+        };
+        for particle in &self.particles {
+            let Some((size, color)) = self.look(particle).filter(|(_, color)| color[3] > 0.002)
+            else {
+                continue;
+            };
+            let center = particle.position;
+            let far = center.distance_squared(eye);
+            let half = size * 0.5;
+            let mut push = |at: Vec3, axes: [Vec3; 2]| {
+                all.far.push(far);
+                all.quads
+                    .push(ParticleQuad::new(at, axes, color, cover, blend));
+            };
+            match settings.shape {
+                ParticleShape::Billboard => {
+                    let [right, up] = across(eye - center);
+                    push(center, [right * half, up * half]);
+                }
+                ParticleShape::Cube => {
+                    // Only the sides toward the eye: the others would shine
+                    // through them.
+                    for side in 0..3 {
+                        let axis = Vec3::AXES[side] * half;
+                        let toward = (eye - center).dot(axis);
+                        if toward.abs() > axis.length_squared() {
+                            push(
+                                center + axis * toward.signum(),
+                                [(side + 1) % 3, (side + 2) % 3].map(|at| Vec3::AXES[at] * half),
+                            );
+                        }
+                    }
+                }
+                _ => push(center, [Vec3::X * half, Vec3::Y * half]),
+            }
+        }
+        all
+    }
+}
+
+/// Fewer particles than this are not worth other threads.
+const ALONE: usize = 4096;
+
 /// Rotation turning +Z towards `direction`, keeping +Y up.
 fn facing(direction: Vec3) -> Quat {
+    let [x, y] = across(direction);
+    Quat::from_mat3(&glam::Mat3::from_cols(x, y, x.cross(y)))
+}
+
+/// To the right and up for a picture that looks in a direction.
+fn across(direction: Vec3) -> [Vec3; 2] {
     let z = direction.normalize_or_zero();
     if z == Vec3::ZERO {
-        return Quat::IDENTITY;
+        return [Vec3::X, Vec3::Y];
     }
     let up = if z.y.abs() > 0.99 { Vec3::Z } else { Vec3::Y };
     let x = up.cross(z).normalize();
-    let y = z.cross(x);
-    Quat::from_mat3(&glam::Mat3::from_cols(x, y, z))
+    [x, z.cross(x)]
 }
 
 #[cfg(test)]
@@ -758,6 +881,48 @@ mod tests {
         assert_eq!(frame.particle_runs.iter().map(|run| run.1).sum::<u32>(), 4);
     }
 
+    /// Many are worked out on several threads, and lie as few do.
+    #[cfg(feature = "render")]
+    #[test]
+    fn many_particles_are_queued_far_ones_first_with_their_pictures() {
+        let system = |texture: &str| ParticleSettings {
+            rate: 0.0,
+            burst: 2000,
+            looping: false,
+            lifetime: 30.0,
+            max_particles: 2000,
+            texture: texture.into(),
+            ..Default::default()
+        };
+        let pictures = ["", "a.png", "", "b.png", "b.png"];
+        let components = (1..).zip(pictures.map(system)).collect();
+        let mut scene = SceneParticles::default();
+        scene.sync(&components).unwrap();
+        let place = |id: u32| Some(Mat4::from_translation(Vec3::Z * id as f32));
+        for _ in 0..30 {
+            scene.update(0.02, place, |_| true);
+        }
+        let eye = Vec3::new(1.0, 2.0, 12.0);
+        let mut frame = axiom_render::effects::EffectFrame::default();
+        let texture = |path: &str| match path {
+            "a.png" => Some(1),
+            _ => Some(2),
+        };
+        scene.fill(&mut frame, eye, texture);
+        frame.validate().unwrap();
+        assert_eq!(frame.particles.len(), 10_000);
+        let far = |quad: &axiom_render::effects::ParticleQuad| {
+            Vec3::from_array(quad.center).distance_squared(eye)
+        };
+        let mut pairs = frame.particles.windows(2);
+        assert!(pairs.all(|pair| far(&pair[0]) >= far(&pair[1])));
+        let count = |image| {
+            let own = frame.particle_runs.iter().filter(|run| run.0 == image);
+            own.map(|run| run.1).sum::<u32>()
+        };
+        assert_eq!([None, Some(1), Some(2)].map(count), [4000, 2000, 4000]);
+    }
+
     #[test]
     fn old_settings_open_and_wrong_images_are_refused() {
         let old = serde_json::json!({"shape": "billboard", "rate": 5.0,
@@ -840,5 +1005,45 @@ mod tests {
             .map(|id| (id, ParticleSettings::default()))
             .collect();
         assert!(scene.sync(&many).is_err());
+    }
+
+    /// `cargo test --release -p axiom-game --features render particles_cost -- --ignored --nocapture`
+    #[cfg(feature = "render")]
+    #[test]
+    #[ignore = "a measurement"]
+    fn particles_cost() {
+        for blend in [Blend::Alpha, Blend::Additive] {
+            let settings = ParticleSettings {
+                rate: 0.0,
+                burst: 1000,
+                looping: false,
+                lifetime: 30.0,
+                max_particles: 1000,
+                blend,
+                ..Default::default()
+            };
+            let components = (1..=100).map(|id| (id, settings.clone())).collect();
+            let mut scene = SceneParticles::default();
+            scene.sync(&components).unwrap();
+            let place = |id: u32| Some(Mat4::from_translation(Vec3::X * id as f32));
+            scene.update(0.01, place, |_| true);
+            let mut times = [0.0; 2];
+            let mut frame = axiom_render::effects::EffectFrame::default();
+            for _ in 0..50 {
+                let start = std::time::Instant::now();
+                scene.update(0.01, place, |_| true);
+                times[0] += start.elapsed().as_secs_f64() * 20.0;
+                let start = std::time::Instant::now();
+                frame.particles.clear();
+                frame.particle_runs.clear();
+                scene.fill(&mut frame, Vec3::new(2.0, 3.0, 10.0), |_| None);
+                times[1] += start.elapsed().as_secs_f64() * 20.0;
+            }
+            let count = frame.particles.len();
+            println!(
+                "{count} {blend:?}: update {:.2} ms, fill {:.2} ms",
+                times[0], times[1]
+            );
+        }
     }
 }
